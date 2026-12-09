@@ -1,7 +1,8 @@
 use std::{any::TypeId, collections::HashMap, sync::Arc};
 
 use crate::{
-    ComponentAccess, ComponentViewDescriptor, ComponentViewIterator, GenerationalSlotMap, Object,
+    ComponentAccess, ComponentView, ComponentViewDescriptor, ComponentViewIterator,
+    GenerationalSlotMap, Object,
     ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
 };
 
@@ -45,10 +46,26 @@ impl Container {
         container.as_any().downcast_ref()
     }
 
+    /// # Panics
+    ///
+    /// Panics if a component type is listed more than once, because locking
+    /// it twice would deadlock.
+    #[track_caller]
     pub fn view_descriptor(
         &self,
         component_accesses: &[ComponentAccess],
     ) -> ComponentViewDescriptor {
+        for (position, access) in component_accesses.iter().enumerate() {
+            if component_accesses[..position]
+                .iter()
+                .any(|earlier| earlier.type_id() == access.type_id())
+            {
+                panic!(
+                    "component at index {position} is already part of the view; requesting a component type more than once would deadlock"
+                );
+            }
+        }
+
         let view_descriptors = self
             .object_containers
             .iter()
@@ -95,30 +112,60 @@ impl Container {
         None
     }
 
-    pub fn component_iter<'a, T: 'static>(&'a self) -> Box<dyn Iterator<Item = &'a T> + 'a> {
-        let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
-        let items: Vec<&'a T> = self
-            .iter_component_view_iters(&view_desc)
-            .flat_map(|iter| {
-                let container = iter.component_container_unchecked::<T>(0);
-                container.iter().collect::<Vec<_>>()
-            })
-            .collect();
-        Box::new(items.into_iter())
+    /// Locks the component containers of every object container matching
+    /// `view_desc`. The locks are held until the returned view is dropped.
+    pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
+        ComponentView::new(
+            self.iter_component_view_iters(view_desc).collect(),
+            view_desc.number_of_components(),
+        )
     }
 
-    pub fn component_iter_mut<'a, T: 'static>(
-        &'a self,
-    ) -> Box<dyn Iterator<Item = &'a mut T> + 'a> {
+    /// Like [`Container::lock_view`], but only locks the object container
+    /// that `object_index` belongs to.
+    pub fn lock_view_for_object(
+        &self,
+        view_desc: &ComponentViewDescriptor,
+        object_index: ObjectIndex,
+    ) -> ComponentView<'_> {
+        ComponentView::new(
+            self.get_component_view_iter_for_id(view_desc, object_index)
+                .into_iter()
+                .collect(),
+            view_desc.number_of_components(),
+        )
+    }
+
+    /// Calls `f` with an iterator over every `T` component. The components are
+    /// locked for reading while `f` runs.
+    pub fn component_iter<T: 'static, R>(
+        &self,
+        f: impl FnOnce(&mut dyn Iterator<Item = &T>) -> R,
+    ) -> R {
+        let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
+        let mut view = self.lock_view(&view_desc);
+        let mut iter = view
+            .object_container_views_mut()
+            .flat_map(|object_container_view| {
+                object_container_view.split().next_immutable::<T>().iter()
+            });
+        f(&mut iter)
+    }
+
+    /// Calls `f` with an iterator over every `T` component. The components are
+    /// locked for writing while `f` runs.
+    pub fn component_iter_mut<T: 'static, R>(
+        &self,
+        f: impl FnOnce(&mut dyn Iterator<Item = &mut T>) -> R,
+    ) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::mutable::<T>()]);
-        let items: Vec<&'a mut T> = self
-            .iter_component_view_iters(&view_desc)
-            .flat_map(|mut iter| {
-                let container = iter.component_container_mut_unchecked::<T>(0);
-                container.iter_mut().collect::<Vec<_>>()
-            })
-            .collect();
-        Box::new(items.into_iter())
+        let mut view = self.lock_view(&view_desc);
+        let mut iter = view
+            .object_container_views_mut()
+            .flat_map(|object_container_view| {
+                object_container_view.split().next_mutable::<T>().iter_mut()
+            });
+        f(&mut iter)
     }
 
     #[must_use]

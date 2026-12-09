@@ -1,0 +1,8 @@
+error: lifetime may not live long enough
+  --> tests/ui/soundness_component_iter_escape.rs:11:80
+   |
+11 |     let escaped: Vec<&mut Pos> = container.component_iter_mut::<Pos, _>(|iter| iter.collect());
+   |                                                                          ----- ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                                                          |   |
+   |                                                                          |   return type of closure is Vec<&'2 mut Pos>
+   |                                                                          has type `&mut dyn Iterator<Item = &'1 mut Pos>`

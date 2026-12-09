@@ -51,47 +51,11 @@ fn compilation() {
         nalfecs::ComponentAccess::mutable::<component::Appearance>(),
     ]);
 
+    let mut view = container.lock_view(&view_desc);
     let iter = nalfecs::container_iter!(
         <component::Transform, mut component::RigidBody, mut component::Appearance>,
-        container,
-        &view_desc,
+        &mut view,
     );
-
-    // {
-    //     let view_desc = &view_desc;
-    //     assert_eq!(
-    //         view_desc.number_of_components(),
-    //         3,
-    //         "number of components do not match with view descriptor",
-    //     );
-    //     container
-    //         .iter_component_view_iters(view_desc)
-    //         .map(|mut iter| {
-    //             let container_0 = iter.component_container_unchecked::<component::Transform>(0);
-    //             let container_1 = iter.component_container_mut_unchecked::<component::RigidBody>(1);
-    //             let container_2 =
-    //                 iter.component_container_mut_unchecked::<component::Appearance>(2);
-    //             assert_eq!(
-    //                 container_0.len(),
-    //                 container_1.len(),
-    //                 "component length mismatch, component indices = (0, 1)"
-    //             );
-    //             assert_eq!(
-    //                 container_0.len(),
-    //                 container_2.len(),
-    //                 "component length mismatch, component indices = (0, 2)"
-    //             );
-    //             container_0
-    //                 .iter_with_index()
-    //                 .zip(container_1.iter_mut().zip(container_2.iter_mut()))
-    //                 .map(move |(component_0, (component_1, component_2))| {
-    //                     let (object_index_in_object_container, component_0) = component_0;
-    //                     let object_index = iter.object_index(object_index_in_object_container);
-    //                     (object_index, component_0, component_1, component_2)
-    //                 })
-    //         })
-    //         .flatten()
-    // }
 
     let item_count = operate_on(iter);
     assert_eq!(item_count, ITEM_COUNT);
@@ -209,10 +173,12 @@ fn object_container_iterates_components() {
     )
     .expect("expected component view descriptor");
 
+    let mut object_container_view =
+        nalfecs::ObjectContainer::iter_views_for(object_container, &view_desc)
+            .expect("expected matching object container view");
     let transforms = nalfecs::object_container_iter!(
         <component::Transform, mut component::RigidBody>,
-        object_container,
-        &view_desc,
+        &mut object_container_view,
     )
     .map(|(transform, rigid_body)| {
         rigid_body.0.push_str("|modified|");
@@ -221,6 +187,7 @@ fn object_container_iterates_components() {
     .collect::<Vec<_>>();
 
     assert_eq!(transforms, ["transform", "second transform"]);
+    drop(object_container_view);
 
     for index in [first_index, second_index] {
         let removed = container
@@ -259,10 +226,10 @@ fn container_get_by_object_index() {
         nalfecs::ComponentAccess::mutable::<component::Appearance>(),
     ]);
 
+    let mut view = container.lock_view_for_object(&view_desc, object_index);
     let (transform, rigid_body, appearance) = nalfecs::container_get!(
         <component::Transform, mut component::RigidBody, mut component::Appearance>,
-        container,
-        &view_desc,
+        &mut view,
         object_index,
     )
     .expect("expected component set for object index");
@@ -270,6 +237,7 @@ fn container_get_by_object_index() {
     assert_eq!(transform.0, "transform_0");
     rigid_body.0.push_str("|m1|");
     appearance.0.push_str("|m2|");
+    drop(view);
 
     let removed = container
         .remove::<RigidBox>(object_index)
@@ -487,10 +455,10 @@ async fn modify_some_components(
                 nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
             ]);
 
+            let mut view = container.lock_view(&view_desc);
             let iter = nalfecs::container_iter!(
                 <component::Transform, mut component::RigidBody>,
-                container,
-                &view_desc,
+                &mut view,
             );
 
             let mut modified_count = 0;
@@ -507,10 +475,10 @@ async fn modify_some_components(
                 nalfecs::ComponentAccess::mutable::<component::Appearance>(),
             ]);
 
+            let mut view = container.lock_view(&view_desc);
             let iter = nalfecs::container_iter!(
                 <component::Transform, mut component::Appearance>,
-                container,
-                &view_desc,
+                &mut view,
             );
 
             let mut modified_count = 0;
@@ -529,6 +497,34 @@ fn duplicate_component_type_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/duplicate_component_type.rs");
     tests.compile_fail("tests/ui/duplicate_component_type_alias.rs");
+}
+
+#[test]
+#[should_panic(expected = "already part of the view")]
+fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
+    #[nalfecs::object(container_name = "RigidBoxContainer")]
+    struct RigidBox {
+        transform: component::Transform,
+    }
+
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
+
+    let _ = container.view_descriptor(&[
+        nalfecs::ComponentAccess::mutable::<component::Transform>(),
+        nalfecs::ComponentAccess::immutable::<component::Transform>(),
+    ]);
+}
+
+#[test]
+fn component_references_cannot_outlive_or_alias_locks() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/soundness_container_get_aliasing.rs");
+    tests.compile_fail("tests/ui/soundness_container_iter_outlives_view.rs");
+    tests.compile_fail("tests/ui/soundness_object_container_iter_outlives_view.rs");
+    tests.compile_fail("tests/ui/soundness_component_iter_escape.rs");
+    tests.compile_fail("tests/ui/soundness_component_container_mut_aliasing.rs");
 }
 
 #[test]
@@ -558,7 +554,7 @@ fn single_component_immutable_iteration() {
     ]);
 
     // Use component_iter to iterate over just Transform components
-    let count = container.component_iter::<component::Transform>().count();
+    let count = container.component_iter::<component::Transform, _>(|iter| iter.count());
     assert_eq!(count, ITEM_COUNT);
 }
 
@@ -589,11 +585,14 @@ fn single_component_mutable_iteration() {
     ]);
 
     // Use component_iter_mut to iterate over mutable RigidBody components
-    let mut modified_count = 0;
-    for rigid_body in container.component_iter_mut::<component::RigidBody>() {
-        rigid_body.0.push_str("|modified|");
-        modified_count += 1;
-    }
+    let modified_count = container.component_iter_mut::<component::RigidBody, _>(|iter| {
+        let mut modified_count = 0;
+        for rigid_body in iter {
+            rigid_body.0.push_str("|modified|");
+            modified_count += 1;
+        }
+        modified_count
+    });
 
     assert_eq!(modified_count, ITEM_COUNT);
 }
@@ -629,10 +628,10 @@ fn iterating_component_set_exposes_object_index() {
         nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
     ]);
 
+    let mut view = container.lock_view(&view_desc);
     let iter = nalfecs::container_iter!(
         <component::Transform, mut component::RigidBody>,
-        container,
-        &view_desc,
+        &mut view,
     );
 
     let indices: Vec<nalfecs::ObjectIndex> = iter
@@ -643,6 +642,7 @@ fn iterating_component_set_exposes_object_index() {
         .collect();
 
     assert_eq!(indices.len(), ITEM_COUNT);
+    drop(view);
 
     let mut removed = 0;
     for index in indices {

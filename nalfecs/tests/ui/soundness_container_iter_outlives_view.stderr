@@ -1,0 +1,12 @@
+error[E0505]: cannot move out of `view` because it is borrowed
+  --> tests/ui/soundness_container_iter_outlives_view.rs:15:10
+   |
+12 |     let mut view = container.lock_view(&view_desc);
+   |         -------- binding `view` declared here
+13 |
+14 |     let components: Vec<_> = nalfecs::container_iter!(<mut Pos>, &mut view).collect();
+   |                                                                  --------- borrow of `view` occurs here
+15 |     drop(view);
+   |          ^^^^ move out of `view` occurs here
+16 |     for (_index, pos) in components {
+   |                          ---------- borrow later used here

@@ -7,7 +7,7 @@ pub struct ObjectIndex {
 }
 
 impl ObjectIndex {
-    pub(crate) fn new(
+    pub fn new(
         object_container_index: ObjectContainerIndex,
         object_index_in_object_container: ObjectIndexInObjectContainer,
     ) -> Self {
@@ -15,6 +15,10 @@ impl ObjectIndex {
             object_container_index,
             object_index_in_object_container,
         }
+    }
+
+    pub fn object_container_index(&self) -> ObjectContainerIndex {
+        self.object_container_index
     }
 
     pub fn object_index_in_object_container(&self) -> ObjectIndexInObjectContainer {

@@ -1,0 +1,9 @@
+error[E0499]: cannot borrow `view` as mutable more than once at a time
+  --> tests/ui/soundness_container_get_aliasing.rs:16:56
+   |
+15 |     let (first,) = nalfecs::container_get!(<mut Pos>, &mut view, index).unwrap();
+   |                                                       --------- first mutable borrow occurs here
+16 |     let (second,) = nalfecs::container_get!(<mut Pos>, &mut view, index).unwrap();
+   |                                                        ^^^^^^^^^ second mutable borrow occurs here
+17 |     first.0 += second.0;
+   |     ------------------- first borrow later used here

@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
 
 use parking_lot::RwLock;
 
@@ -21,46 +21,36 @@ impl<'a> ComponentContainerGuard<'a> {
         Self::Mutable(guard)
     }
 
-    pub(crate) fn as_immutable<ComponentType: 'static>(
-        &self,
-    ) -> Option<&'a ComponentContainer<ComponentType>> {
+    /// The returned reference borrows the guard, so it cannot outlive the lock.
+    fn as_immutable<ComponentType: 'static>(&self) -> Option<&ComponentContainer<ComponentType>> {
         match self {
-            ComponentContainerGuard::Immutable(guard) => guard
-                .downcast_ref::<ComponentContainer<ComponentType>>()
-                .map(|container| unsafe {
-                    std::mem::transmute::<
-                        &ComponentContainer<ComponentType>,
-                        &'a ComponentContainer<ComponentType>,
-                    >(container)
-                }),
+            ComponentContainerGuard::Immutable(guard) => guard.downcast_ref(),
             ComponentContainerGuard::Mutable(_guard) => None,
         }
     }
 
-    pub(crate) fn as_mutable<ComponentType: 'static>(
+    /// The returned reference borrows the guard mutably, so it cannot outlive
+    /// the lock and cannot be aliased.
+    fn as_mutable<ComponentType: 'static>(
         &mut self,
-    ) -> Option<&'a mut ComponentContainer<ComponentType>> {
+    ) -> Option<&mut ComponentContainer<ComponentType>> {
         match self {
             ComponentContainerGuard::Immutable(_guard) => None,
-            ComponentContainerGuard::Mutable(guard) => guard
-                .downcast_mut::<ComponentContainer<ComponentType>>()
-                .map(|container| unsafe {
-                    std::mem::transmute::<
-                        &mut ComponentContainer<ComponentType>,
-                        &'a mut ComponentContainer<ComponentType>,
-                    >(container)
-                }),
+            ComponentContainerGuard::Mutable(guard) => guard.downcast_mut(),
         }
     }
 }
 
+/// Holds the locks of the component containers of a single object container
+/// for the duration of a view. Every reference handed out borrows from this
+/// value, therefore the locks are held as long as any reference is alive.
 pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
-    component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
+    component_containers: Vec<(TypeId, ComponentContainerGuard<'a>)>,
 }
 
 impl<'a> ComponentViewIterator<'a> {
-    pub fn new(component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>) -> Self {
+    pub fn new(component_containers: Vec<(TypeId, ComponentContainerGuard<'a>)>) -> Self {
         Self {
             object_container_index: None,
             component_containers,
@@ -75,6 +65,14 @@ impl<'a> ComponentViewIterator<'a> {
         self
     }
 
+    pub fn object_container_index(&self) -> Option<ObjectContainerIndex> {
+        self.object_container_index
+    }
+
+    pub fn number_of_components(&self) -> usize {
+        self.component_containers.len()
+    }
+
     pub fn object_index(
         &self,
         object_index_in_object_container: ObjectIndexInObjectContainer,
@@ -86,15 +84,11 @@ impl<'a> ComponentViewIterator<'a> {
         ObjectIndex::new(object_container_index, object_index_in_object_container)
     }
 
-    #[track_caller]
-    pub fn component_container<T: 'static>(
-        &self,
-        index: usize,
-    ) -> Option<&'a ComponentContainer<T>> {
+    pub fn component_container<T: 'static>(&self, index: usize) -> Option<&ComponentContainer<T>> {
         self.component_containers
             .get(index)
             .and_then(|(type_id, container)| {
-                if *type_id == std::any::TypeId::of::<T>() {
+                if *type_id == TypeId::of::<T>() {
                     container.as_immutable::<T>()
                 } else {
                     None
@@ -103,10 +97,7 @@ impl<'a> ComponentViewIterator<'a> {
     }
 
     #[track_caller]
-    pub fn component_container_unchecked<T: 'static>(
-        &self,
-        index: usize,
-    ) -> &'a ComponentContainer<T> {
+    pub fn component_container_unchecked<T: 'static>(&self, index: usize) -> &ComponentContainer<T> {
         match self.component_container::<T>(index) {
             Some(container) => container,
             None => panic!(
@@ -116,15 +107,14 @@ impl<'a> ComponentViewIterator<'a> {
         }
     }
 
-    #[track_caller]
     pub fn component_container_mut<T: 'static>(
         &mut self,
         index: usize,
-    ) -> Option<&'a mut ComponentContainer<T>> {
+    ) -> Option<&mut ComponentContainer<T>> {
         self.component_containers
             .get_mut(index)
             .and_then(|(type_id, container)| {
-                if *type_id == std::any::TypeId::of::<T>() {
+                if *type_id == TypeId::of::<T>() {
                     container.as_mutable::<T>()
                 } else {
                     None
@@ -136,7 +126,7 @@ impl<'a> ComponentViewIterator<'a> {
     pub fn component_container_mut_unchecked<T: 'static>(
         &mut self,
         index: usize,
-    ) -> &'a mut ComponentContainer<T> {
+    ) -> &mut ComponentContainer<T> {
         match self.component_container_mut::<T>(index) {
             Some(container) => container,
             None => panic!(
@@ -144,5 +134,59 @@ impl<'a> ComponentViewIterator<'a> {
                 std::any::type_name::<T>()
             ),
         }
+    }
+
+    /// Splits the borrow of this value so every component container can be
+    /// accessed at the same time (some of them mutably). Containers must be
+    /// taken in the order of the view descriptor.
+    pub fn split(&mut self) -> ComponentContainerSplitter<'_, 'a> {
+        ComponentContainerSplitter {
+            guards: self.component_containers.iter_mut().enumerate(),
+        }
+    }
+}
+
+/// Hands out disjoint borrows of the component containers held by a
+/// [`ComponentViewIterator`], one per component, in view descriptor order.
+pub struct ComponentContainerSplitter<'b, 'a> {
+    guards: std::iter::Enumerate<std::slice::IterMut<'b, (TypeId, ComponentContainerGuard<'a>)>>,
+}
+
+impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
+    #[track_caller]
+    pub fn next_immutable<T: 'static>(&mut self) -> &'b ComponentContainer<T> {
+        let Some((index, (type_id, guard))) = self.guards.next() else {
+            panic!("the view has fewer components than requested");
+        };
+        let guard: &'b ComponentContainerGuard<'a> = guard;
+
+        if *type_id == TypeId::of::<T>()
+            && let Some(container) = guard.as_immutable::<T>()
+        {
+            return container;
+        }
+
+        panic!(
+            "Component type at index {index} is not of type `{}`",
+            std::any::type_name::<T>()
+        )
+    }
+
+    #[track_caller]
+    pub fn next_mutable<T: 'static>(&mut self) -> &'b mut ComponentContainer<T> {
+        let Some((index, (type_id, guard))) = self.guards.next() else {
+            panic!("the view has fewer components than requested");
+        };
+
+        if *type_id == TypeId::of::<T>()
+            && let Some(container) = guard.as_mutable::<T>()
+        {
+            return container;
+        }
+
+        panic!(
+            "Component type at index {index} is not of type `mut {}`",
+            std::any::type_name::<T>()
+        )
     }
 }

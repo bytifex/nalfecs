@@ -167,6 +167,10 @@ impl Item {
         tokens.extend(quote! {
             #[derive(Default)]
             pub struct #container_name {
+                /// The object indices. Also a gate: add/remove hold it
+                /// exclusively for their whole duration, views hold it shared
+                /// while they acquire their component locks. So a view never
+                /// sees an object that is only partially added or removed.
                 lock: nalfecs::parking_lot::RwLock<nalfecs::GenerationalSlotMap<()>>,
                 #container_field_definitions
             }
@@ -200,24 +204,37 @@ impl Item {
                     &self,
                     desc: &nalfecs::ComponentViewDescriptorForObjectContainer,
                 ) -> Option<nalfecs::ComponentViewIterator<'_>> {
-                    let _guard = self.lock.write();
-
                     if desc.object_container_type_id() != ::std::any::TypeId::of::<Self>() {
                         return None;
                     }
 
-                    let component_containers = desc
-                        .component_container_accesses()
-                        .iter()
-                        .map(|(component_container_id, access_type)| {
-                            match component_container_id {
-                                #iter_views_for_match_cases
-                                _ => None,
-                            }
-                        })
-                        .collect::<Option<_>>()?;
+                    // Shared, so views do not block each other here; only a
+                    // running add/remove holds them off.
+                    let _gate = self.lock.read();
 
-                    Some(nalfecs::ComponentViewIterator::new(component_containers))
+                    // Concurrent views may be acquiring at the same time, so all
+                    // of them lock in the same order (ascending field index) to
+                    // avoid deadlocking each other.
+                    let accesses = desc.component_container_accesses();
+                    let mut component_containers = ::std::vec::Vec::with_capacity(accesses.len());
+                    component_containers.resize_with(accesses.len(), || None);
+
+                    for &position in desc.lock_order() {
+                        let (component_container_id, access_type) = &accesses[position];
+                        component_containers[position] = match component_container_id {
+                            #iter_views_for_match_cases
+                            _ => return None,
+                        };
+                    }
+
+                    Some(nalfecs::ComponentViewIterator::new(
+                        component_containers
+                            .into_iter()
+                            .map(|component_container| {
+                                component_container.expect("every component container has been locked")
+                            })
+                            .collect(),
+                    ))
                 }
             }
 
@@ -249,6 +266,8 @@ impl Item {
                     index: nalfecs::ObjectIndexInObjectContainer,
                 ) -> Option<#item_name> {
                     let mut object_indices = self.lock.write();
+
+                    object_indices.get_ref(index.into())?;
 
                     #container_remove_calls
 
