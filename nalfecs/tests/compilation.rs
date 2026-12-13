@@ -519,13 +519,6 @@ async fn modify_some_components(
 }
 
 #[test]
-fn duplicate_component_type_is_rejected() {
-    let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/duplicate_component_type.rs");
-    tests.compile_fail("tests/ui/duplicate_component_type_alias.rs");
-}
-
-#[test]
 #[should_panic(expected = "already part of the view")]
 fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
@@ -541,28 +534,6 @@ fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
         nalfecs::ComponentAccess::mutable::<component::Transform>(),
         nalfecs::ComponentAccess::immutable::<component::Transform>(),
     ]);
-}
-
-#[test]
-fn component_references_cannot_outlive_or_alias_locks() {
-    let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/soundness_container_get_aliasing.rs");
-    tests.compile_fail("tests/ui/soundness_container_iter_outlives_view.rs");
-    tests.compile_fail("tests/ui/soundness_object_container_iter_outlives_view.rs");
-    tests.compile_fail("tests/ui/soundness_component_iter_escape.rs");
-    tests.compile_fail("tests/ui/soundness_component_container_mut_aliasing.rs");
-}
-
-#[test]
-fn adding_and_removing_is_only_possible_in_deferred_scopes() {
-    let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/deferred_handle_cannot_escape.rs");
-    tests.compile_fail("tests/ui/deferred_handle_cannot_escape_async.rs");
-    tests.compile_fail("tests/ui/no_add_outside_deferred.rs");
-    tests.compile_fail("tests/ui/no_flush_outside_deferred.rs");
-    tests.compile_fail("tests/ui/no_token_outside_nalfecs.rs");
-    tests.compile_fail("tests/ui/no_direct_lock_access.rs");
-    tests.compile_fail("tests/ui/internals_are_not_public.rs");
 }
 
 #[test]

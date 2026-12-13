@@ -129,6 +129,8 @@ it from git:
 nalfecs = { git = "https://github.com/bytifex/nalfecs" }
 ```
 
+It needs Rust 1.95 or newer.
+
 Run the tests and the benchmarks with `cargo test` and `cargo bench`.
 
 ## License

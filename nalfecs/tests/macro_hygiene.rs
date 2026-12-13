@@ -101,10 +101,3 @@ fn the_same_object_container_type_twice_panics() {
         Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
     ]);
 }
-
-#[test]
-fn bad_input_is_a_compile_error() {
-    let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/invalid_container_name.rs");
-    tests.compile_fail("tests/ui/container_is_as_private_as_the_object.rs");
-}

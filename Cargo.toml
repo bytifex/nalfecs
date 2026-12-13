@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "macros", "nalfecs"]
 
@@ -8,6 +8,9 @@ default-members = ["nalfecs"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# The oldest Rust that builds the crates and runs their tests (CI checks
+# it). parking_lot 0.13 needs 1.95.
+rust-version = "1.95"
 
 [workspace.dependencies]
 quote = "1.0.47"

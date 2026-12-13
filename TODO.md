@@ -1,4 +1,5 @@
 # Todo
+* optional component in view descriptors
 * consider using small buffer optimization in iterators
 * create a `type_descriptors!` macro
   ```rust

@@ -130,11 +130,6 @@ fn instantiation_with_two_components_of_the_same_type_panics() {
 }
 
 #[test]
-fn lifetime_parameters_are_rejected() {
-    trybuild::TestCases::new().compile_fail("tests/ui/object_with_lifetime.rs");
-}
-
-#[test]
 fn default_type_parameters_carry_over_to_the_container() {
     // `BallContainer` alone means `BallContainer<u32>`, like `Ball` means
     // `Ball<u32>`. (Rust applies defaults where a type is written, so

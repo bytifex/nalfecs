@@ -2,6 +2,7 @@
 name = "nalfecs"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license = "MIT"
 description = "The crate provides tools to create structure of arrays for game objects."
 readme = "../README.md"
