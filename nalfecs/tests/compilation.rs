@@ -139,7 +139,7 @@ fn add_remove_through_container() {
 }
 
 #[test]
-fn get_object_container_by_type() {
+fn adding_an_object_without_its_container_returns_none() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
     struct RigidBox {
         transform: component::Transform,
@@ -154,12 +154,23 @@ fn get_object_container_by_type() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    assert!(container.get_object_container_for::<RigidBox>().is_some());
-    assert!(
-        container
-            .get_object_container_for::<RigidSphere>()
-            .is_none()
-    );
+    container.deferred(|deferred| {
+        let transform = || component::Transform(String::new());
+        assert!(
+            deferred
+                .add(RigidBox {
+                    transform: transform()
+                })
+                .is_some()
+        );
+        assert!(
+            deferred
+                .add(RigidSphere {
+                    transform: transform()
+                })
+                .is_none()
+        );
+    });
 }
 
 #[test]

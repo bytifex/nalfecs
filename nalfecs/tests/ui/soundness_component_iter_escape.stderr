@@ -5,4 +5,4 @@ error: lifetime may not live long enough
    |                                                                          ----- ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                                                          |   |
    |                                                                          |   return type of closure is Vec<&'2 mut Pos>
-   |                                                                          has type `ComponentIterMut<'1, Pos>`
+   |                                                                          has type `Flatten<std::vec::IntoIter<&'1 mut [Pos]>>`

@@ -1,7 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::GenerationalSlotMapIndex;
-
 /// Identifies one [`Container`](crate::Container) (shared by its clones), so
 /// indices made by one container are never mistaken for another's.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -19,5 +17,5 @@ impl ContainerId {
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectContainerIndex {
     pub(crate) container_id: ContainerId,
-    pub(crate) slot: GenerationalSlotMapIndex,
+    pub(crate) position: usize,
 }

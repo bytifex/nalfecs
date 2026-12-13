@@ -1,10 +1,5 @@
-error[E0624]: method `flush` is private
+error[E0599]: no method named `flush` found for struct `Container` in the current scope
   --> tests/ui/no_flush_outside_deferred.rs:14:15
    |
 14 |     container.flush();
-   |               ^^^^^ private method
-   |
-  ::: src/container.rs
-   |
-   |     fn flush(&self) {
-   |     --------------- private method defined here
+   |               ^^^^^ method not found in `Container`

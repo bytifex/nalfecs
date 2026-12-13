@@ -1,49 +1,42 @@
 error[E0599]: no method named `write` found for struct `nalfecs::__private::Sealed<T>` in the current scope
-  --> tests/ui/no_direct_lock_access.rs:14:54
+  --> tests/ui/no_direct_lock_access.rs:12:54
    |
-14 |     let _components = object_container.pos_container.write();
+12 |     let _components = object_container.pos_container.write();
    |                                                      ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, ComponentContainer<Pos>>>`
 
 error[E0599]: no method named `write` found for struct `nalfecs::__private::Sealed<T>` in the current scope
-  --> tests/ui/no_direct_lock_access.rs:15:45
+  --> tests/ui/no_direct_lock_access.rs:13:45
    |
-15 |     let _objects = object_container.objects.write();
+13 |     let _objects = object_container.objects.write();
    |                                             ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>>`
 
-error[E0061]: this function takes 3 arguments but 2 arguments were supplied
-  --> tests/ui/no_direct_lock_access.rs:18:17
+error[E0624]: associated function `new` is private
+  --> tests/ui/no_direct_lock_access.rs:16:47
    |
-18 |     let _desc = nalfecs::ObjectContainer::view_descriptor(
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-19 |         object_container,
-20 |         &[nalfecs::ComponentAccess::mutable::<Pos>()],
-   |         --------------------------------------------- argument #2 of type `&nalfecs::__private::Token` is missing
+16 |       let _view = nalfecs::ObjectContainerView::new(Vec::new());
+   |                                                 ^^^ private associated function
    |
-note: method defined here
-  --> src/object_container.rs
+  ::: src/object_container_view.rs
    |
-   |     fn view_descriptor(
-   |        ^^^^^^^^^^^^^^^
-help: provide the argument
-   |
-18 |     let _desc = nalfecs::ObjectContainer::view_descriptor(
-19 |         object_container,
-20 ~         /* &Token */,
-21 ~         &[nalfecs::ComponentAccess::mutable::<Pos>()],
-   |
+   | /     pub(crate) fn new(
+   | |         object_container_index: ObjectContainerIndex,
+   | |         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+   | |         component_containers: Vec<ComponentContainerGuard<'a>>,
+   | |     ) -> Self {
+   | |_____________- private associated function defined here
 
 error[E0061]: this function takes 3 arguments but 1 argument was supplied
-  --> tests/ui/no_direct_lock_access.rs:22:17
+  --> tests/ui/no_direct_lock_access.rs:16:17
    |
-22 |     let _view = nalfecs::ComponentViewIterator::new(Vec::new());
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------ two arguments of type `&nalfecs::__private::Token` and `nalfecs::__private::parking_lot::lock_api::RwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>` are missing
+16 |     let _view = nalfecs::ObjectContainerView::new(Vec::new());
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------ two arguments of type `ObjectContainerIndex` and `nalfecs::__private::parking_lot::lock_api::RwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>` are missing
    |
 note: associated function defined here
-  --> src/component_view_iterator.rs
+  --> src/object_container_view.rs
    |
-   |     pub fn new(
-   |            ^^^
+   |     pub(crate) fn new(
+   |                   ^^^
 help: provide the arguments
    |
-22 |     let _view = nalfecs::ComponentViewIterator::new(/* &Token */, /* RwLockReadGuard<'_, RawRwLock, ObjectPositions> */, Vec::new());
-   |                                                     ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+16 |     let _view = nalfecs::ObjectContainerView::new(/* ObjectContainerIndex */, /* RwLockReadGuard<'_, RawRwLock, ObjectPositions> */, Vec::new());
+   |                                                   ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

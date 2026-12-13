@@ -886,3 +886,42 @@ fn indices_follow_objects_moved_by_removals() {
         ]
     );
 }
+
+/// A panicking destructor of a removed component must not keep the other
+/// object types' operations of the scope from being applied.
+mod panicking_destructor {
+    use super::*;
+
+    pub struct Fuse;
+
+    impl Drop for Fuse {
+        fn drop(&mut self) {
+            panic!("fuse blown");
+        }
+    }
+
+    #[nalfecs::object(container_name = "MineContainer")]
+    pub struct Mine {
+        fuse: Fuse,
+    }
+
+    #[test]
+    fn other_object_types_are_still_applied() {
+        // The mines come first, so their panic would stop the boxes' add.
+        let container = nalfecs::Container::new([
+            Box::new(MineContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+            Box::new(BoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+        ]);
+        let mine = container.deferred(|deferred| deferred.add(Mine { fuse: Fuse }).unwrap());
+
+        let scope = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            container.deferred(|deferred| {
+                assert!(deferred.remove::<Mine>(mine));
+                let _ = deferred.add(bx(1)).unwrap();
+            })
+        }));
+
+        assert!(scope.is_err(), "the destructor's panic reaches the caller");
+        assert_eq!(pos_count(&container), 1);
+    }
+}

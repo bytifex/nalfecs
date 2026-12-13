@@ -1,518 +1,210 @@
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::object::container_field_definitions::ContainerFieldDefinitions;
-
-type ContainerField<'a> = (syn::Ident, &'a syn::Ident, &'a syn::Type);
-
+/// The struct `#[nalfecs::object]` is applied to. Each field is a component.
 pub struct Item(syn::ItemStruct);
 
 impl syn::parse::Parse for Item {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         let span = input.span();
-
         let item_struct: syn::ItemStruct = input.parse()?;
 
         match &item_struct.fields {
-            syn::Fields::Named(fields) if fields.named.is_empty() => {
-                return Err(syn::Error::new(
-                    span,
-                    "expected at least one field (component)",
-                ));
-            }
-            syn::Fields::Named(_) => {}
-            _ => return Err(syn::Error::new(span, "expected struct with named fields")),
+            syn::Fields::Named(fields) if fields.named.is_empty() => Err(syn::Error::new(
+                span,
+                "expected at least one field (component)",
+            )),
+            syn::Fields::Named(_) => Ok(Item(item_struct)),
+            _ => Err(syn::Error::new(span, "expected struct with named fields")),
         }
-
-        Ok(Item(item_struct))
     }
 }
 
 impl Item {
-    fn index_lit(index: usize) -> syn::LitInt {
-        syn::LitInt::new(&index.to_string(), Span::call_site())
-    }
+    /// The struct itself, its object container, and the trait implementations
+    /// connecting them to nalfecs.
+    pub fn to_tokens(&self, krate: &TokenStream, container_name: &syn::Ident) -> TokenStream {
+        let item = &self.0;
+        let item_name = &item.ident;
+        // The container is as visible as the objects it stores.
+        let vis = &item.vis;
 
-    fn type_id_tokens(ty: &syn::Type) -> proc_macro2::TokenStream {
-        quote! {
-            ::std::any::TypeId::of::<#ty>()
-        }
-    }
-
-    fn view_descriptor_component_access_checks(
-        container_fields: &[ContainerField<'_>],
-    ) -> proc_macro2::TokenStream {
-        container_fields
+        // For each component: the field of the object, the field of the
+        // container storing it, its type, and its id (its position).
+        let fields: Vec<&syn::Ident> = item
+            .fields
             .iter()
-            .enumerate()
-            .map(|(index, (_container_field_ident, _field_ident, ty))| {
-                let index_lit = Self::index_lit(index);
-                let type_id = Self::type_id_tokens(ty);
-
-                quote! {
-                    if *type_id == #type_id {
-                        return ::core::option::Option::Some((#index_lit, component_access));
-                    }
-                }
-            })
-            .collect()
-    }
-
-    /// Match arms locking one component container. With `try_lock`, a busy
-    /// lock makes the enclosing function return `Err(WouldBlock)`.
-    fn iter_views_for_match_cases(
-        krate: &TokenStream,
-        container_fields: &[ContainerField<'_>],
-        try_lock: bool,
-    ) -> proc_macro2::TokenStream {
-        container_fields
-            .iter()
-            .enumerate()
-            .map(|(index, (container_field_ident, _field_ident, ty))| {
-                let index_literal = Self::index_lit(index);
-                let type_id = Self::type_id_tokens(ty);
-
-                let (mutable, immutable) = if try_lock {
-                    (
-                        quote! {
-                            #krate::__private::ComponentContainerGuard::try_mutable(self.#container_field_ident.get(token))
-                                .ok_or(#krate::WouldBlock)?
-                        },
-                        quote! {
-                            #krate::__private::ComponentContainerGuard::try_immutable(self.#container_field_ident.get(token))
-                                .ok_or(#krate::WouldBlock)?
-                        },
-                    )
-                } else {
-                    (
-                        quote! { #krate::__private::ComponentContainerGuard::mutable(self.#container_field_ident.get(token)) },
-                        quote! { #krate::__private::ComponentContainerGuard::immutable(self.#container_field_ident.get(token)) },
-                    )
-                };
-
-                quote! {
-                    #index_literal => ::core::option::Option::Some((
-                        #type_id,
-                        if ::core::matches!(access_type, #krate::__private::ComponentAccessType::Mutable) {
-                            #mutable
-                        } else {
-                            #immutable
-                        },
-                    )),
-                }
-            })
-            .collect()
-    }
-
-    fn semantic_duplicate_component_type_check(
-        container_fields: &[ContainerField<'_>],
-    ) -> proc_macro2::TokenStream {
-        let uniqueness_impls: proc_macro2::TokenStream = container_fields
-            .iter()
-            .map(|(_container_field_ident, _field_ident, ty)| {
-                quote! {
-                    impl __NalfecsUniqueComponentType<#ty> for __NalfecsUniqueComponentTypeChecker {}
-                }
-            })
+            .map(|field| field.ident.as_ref().expect("checked when parsing"))
             .collect();
+        // `format_ident!` drops the `r#` of raw identifiers.
+        let containers: Vec<syn::Ident> = fields
+            .iter()
+            .map(|field| format_ident!("{}_container", field))
+            .collect();
+        let types: Vec<&syn::Type> = item.fields.iter().map(|field| &field.ty).collect();
+        let ids = 0..fields.len() as u16;
+        let component_count = fields.len();
+
+        // Paths used by the generated code, which must not depend on the
+        // names the calling crate defines.
+        let private = quote! { #krate::__private };
+        let option = quote! { ::core::option::Option };
+        let result = quote! { ::core::result::Result };
+        let type_id = quote! { ::std::any::TypeId };
+        let rw_lock = quote! { #private::parking_lot::RwLock };
+        let write_guard = quote! { #private::parking_lot::RwLockWriteGuard };
 
         quote! {
+            #item
+
+            // Two components of the same type would be stored in the same
+            // place, so they are rejected: their impls would conflict.
             const _: () = {
                 trait __NalfecsUniqueComponentType<T> {}
                 struct __NalfecsUniqueComponentTypeChecker;
-
-                #uniqueness_impls
+                #(impl __NalfecsUniqueComponentType<#types> for __NalfecsUniqueComponentTypeChecker {})*
             };
-        }
-    }
 
-    /// A struct holding the object positions and every component container
-    /// write-locked, with methods to insert and take whole objects. Generated
-    /// inside the hidden `const _` block.
-    fn locked_components(
-        krate: &TokenStream,
-        container_fields: &[ContainerField<'_>],
-        item_name: &syn::Ident,
-    ) -> proc_macro2::TokenStream {
-        // Mixed-site hygiene: the fields of the object are bound as locals in
-        // `take`, and must not shadow these whatever they are called.
-        let token = syn::Ident::new("token", Span::mixed_site());
-        let position = syn::Ident::new("position", Span::mixed_site());
-        let index = syn::Ident::new("index", Span::mixed_site());
-        let object = syn::Ident::new("object", Span::mixed_site());
-
-        let guard_fields = container_fields
-            .iter()
-            .map(|(container_field_ident, _, ty)| {
-                quote! {
-                    #container_field_ident: #krate::__private::parking_lot::RwLockWriteGuard<
-                        'a,
-                        #krate::ComponentContainer<#ty>
-                    >,
-                }
-            });
-
-        // Every component goes to the same position as the object.
-        let pushes = container_fields
-            .iter()
-            .map(|(container_field_ident, field_ident, _)| {
-                quote! {
-                    self.#container_field_ident.__push(#token, #object.#field_ident);
-                }
-            });
-
-        let takes = container_fields
-            .iter()
-            .map(|(container_field_ident, field_ident, _)| {
-                quote! {
-                    let #field_ident = self
-                        .#container_field_ident
-                        .__swap_remove(#token, #position);
-                }
-            });
-
-        let field_idents = container_fields
-            .iter()
-            .map(|(_, field_ident, _)| field_ident);
-
-        quote! {
-            struct __NalfecsLocked<'a> {
-                objects: #krate::__private::parking_lot::RwLockWriteGuard<
-                    'a,
-                    #krate::__private::ObjectPositions,
-                >,
-                #(#guard_fields)*
-            }
-
-            impl __NalfecsLocked<'_> {
-                fn insert(
-                    &mut self,
-                    #token: &#krate::__private::Token,
-                    #index: #krate::ObjectIndexInObjectContainer,
-                    #object: #item_name,
-                ) {
-                    self.objects.__push(#token, #index);
-                    #(#pushes)*
-                }
-
-                fn take(
-                    &mut self,
-                    #token: &#krate::__private::Token,
-                    #index: #krate::ObjectIndexInObjectContainer,
-                ) -> ::core::option::Option<#item_name> {
-                    let #position = self.objects.__swap_remove(#token, #index)?;
-                    #(#takes)*
-                    ::core::option::Option::Some(#item_name { #(#field_idents,)* })
-                }
-            }
-        }
-    }
-
-    pub fn to_tokens(
-        &self,
-        tokens: &mut proc_macro2::TokenStream,
-        krate: &TokenStream,
-        container_name: &syn::Ident,
-    ) {
-        let item_struct = &self.0;
-        let item_name = &item_struct.ident;
-        // The container is as visible as the object it stores.
-        let vis = &item_struct.vis;
-
-        let container_fields = item_struct
-            .fields
-            .iter()
-            .map(|field| {
-                let field_ident = field
-                    .ident
-                    .as_ref()
-                    .expect("only structs with named fields are allowed");
-
-                // `format_ident!` drops the `r#` of raw identifiers.
-                let container_field_ident = format_ident!("{}_container", field_ident);
-
-                (container_field_ident, field_ident, &field.ty)
-            })
-            .collect::<Vec<ContainerField<'_>>>();
-
-        let container_field_definitions = ContainerFieldDefinitions(krate, &container_fields);
-        let container_field_idents = container_fields
-            .iter()
-            .map(|(container_field_ident, _, _)| container_field_ident)
-            .collect::<Vec<_>>();
-
-        let container_type_ids = container_fields
-            .iter()
-            .map(|(_container_field_ident, _field_ident, ty)| Self::type_id_tokens(ty))
-            .collect::<syn::punctuated::Punctuated<proc_macro2::TokenStream, syn::Token![,]>>();
-        let item_field_count = Self::index_lit(container_fields.len());
-
-        let view_descriptor_component_access_checks =
-            Self::view_descriptor_component_access_checks(&container_fields);
-
-        let iter_views_for_match_cases =
-            Self::iter_views_for_match_cases(krate, &container_fields, false);
-        let try_iter_views_for_match_cases =
-            Self::iter_views_for_match_cases(krate, &container_fields, true);
-        let semantic_duplicate_component_type_check =
-            Self::semantic_duplicate_component_type_check(&container_fields);
-
-        let locked_components = Self::locked_components(krate, &container_fields, item_name);
-
-        tokens.extend(quote! {
-            #item_struct
-            #semantic_duplicate_component_type_check
-
-            /// Objects can only be added and removed through
-            /// `nalfecs::Container::deferred` / `deferred_async`.
-            ///
-            /// # Locking
-            ///
-            /// - `indices` and `pending` are never held while waiting for another
-            ///   lock, so they can be taken anywhere. Applying holds `pending`
-            ///   for the whole batch and takes `indices` inside it; queuing takes
-            ///   them one after the other, never in the opposite order.
-            /// - `objects` (where each object is stored): views hold it shared
-            ///   for their whole life and lock their components after it, in
-            ///   ascending field order. Applying queued operations holds it
-            ///   exclusively, then takes every component lock (immediately, as
-            ///   no view can exist then), so it is atomic to views.
-            /// - Queuing only touches `indices` and `pending`, so it never
-            ///   waits for a view.
+            /// Stores objects for a `nalfecs::Container`. They can only be
+            /// added and removed through `Container::deferred` and
+            /// `Container::deferred_async`.
             #[derive(::core::default::Default)]
             #vis struct #container_name {
-                objects: #krate::__private::Sealed<
-                    #krate::__private::parking_lot::RwLock<#krate::__private::ObjectPositions>
-                >,
-                indices: #krate::__private::ObjectIndices,
-                pending: #krate::__private::PendingQueue<#item_name>,
-                #container_field_definitions
+                /// Where each object is stored.
+                objects: #private::Sealed<#rw_lock<#private::ObjectPositions>>,
+                /// Reserves an index for each added object.
+                indices: #private::ObjectIndices,
+                /// Adds and removes waiting for the end of their scope.
+                pending: #private::PendingQueue<#item_name>,
+                #(#containers: #private::Sealed<#rw_lock<#krate::ComponentContainer<#types>>>,)*
             }
 
             impl #container_name {
-                pub const fn component_type_ids() -> &'static [::std::any::TypeId] {
-                    static TYPE_IDS: [::std::any::TypeId; #item_field_count] = [
-                        #container_type_ids
-                    ];
-
-                    &TYPE_IDS
-                }
-
                 pub fn new() -> Self {
                     ::core::default::Default::default()
                 }
             }
 
-            // Everything that changes which objects exist lives in this block,
-            // so user code cannot name it, and needs a token only nalfecs can
-            // create.
+            impl #krate::Object for #item_name {
+                type Container = #container_name;
+            }
+
+            // Everything here locks or changes the container, which needs a
+            // token only nalfecs can create.
             const _: () = {
-                #locked_components
+                /// Every lock of the container, held while queued operations
+                /// are applied.
+                struct __NalfecsLocked<'a> {
+                    objects: #write_guard<'a, #private::ObjectPositions>,
+                    #(#containers: #write_guard<'a, #krate::ComponentContainer<#types>>,)*
+                }
 
-                fn lock_components<'a>(
-                    container: &'a #container_name,
-                    token: &#krate::__private::Token,
-                ) -> __NalfecsLocked<'a> {
-                    // The object positions first, then the components in field
-                    // order.
-                    __NalfecsLocked {
-                        objects: container.objects.get(token).write(),
-                        #(#container_field_idents: container.#container_field_idents.get(token).write(),)*
+                impl<'a> __NalfecsLocked<'a> {
+                    /// The object positions first, then the components in
+                    /// field order.
+                    fn lock(
+                        container: &'a #container_name,
+                        token: &#private::Token,
+                        mode: #private::LockMode,
+                    ) -> #option<Self> {
+                        #option::Some(Self {
+                            objects: #private::write(container.objects.get(token), mode)?,
+                            #(#containers: #private::write(container.#containers.get(token), mode)?,)*
+                        })
                     }
-                }
 
-                fn try_lock_components<'a>(
-                    container: &'a #container_name,
-                    token: &#krate::__private::Token,
-                ) -> ::core::option::Option<__NalfecsLocked<'a>> {
-                    ::core::option::Option::Some(__NalfecsLocked {
-                        objects: container.objects.get(token).try_write()?,
-                        #(#container_field_idents: container.#container_field_idents.get(token).try_write()?,)*
-                    })
-                }
-
-                /// Returns the removed objects so they can be dropped after the
-                /// locks are released.
-                fn apply_pending(
-                    container: &#container_name,
-                    locked: &mut __NalfecsLocked<'_>,
-                    token: &#krate::__private::Token,
-                ) -> ::std::vec::Vec<#item_name> {
-                    let mut removed = ::std::vec::Vec::new();
-
-                    container.pending.drain(token, |operation| {
-                        match operation {
-                            #krate::__private::PendingOperation::Add(index, object) => {
-                                locked.insert(token, index, object);
+                    /// Applies the queued operations in order. Returns the
+                    /// removed objects, to be dropped once the locks are
+                    /// released.
+                    fn apply(
+                        &mut self,
+                        container: &#container_name,
+                        token: &#private::Token,
+                    ) -> ::std::vec::Vec<#item_name> {
+                        let mut removed = ::std::vec::Vec::new();
+                        container.pending.drain(token, |operation| match operation {
+                            #private::PendingOperation::Add(index, object) => {
+                                // Every component goes to the same position.
+                                self.objects.__push(token, index);
+                                #(self.#containers.__push(token, object.#fields);)*
                             }
-                            #krate::__private::PendingOperation::Remove(index) => {
-                                if let ::core::option::Option::Some(object) = locked.take(token, index) {
+                            #private::PendingOperation::Remove(index) => {
+                                if let #option::Some(position) = self.objects.__swap_remove(token, index) {
                                     container.indices.release(token, index);
-                                    removed.push(object);
+                                    removed.push(#item_name {
+                                        #(#fields: self.#containers.__swap_remove(token, position),)*
+                                    });
                                 }
                             }
-                        }
-                    });
-
-                    removed
+                        });
+                        removed
+                    }
                 }
 
                 impl #krate::ObjectContainer for #container_name {
-                    fn view_descriptor(
+                    fn component_type_ids(&self) -> &'static [#type_id] {
+                        static TYPE_IDS: [#type_id; #component_count] = [#(#type_id::of::<#types>(),)*];
+                        &TYPE_IDS
+                    }
+
+                    fn objects(&self, token: &#private::Token) -> &#rw_lock<#private::ObjectPositions> {
+                        self.objects.get(token)
+                    }
+
+                    fn lock_component(
                         &self,
-                        _token: &#krate::__private::Token,
-                        component_accesses: &[#krate::ComponentAccess],
-                    ) -> ::core::option::Option<#krate::__private::ComponentViewDescriptorForObjectContainer> {
-                        let component_indices = component_accesses
-                            .iter()
-                            .map(|component_access| {
-                                let (type_id, component_access) = match component_access {
-                                    #krate::ComponentAccess::Immutable(type_id) => {
-                                        (type_id, #krate::__private::ComponentAccessType::Immutable)
-                                    }
-                                    #krate::ComponentAccess::Mutable(type_id) => {
-                                        (type_id, #krate::__private::ComponentAccessType::Mutable)
-                                    }
-                                };
-
-                                #view_descriptor_component_access_checks
-                                ::core::option::Option::None
-                            })
-                            .collect::<::core::option::Option<_>>()?;
-
-                        ::core::option::Option::Some(#krate::__private::ComponentViewDescriptorForObjectContainer::new::<Self>(component_indices))
+                        token: &#private::Token,
+                        id: #private::ComponentContainerId,
+                        access: #private::ComponentAccessType,
+                        mode: #private::LockMode,
+                    ) -> #option<#private::ComponentContainerGuard<'_>> {
+                        match id {
+                            #(#ids => #private::ComponentContainerGuard::lock(self.#containers.get(token), access, mode),)*
+                            _ => ::core::unreachable!("component container {} does not exist", id),
+                        }
                     }
 
-                    fn iter_views_for(
+                    fn apply_pending(
                         &self,
-                        token: &#krate::__private::Token,
-                        desc: &#krate::__private::ComponentViewDescriptorForObjectContainer,
-                    ) -> ::core::option::Option<#krate::ComponentViewIterator<'_>> {
-                        #krate::__private::assert_can_block_on_locks("locking a component view");
-
-                        if desc.object_container_type_id() != ::std::any::TypeId::of::<Self>() {
-                            return ::core::option::Option::None;
+                        token: &#private::Token,
+                        mode: #private::LockMode,
+                    ) -> #result<(), #krate::WouldBlock> {
+                        if self.pending.is_empty() {
+                            return #result::Ok(());
                         }
-
-                        // Shared, so views do not block each other here; only
-                        // applying queued operations holds them off. Held by
-                        // the view, so the object positions stay put.
-                        let objects = self.objects.get(token).read();
-
-                        // Concurrent views may be acquiring at the same time, so
-                        // all of them lock in the same order (ascending field
-                        // index) to avoid deadlocking each other.
-                        let accesses = desc.component_container_accesses();
-                        let mut component_containers = ::std::vec::Vec::with_capacity(accesses.len());
-                        component_containers.resize_with(accesses.len(), || ::core::option::Option::None);
-
-                        for &position in desc.lock_order() {
-                            let (component_container_id, access_type) = &accesses[position];
-                            component_containers[position] = match component_container_id {
-                                #iter_views_for_match_cases
-                                _ => return ::core::option::Option::None,
-                            };
-                        }
-
-                        ::core::option::Option::Some(#krate::ComponentViewIterator::new(
-                            token,
-                            objects,
-                            component_containers
-                                .into_iter()
-                                .map(|component_container| {
-                                    component_container.expect("every component container has been locked")
-                                })
-                                .collect(),
-                        ))
-                    }
-
-                    fn try_iter_views_for(
-                        &self,
-                        token: &#krate::__private::Token,
-                        desc: &#krate::__private::ComponentViewDescriptorForObjectContainer,
-                    ) -> ::core::result::Result<::core::option::Option<#krate::ComponentViewIterator<'_>>, #krate::WouldBlock> {
-                        if desc.object_container_type_id() != ::std::any::TypeId::of::<Self>() {
-                            return ::core::result::Result::Ok(::core::option::Option::None);
-                        }
-
-                        // Nothing here waits, so the lock order does not matter.
-                        let objects = self.objects.get(token).try_read().ok_or(#krate::WouldBlock)?;
-
-                        let component_containers = desc
-                            .component_container_accesses()
-                            .iter()
-                            .map(|(component_container_id, access_type)| {
-                                ::core::result::Result::Ok(match component_container_id {
-                                    #try_iter_views_for_match_cases
-                                    _ => ::core::option::Option::None,
-                                })
-                            })
-                            .collect::<::core::result::Result<::core::option::Option<_>, #krate::WouldBlock>>()?;
-
-                        ::core::result::Result::Ok(component_containers.map(|component_containers| {
-                            #krate::ComponentViewIterator::new(token, objects, component_containers)
-                        }))
-                    }
-
-                    fn has_pending(&self, _token: &#krate::__private::Token) -> bool {
-                        !self.pending.is_empty()
-                    }
-
-                    fn flush(&self, token: &#krate::__private::Token) {
-                        #krate::__private::assert_can_block_on_locks(
-                            "ending a `Container::deferred` scope",
-                        );
-
-                        let mut locked = lock_components(self, token);
-                        let removed = apply_pending(self, &mut locked, token);
-                        // Release the locks before running the removed objects'
-                        // destructors.
+                        let mut locked = __NalfecsLocked::lock(self, token, mode).ok_or(#krate::WouldBlock)?;
+                        let removed = locked.apply(self, token);
+                        // Their destructors run without holding the locks.
                         ::core::mem::drop(locked);
                         ::core::mem::drop(removed);
-                    }
-
-                    fn try_flush(
-                        &self,
-                        token: &#krate::__private::Token,
-                    ) -> ::core::result::Result<(), #krate::WouldBlock> {
-                        let mut locked = try_lock_components(self, token).ok_or(#krate::WouldBlock)?;
-                        let removed = apply_pending(self, &mut locked, token);
-                        ::core::mem::drop(locked);
-                        ::core::mem::drop(removed);
-                        ::core::result::Result::Ok(())
+                        #result::Ok(())
                     }
                 }
 
                 impl #krate::ObjectContainerFor<#item_name> for #container_name {
                     fn add_object_deferred(
                         &self,
-                        token: &#krate::__private::Token,
+                        token: &#private::Token,
                         object: #item_name,
                     ) -> #krate::ObjectIndexInObjectContainer {
                         let index = self.indices.reserve(token);
-                        self.pending
-                            .push(token, #krate::__private::PendingOperation::Add(index, object));
+                        self.pending.push(token, #private::PendingOperation::Add(index, object));
                         index
                     }
 
                     fn remove_object_deferred(
                         &self,
-                        token: &#krate::__private::Token,
+                        token: &#private::Token,
                         index: #krate::ObjectIndexInObjectContainer,
                     ) -> bool {
-                        if !self.indices.is_in_use(index) {
-                            return false;
+                        let exists = self.indices.is_in_use(index);
+                        if exists {
+                            self.pending.push(token, #private::PendingOperation::Remove(index));
                         }
-                        self.pending
-                            .push(token, #krate::__private::PendingOperation::Remove(index));
-                        true
+                        exists
                     }
                 }
             };
-
-            impl #krate::Object for #item_name {
-                type Container = #container_name;
-            }
-        });
+        }
     }
 }

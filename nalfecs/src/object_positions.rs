@@ -29,7 +29,7 @@ impl ObjectPositions {
     /// The position of the object at `index`, if it is stored. Stale indices
     /// (of removed objects) have none, even if their slot was reused.
     pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
-        let position = (*self.positions.get(index.slot())?)?;
+        let position = (*self.positions.get(index.slot)?)?;
         (self.indices[position] == index).then_some(position)
     }
 
@@ -41,7 +41,7 @@ impl ObjectPositions {
     /// If the slot of `index` is already stored.
     #[doc(hidden)]
     pub fn __push(&mut self, _token: &Token, index: ObjectIndexInObjectContainer) -> usize {
-        let slot = index.slot();
+        let slot = index.slot;
         if slot >= self.positions.len() {
             self.positions.resize(slot + 1, None);
         }
@@ -67,9 +67,9 @@ impl ObjectPositions {
     ) -> Option<usize> {
         let position = self.position_of(index)?;
         self.indices.swap_remove(position);
-        self.positions[index.slot()] = None;
+        self.positions[index.slot] = None;
         if let Some(moved) = self.indices.get(position) {
-            self.positions[moved.slot()] = Some(position);
+            self.positions[moved.slot] = Some(position);
         }
         Some(position)
     }
@@ -78,10 +78,8 @@ impl ObjectPositions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GenerationalSlotMapIndex;
-
-    fn index(slot: usize, version: isize) -> ObjectIndexInObjectContainer {
-        ObjectIndexInObjectContainer(GenerationalSlotMapIndex::from_parts(slot, version))
+    fn index(slot: usize, version: u64) -> ObjectIndexInObjectContainer {
+        ObjectIndexInObjectContainer { slot, version }
     }
 
     #[test]

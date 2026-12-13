@@ -1,18 +1,19 @@
 use std::{
-    any::TypeId,
-    collections::HashMap,
+    any::Any,
     future::Future,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
 };
 
 use crate::{
-    __private::Token,
+    __private::{self, ComponentContainerGuard, LockMode, Token},
     ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
-    ComponentViewIterator, Deferred, GenerationalSlotMap, Object, ObjectContainer,
-    ObjectContainerFor, ObjectContainerIndex, ObjectIndex, WouldBlock,
-    async_flush::AsyncFlusher,
+    Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
+    ObjectContainerView, ObjectIndex, WouldBlock,
+    async_flush::FlushThread,
+    component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
 };
@@ -31,12 +32,15 @@ use crate::{
 /// they need. Never do either while the same thread holds a view: that can
 /// deadlock, so it panics instead (in every build). Queuing with [`Deferred`] and
 /// [`Container::try_lock_view`] never wait.
+///
+/// Clones share the same objects.
 #[derive(Clone)]
-pub struct Container {
+pub struct Container(Arc<Inner>);
+
+struct Inner {
     id: ContainerId,
-    object_containers: Arc<GenerationalSlotMap<Box<dyn ObjectContainer>>>,
-    object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
-    async_flusher: Arc<AsyncFlusher>,
+    object_containers: Vec<Box<dyn ObjectContainer>>,
+    flush_thread: FlushThread,
 }
 
 impl Container {
@@ -46,63 +50,63 @@ impl Container {
     /// container of their type, so a second one could never receive any.
     #[track_caller]
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
-        let id = ContainerId::unique();
-        let mut object_containers = GenerationalSlotMap::default();
-        let mut object_container_indices_by_type = HashMap::new();
+        let object_containers: Vec<Box<dyn ObjectContainer>> = containers.into_iter().collect();
 
-        for container in containers {
-            let object_container_type = container.as_any().type_id();
-            let type_name = container.type_name();
-            let object_container_index = ObjectContainerIndex {
-                container_id: id,
-                slot: object_containers.create_object(container),
-            };
-
-            if object_container_indices_by_type
-                .insert(object_container_type, object_container_index)
-                .is_some()
+        for (position, container) in object_containers.iter().enumerate() {
+            let type_id = as_any(&**container).type_id();
+            if object_containers[..position]
+                .iter()
+                .any(|earlier| as_any(&**earlier).type_id() == type_id)
             {
-                panic!("nalfecs: `{type_name}` was passed to `Container::new` more than once");
+                panic!(
+                    "nalfecs: `{}` was passed to `Container::new` more than once",
+                    container.type_name()
+                );
             }
         }
 
-        Container {
-            id,
-            object_containers: Arc::new(object_containers),
-            object_container_indices_by_type: Arc::new(object_container_indices_by_type),
-            async_flusher: Arc::default(),
+        Container(Arc::new(Inner {
+            id: ContainerId::unique(),
+            object_containers,
+            flush_thread: FlushThread::default(),
+        }))
+    }
+
+    fn index(&self, position: usize) -> ObjectContainerIndex {
+        ObjectContainerIndex {
+            container_id: self.0.id,
+            position,
         }
     }
 
-    pub fn get_object_container_for<T>(&self) -> Option<&T::Container>
+    /// The object container storing `T` objects, if there is one.
+    pub(crate) fn object_container_for<T>(&self) -> Option<(ObjectContainerIndex, &T::Container)>
     where
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        self.typed_object_container::<T>()
-            .map(|(_index, container)| container)
+        self.0
+            .object_containers
+            .iter()
+            .enumerate()
+            .find_map(|(position, container)| {
+                let container = as_any(&**container).downcast_ref::<T::Container>()?;
+                Some((self.index(position), container))
+            })
     }
 
-    pub(crate) fn typed_object_container<T>(&self) -> Option<(ObjectContainerIndex, &T::Container)>
+    /// The object container of the `T` object at `index`, if `index` was
+    /// made by this container (or a clone of it) for a `T` object.
+    pub(crate) fn object_container_of<T>(&self, index: ObjectIndex) -> Option<&T::Container>
     where
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let object_container_index = *self
-            .object_container_indices_by_type
-            .get(&TypeId::of::<T::Container>())?;
-        let container = self.object_container(object_container_index)?;
-        let typed_container = container.as_any().downcast_ref::<T::Container>()?;
-        Some((object_container_index, typed_container))
-    }
-
-    pub(crate) fn typed_object_container_of<T>(&self, index: ObjectIndex) -> Option<&T::Container>
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        let container = self.object_container(index.object_container_index)?;
-        container.as_any().downcast_ref::<T::Container>()
+        let index = index.object_container_index;
+        if index.container_id != self.0.id {
+            return None;
+        }
+        as_any(&*self.0.object_containers[index.position]).downcast_ref::<T::Container>()
     }
 
     /// # Panics
@@ -126,37 +130,26 @@ impl Container {
         }
 
         let view_descriptors = self
+            .0
             .object_containers
             .iter()
-            .filter_map(|(index, container)| {
-                Some((
-                    ObjectContainerIndex {
-                        container_id: self.id,
-                        slot: index,
-                    },
-                    container.view_descriptor(&Token::new(), component_accesses)?,
-                ))
+            .enumerate()
+            .filter_map(|(position, container)| {
+                let desc = ComponentViewDescriptorForObjectContainer::new(
+                    container.component_type_ids(),
+                    component_accesses,
+                )?;
+                Some((self.index(position), desc))
             })
             .collect();
 
-        ComponentViewDescriptor::new(self.id, view_descriptors, component_accesses.len())
-    }
-
-    /// The object container at `index`, if `index` was made by this
-    /// container (or a clone of it).
-    fn object_container(&self, index: ObjectContainerIndex) -> Option<&dyn ObjectContainer> {
-        if index.container_id != self.id {
-            return None;
-        }
-        self.object_containers
-            .get_ref(index.slot)
-            .map(|container| &**container)
+        ComponentViewDescriptor::new(self.0.id, view_descriptors, component_accesses.len())
     }
 
     #[track_caller]
     fn assert_own_view_descriptor(&self, view_desc: &ComponentViewDescriptor) {
         assert!(
-            view_desc.container_id() == self.id,
+            view_desc.container_id() == self.0.id,
             "nalfecs: the view descriptor was made by another `Container`"
         );
     }
@@ -175,18 +168,15 @@ impl Container {
         self.assert_own_view_descriptor(view_desc);
         let _acquisition = ViewAcquisition::start();
 
-        let object_container_views = view_desc
+        let views = view_desc
             .view_descriptors
             .iter()
-            .filter_map(|(container_index, view_desc_for_container)| {
-                let container = self.object_container(*container_index)?;
-                container
-                    .iter_views_for(&Token::new(), view_desc_for_container)
-                    .map(|view| view.with_object_container_index(*container_index))
+            .map(|(index, desc)| {
+                self.lock_object_container(*index, desc, LockMode::Wait)
+                    .expect("waiting for locks always gets them")
             })
             .collect();
-
-        ComponentView::new(object_container_views, view_desc.number_of_components())
+        ComponentView::new(views, view_desc.number_of_components())
     }
 
     /// Like [`Container::lock_view`], but fails instead of waiting if a lock
@@ -201,23 +191,16 @@ impl Container {
         view_desc: &ComponentViewDescriptor,
     ) -> Result<ComponentView<'_>, WouldBlock> {
         self.assert_own_view_descriptor(view_desc);
-        let mut object_container_views = Vec::with_capacity(view_desc.view_descriptors.len());
 
-        for (container_index, view_desc_for_container) in &view_desc.view_descriptors {
-            let Some(container) = self.object_container(*container_index) else {
-                continue;
-            };
-            if let Some(view) =
-                container.try_iter_views_for(&Token::new(), view_desc_for_container)?
-            {
-                object_container_views.push(view.with_object_container_index(*container_index));
-            }
-        }
-
-        Ok(ComponentView::new(
-            object_container_views,
-            view_desc.number_of_components(),
-        ))
+        let views = view_desc
+            .view_descriptors
+            .iter()
+            .map(|(index, desc)| {
+                self.lock_object_container(*index, desc, LockMode::Try)
+                    .ok_or(WouldBlock)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(ComponentView::new(views, view_desc.number_of_components()))
     }
 
     /// Like [`Container::lock_view`], but only locks the object container
@@ -236,27 +219,47 @@ impl Container {
         self.assert_own_view_descriptor(view_desc);
         let _acquisition = ViewAcquisition::start();
 
-        ComponentView::new(
-            self.view_for_object(view_desc, object_index)
-                .into_iter()
-                .collect(),
-            view_desc.number_of_components(),
-        )
-    }
-
-    fn view_for_object<'a>(
-        &'a self,
-        view_desc: &ComponentViewDescriptor,
-        object_index: ObjectIndex,
-    ) -> Option<ComponentViewIterator<'a>> {
-        let (container_index, view_desc_for_container) = view_desc
+        let views = view_desc
             .view_descriptors
             .iter()
-            .find(|(container_index, _)| *container_index == object_index.object_container_index)?;
-        let container = self.object_container(*container_index)?;
-        container
-            .iter_views_for(&Token::new(), view_desc_for_container)
-            .map(|view| view.with_object_container_index(*container_index))
+            .filter(|(index, _)| *index == object_index.object_container_index)
+            .map(|(index, desc)| {
+                self.lock_object_container(*index, desc, LockMode::Wait)
+                    .expect("waiting for locks always gets them")
+            })
+            .collect();
+        ComponentView::new(views, view_desc.number_of_components())
+    }
+
+    /// Locks the part of a view in one object container. `None` only if
+    /// `mode` is [`LockMode::Try`] and a lock is held.
+    fn lock_object_container(
+        &self,
+        index: ObjectContainerIndex,
+        desc: &ComponentViewDescriptorForObjectContainer,
+        mode: LockMode,
+    ) -> Option<ObjectContainerView<'_>> {
+        let container = &*self.0.object_containers[index.position];
+        let token = &Token::new();
+
+        // Shared, so views do not block each other; held by the view, so the
+        // objects stay where they are.
+        let objects = __private::read(container.objects(token), mode)?;
+
+        // Every view locks the components in the same order (ascending id),
+        // so views waiting for each other cannot deadlock.
+        let accesses = desc.component_container_accesses();
+        let mut guards: Vec<Option<ComponentContainerGuard>> =
+            accesses.iter().map(|_| None).collect();
+        for &position in desc.lock_order() {
+            let (id, access) = accesses[position];
+            guards[position] = Some(container.lock_component(token, id, access, mode)?);
+        }
+
+        let guards = guards
+            .into_iter()
+            .map(|guard| guard.expect("every component is locked"));
+        Some(ObjectContainerView::new(index, objects, guards.collect()))
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -265,16 +268,11 @@ impl Container {
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
-        let slices = view
+        let slices: Vec<&[T]> = view
             .object_container_views_mut()
-            .map(|object_container_view| {
-                object_container_view
-                    .split()
-                    .next_immutable::<T>()
-                    .as_slice()
-            })
+            .map(|view| view.split().next_immutable::<T>().as_slice())
             .collect();
-        f(ComponentIter::new(slices))
+        f(slices.into_iter().flatten())
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -286,16 +284,11 @@ impl Container {
     ) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::mutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
-        let slices = view
+        let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
-            .map(|object_container_view| {
-                object_container_view
-                    .split()
-                    .next_mutable::<T>()
-                    .as_mut_slice()
-            })
+            .map(|view| view.split().next_mutable::<T>().as_mut_slice())
             .collect();
-        f(ComponentIterMut::new(slices))
+        f(slices.into_iter().flatten())
     }
 
     /// Runs `f` with a [`Deferred`] handle for adding and removing objects,
@@ -341,13 +334,21 @@ impl Container {
     /// far. If `f` panics, its operations stay queued and are applied when the
     /// next scope ends.
     ///
+    /// The operations are applied one object type at a time. A view sees all
+    /// of a scope's changes to an object type or none of them, but a view
+    /// spanning several object types can see the changes to one type before
+    /// those to another (for example an object replaced by an object of
+    /// another type briefly appearing twice, or not at all).
+    ///
     /// # Panics
     ///
-    /// If this thread still holds a view when the scope ends.
+    /// - If this thread still holds a view when the scope ends.
+    /// - If the destructor of a removed component panics. The operations of
+    ///   the other object types are still applied first.
     #[track_caller]
     pub fn deferred<R>(&self, f: impl FnOnce(&Deferred<'_>) -> R) -> R {
         let result = f(&Deferred::new(self));
-        self.flush();
+        self.end_scope();
         result
     }
 
@@ -368,28 +369,51 @@ impl Container {
     ///
     /// - If applying the operations is blocked while this thread holds a
     ///   view, which could make it wait forever. For example a view held
-    ///   across the end of the scope on a single-threaded runtime.
-    /// - If the destructor of a removed component panics.
+    ///   across the end of the scope on a single-threaded runtime. The check
+    ///   cannot tell which task holds the view: it also panics when another
+    ///   task on this thread holds one (even of other components) while
+    ///   someone else blocks the operations, although that other task would
+    ///   release it eventually.
+    /// - If the destructor of a removed component panics. The operations of
+    ///   the other object types are still applied first.
     pub async fn deferred_async<R>(&self, f: impl AsyncFnOnce(&Deferred<'_>) -> R) -> R {
         let result = f(&Deferred::new(self)).await;
-        self.flush_without_blocking().await;
+        self.end_async_scope().await;
         result
     }
 
     #[track_caller]
-    fn flush(&self) {
+    fn end_scope(&self) {
         assert_can_block_on_locks("ending a `Container::deferred` scope");
-        self.apply_pending_blocking();
+        self.apply_pending();
+    }
+
+    async fn end_async_scope(&self) {
+        if self.try_apply_pending() {
+            return;
+        }
+
+        // On a single-threaded runtime a view held by this thread may never
+        // be released while this task waits.
+        assert_can_block_on_locks("ending a `Container::deferred_async` scope");
+
+        // Short contention is common: let the lock holders run once.
+        YieldNow::default().await;
+        if self.try_apply_pending() {
+            return;
+        }
+
+        self.0.flush_thread.flush(self).await;
     }
 
     /// Applies every queued operation, waiting for the locks.
-    pub(crate) fn apply_pending_blocking(&self) {
+    pub(crate) fn apply_pending(&self) {
         let token = &Token::new();
-        for (_index, object_container) in self.object_containers.iter() {
-            if object_container.has_pending(token) {
-                object_container.flush(token);
-            }
-        }
+        self.for_each_object_container(|object_container| {
+            object_container
+                .apply_pending(token, LockMode::Wait)
+                .expect("waiting for locks always gets them");
+        });
     }
 
     /// Applies what it can without waiting. Returns whether everything was
@@ -397,51 +421,58 @@ impl Container {
     fn try_apply_pending(&self) -> bool {
         let token = &Token::new();
         let mut applied_everything = true;
-        for (_index, object_container) in self.object_containers.iter() {
-            if object_container.has_pending(token) && object_container.try_flush(token).is_err() {
+        self.for_each_object_container(|object_container| {
+            if object_container
+                .apply_pending(token, LockMode::Try)
+                .is_err()
+            {
                 applied_everything = false;
             }
-        }
+        });
         applied_everything
     }
 
-    pub(crate) fn async_flusher(&self) -> &AsyncFlusher {
-        &self.async_flusher
+    /// Runs `f` for every object container, even if it panics for one (when
+    /// the destructor of a removed component panics): the first panic is
+    /// resumed once all of them are done, so the other object types' queued
+    /// operations are still applied.
+    fn for_each_object_container(&self, mut f: impl FnMut(&dyn ObjectContainer)) {
+        let mut first_panic = None;
+        for object_container in &self.0.object_containers {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| f(&**object_container))) {
+                first_panic.get_or_insert(panic);
+            }
+        }
+        if let Some(panic) = first_panic {
+            resume_unwind(panic);
+        }
     }
 
-    async fn flush_without_blocking(&self) {
-        if self.try_apply_pending() {
-            return;
-        }
-
-        // Blocked while this thread holds a view: on a single-threaded
-        // runtime that view may never be released while this task waits.
-        assert_can_block_on_locks("ending a `Container::deferred_async` scope");
-
-        // Short contention is common; let the lock holders run once.
-        YieldNow(false).await;
-        if self.try_apply_pending() {
-            return;
-        }
-
-        self.async_flusher.request(self).await;
+    pub(crate) fn flush_thread(&self) -> &FlushThread {
+        &self.0.flush_thread
     }
+}
+
+fn as_any(container: &dyn ObjectContainer) -> &dyn Any {
+    container
 }
 
 /// Lets the executor run other tasks once, without depending on a specific
 /// runtime.
-struct YieldNow(bool);
+#[derive(Default)]
+struct YieldNow {
+    yielded: bool,
+}
 
 impl Future for YieldNow {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            Poll::Ready(())
-        } else {
-            self.0 = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
+        if self.yielded {
+            return Poll::Ready(());
         }
+        self.yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }

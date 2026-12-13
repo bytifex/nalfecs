@@ -2,11 +2,11 @@ use crate::__private::Token;
 
 /// Stores one component of every object in an object container, densely:
 /// position `i` of every component container of an object container belongs
-/// to the same object (see [`ComponentViewIterator::object_indices`]).
+/// to the same object (see [`ObjectContainerView::object_indices`]).
 /// Removing an object moves the last one into its place, so iterating costs
 /// as much as the number of objects, however many were removed before.
 ///
-/// [`ComponentViewIterator::object_indices`]: crate::ComponentViewIterator::object_indices
+/// [`ObjectContainerView::object_indices`]: crate::ObjectContainerView::object_indices
 pub struct ComponentContainer<T> {
     components: Vec<T>,
 }
@@ -49,7 +49,7 @@ impl<T> ComponentContainer<T> {
     }
 
     /// The component at `position` (see
-    /// [`ComponentViewIterator::position_of`](crate::ComponentViewIterator::position_of)).
+    /// [`ObjectContainerView::position_of`](crate::ObjectContainerView::position_of)).
     pub fn get(&self, position: usize) -> Option<&T> {
         self.components.get(position)
     }

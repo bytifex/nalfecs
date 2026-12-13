@@ -1,15 +1,12 @@
-//! Ending a `Container::deferred_async` scope when the component locks are
-//! busy.
+//! Ending a `Container::deferred_async` scope while the locks are busy.
 //!
-//! Retrying `try_flush` in a loop would keep a core busy for as long as
-//! another thread holds a view, and could be starved forever by views that
-//! keep overlapping, because a failed try never waits in line. Instead, the
-//! blocking flush runs on a helper thread, which waits in line for the locks
-//! like `Container::deferred` does, while the task sleeps until it is woken.
+//! Retrying in a loop would keep a core busy and could be starved by views
+//! that keep overlapping, because a failed try never waits in line. Instead,
+//! a helper thread does the blocking flush (waiting in line, like
+//! `Container::deferred`) while the task sleeps until it is woken.
 //!
-//! The helper thread only exists while flushes are requested. Requests that
-//! arrive while it is flushing are served together by its next flush, so a
-//! burst of contended scopes costs one thread and few flushes.
+//! The helper thread only runs while tasks are waiting. Tasks that start
+//! waiting during a flush are served together by the next one.
 
 use std::{
     future::Future,
@@ -23,125 +20,104 @@ use parking_lot::Mutex;
 
 use crate::Container;
 
+/// The helper thread of a `Container` and the tasks waiting for it.
 #[derive(Default)]
-pub(crate) struct AsyncFlusher {
-    state: Mutex<State>,
+pub(crate) struct FlushThread {
+    state: Mutex<FlushThreadState>,
 }
 
 #[derive(Default)]
-struct State {
-    /// Incremented by every request; a flush serves the requests made before
-    /// it started.
-    requested: u64,
-    worker_running: bool,
-    waiters: Vec<Waiter>,
+struct FlushThreadState {
+    running: bool,
+    /// Tasks whose operations are queued, waiting for the next flush.
+    waiters: Vec<Arc<Mutex<Waiter>>>,
 }
 
+/// Shared between a waiting task and the helper thread.
+#[derive(Default)]
 struct Waiter {
-    request: u64,
-    slot: Arc<Mutex<WaitSlot>>,
-}
-
-#[derive(Default)]
-struct WaitSlot {
-    outcome: Option<Outcome>,
+    result: Option<FlushResult>,
     waker: Option<Waker>,
 }
 
 #[derive(Clone, Copy)]
-enum Outcome {
+enum FlushResult {
     Applied,
+    /// The destructor of a removed component panicked.
     Panicked,
 }
 
-impl AsyncFlusher {
-    /// Has every operation queued so far applied by a blocking flush on the
-    /// helper thread. The returned future completes when it is done.
-    pub(crate) fn request(&self, container: &Container) -> FlushDone {
-        let slot = Arc::new(Mutex::new(WaitSlot::default()));
+impl FlushThread {
+    /// Applies every operation queued so far on the helper thread, starting
+    /// it if needed. The returned future completes when they are applied.
+    pub(crate) fn flush(&self, container: &Container) -> FlushDone {
+        let waiter = Arc::new(Mutex::new(Waiter::default()));
 
         let mut state = self.state.lock();
-        state.requested += 1;
-        let request = state.requested;
-        state.waiters.push(Waiter {
-            request,
-            slot: slot.clone(),
-        });
-
-        if !state.worker_running {
-            state.worker_running = true;
+        state.waiters.push(waiter.clone());
+        if !state.running {
             let container = container.clone();
             std::thread::Builder::new()
                 .name("nalfecs-flush".to_owned())
-                .spawn(move || run_worker(&container))
+                .spawn(move || run(&container))
                 .expect("nalfecs: failed to spawn the thread ending `deferred_async` scopes");
+            // Only once it exists: if spawning fails, the next request tries
+            // again instead of waiting for a thread that never started.
+            state.running = true;
         }
 
-        FlushDone { slot }
+        FlushDone { waiter }
     }
 }
 
-fn run_worker(container: &Container) {
-    let flusher = container.async_flusher();
+/// The helper thread: flushes until no task is waiting.
+fn run(container: &Container) {
+    let state = &container.flush_thread().state;
     loop {
-        let served_up_to = {
-            let mut state = flusher.state.lock();
+        // These tasks queued their operations before this flush starts, so it
+        // applies them.
+        let waiters = {
+            let mut state = state.lock();
             if state.waiters.is_empty() {
-                state.worker_running = false;
+                state.running = false;
                 return;
             }
-            state.requested
+            std::mem::take(&mut state.waiters)
         };
 
-        // Every request up to `served_up_to` was made after its operations
-        // were queued, so this flush applies them.
-        let outcome = match catch_unwind(AssertUnwindSafe(|| container.apply_pending_blocking())) {
-            Ok(()) => Outcome::Applied,
-            // A destructor of a removed component panicked. The panic is
-            // reported to the waiting tasks.
-            Err(_) => Outcome::Panicked,
+        let result = match catch_unwind(AssertUnwindSafe(|| container.apply_pending())) {
+            Ok(()) => FlushResult::Applied,
+            Err(_) => FlushResult::Panicked,
         };
 
-        let served: Vec<Waiter> = {
-            let mut state = flusher.state.lock();
-            let (served, waiting) = std::mem::take(&mut state.waiters)
-                .into_iter()
-                .partition(|waiter| waiter.request <= served_up_to);
-            state.waiters = waiting;
-            served
-        };
-
-        for waiter in served {
-            let mut slot = waiter.slot.lock();
-            slot.outcome = Some(outcome);
-            if let Some(waker) = slot.waker.take() {
+        for waiter in waiters {
+            let mut waiter = waiter.lock();
+            waiter.result = Some(result);
+            if let Some(waker) = waiter.waker.take() {
                 waker.wake();
             }
         }
     }
 }
 
-/// Completes when the helper thread has applied the requested operations.
-/// Dropping it does not cancel anything: the operations are applied anyway.
+/// Completes when the helper thread has applied the operations. Dropping it
+/// cancels nothing: they are applied anyway.
 pub(crate) struct FlushDone {
-    slot: Arc<Mutex<WaitSlot>>,
+    waiter: Arc<Mutex<Waiter>>,
 }
 
 impl Future for FlushDone {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let mut slot = self.slot.lock();
-        match slot.outcome {
-            Some(Outcome::Applied) => Poll::Ready(()),
-            Some(Outcome::Panicked) => panic!(
+        let mut waiter = self.waiter.lock();
+        match waiter.result {
+            Some(FlushResult::Applied) => Poll::Ready(()),
+            Some(FlushResult::Panicked) => panic!(
                 "nalfecs: applying the operations of a `Container::deferred_async` scope panicked"
             ),
             None => {
-                match &mut slot.waker {
-                    Some(waker) => waker.clone_from(cx.waker()),
-                    None => slot.waker = Some(cx.waker().clone()),
-                }
+                waiter.waker = Some(cx.waker().clone());
                 Poll::Pending
             }
         }

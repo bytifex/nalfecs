@@ -12,6 +12,6 @@ fn container() -> nalfecs::Container {
 fn main() {
     let container = container();
     let _ = container.add(Bx { pos: Pos(0) });
-    let object_container = container.get_object_container_for::<Bx>().unwrap();
+    let object_container = &BoxContainer::new();
     let _ = object_container.add(Bx { pos: Pos(1) });
 }

@@ -27,7 +27,7 @@ impl<'c> Deferred<'c> {
         T::Container: ObjectContainerFor<T>,
     {
         let (object_container_index, object_container) =
-            self.container.typed_object_container::<T>()?;
+            self.container.object_container_for::<T>()?;
         Some(ObjectIndex::new(
             object_container_index,
             object_container.add_object_deferred(&Token::new(), object),
@@ -43,7 +43,7 @@ impl<'c> Deferred<'c> {
         T::Container: ObjectContainerFor<T>,
     {
         self.container
-            .typed_object_container_of::<T>(index)
+            .object_container_of::<T>(index)
             .is_some_and(|object_container| {
                 object_container
                     .remove_object_deferred(&Token::new(), index.object_index_in_object_container)

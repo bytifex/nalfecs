@@ -40,6 +40,14 @@ help: a similar name exists in the module
 3 + use nalfecs::component_view_descriptor_for_object_container;
   |
 
+error[E0432]: unresolved import `nalfecs::GenerationalSlotMap`
+ --> tests/ui/internals_are_not_public.rs:4:5
+  |
+4 | use nalfecs::GenerationalSlotMap;
+  |     ^^^^^^^^^-------------------
+  |              |
+  |              no `GenerationalSlotMap` in the root
+
 error[E0432]: unresolved import `nalfecs::UnwrapInfallible`
  --> tests/ui/internals_are_not_public.rs:5:5
   |
@@ -63,19 +71,3 @@ error[E0432]: unresolved import `nalfecs::AsAny`
   |     ^^^^^^^^^-----
   |              |
   |              no `AsAny` in the root
-
-error[E0603]: struct `GenerationalSlotMap` is private
- --> tests/ui/internals_are_not_public.rs:4:14
-  |
-4 | use nalfecs::GenerationalSlotMap;
-  |              ^^^^^^^^^^^^^^^^^^^ private struct
-  |
-note: the struct `GenerationalSlotMap` is defined here
- --> src/lib.rs
-  |
-  | pub(crate) use generational_slot_map::*;
-  |                ^^^^^^^^^^^^^^^^^^^^^
-help: import `GenerationalSlotMap` directly
-  |
-4 | use nalfecs::generational_slot_map::GenerationalSlotMap;
-  |              +++++++++++++++++++++++

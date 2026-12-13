@@ -8,21 +8,39 @@
 //! which only nalfecs can create, so generated containers can implement those
 //! operations but user code cannot call them.
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::{GenerationalSlotMap, ObjectIndexInObjectContainer};
+use crate::ObjectIndexInObjectContainer;
 
 pub use crate::{
     component_access_type::ComponentAccessType,
-    component_view_descriptor_for_object_container::{
-        ComponentContainerId, ComponentViewDescriptorForObjectContainer,
-    },
-    component_view_iterator::ComponentContainerGuard,
-    lock_tracking::assert_can_block_on_locks,
-    object_container::AsAny,
-    object_positions::ObjectPositions,
+    component_view_descriptor_for_object_container::ComponentContainerId,
+    object_container_view::ComponentContainerGuard, object_positions::ObjectPositions,
 };
 pub use parking_lot;
+
+/// Whether locking waits for a lock held by someone else, or gives up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LockMode {
+    Wait,
+    Try,
+}
+
+/// `None` only if `mode` is [`LockMode::Try`] and the lock is held.
+pub fn read<T>(lock: &RwLock<T>, mode: LockMode) -> Option<RwLockReadGuard<'_, T>> {
+    match mode {
+        LockMode::Wait => Some(lock.read()),
+        LockMode::Try => lock.try_read(),
+    }
+}
+
+/// `None` only if `mode` is [`LockMode::Try`] and the lock is held.
+pub fn write<T>(lock: &RwLock<T>, mode: LockMode) -> Option<RwLockWriteGuard<'_, T>> {
+    match mode {
+        LockMode::Wait => Some(lock.write()),
+        LockMode::Try => lock.try_write(),
+    }
+}
 
 /// Proof that the caller is nalfecs itself. Cannot be created outside the
 /// crate, and is only ever handed out by reference for the duration of a
@@ -37,8 +55,8 @@ impl Token {
 
 /// A value only nalfecs can reach. The generated containers keep their locks
 /// in these: the container's fields are visible in the module defining the
-/// object, and locking them directly would skip the gate, the lock order and
-/// the deadlock detection.
+/// object, and locking them directly would skip the lock order and the
+/// deadlock detection.
 #[derive(Default)]
 pub struct Sealed<T>(T);
 
@@ -58,20 +76,42 @@ pub enum PendingOperation<T> {
 /// The index allocator of an object container. Only held for short moments,
 /// never while waiting for another lock.
 #[derive(Default)]
-pub struct ObjectIndices(Mutex<GenerationalSlotMap<()>>);
+pub struct ObjectIndices(Mutex<Slots>);
+
+/// A slot is in use while its version is odd: reserving and releasing each
+/// increment it, so the indices of released objects never match again.
+#[derive(Default)]
+struct Slots {
+    versions: Vec<u64>,
+    free: Vec<usize>,
+}
 
 impl ObjectIndices {
     pub fn reserve(&self, _token: &Token) -> ObjectIndexInObjectContainer {
-        ObjectIndexInObjectContainer::from(self.0.lock().create_object(()))
+        let mut slots = self.0.lock();
+        let slot = slots.free.pop().unwrap_or_else(|| {
+            slots.versions.push(0);
+            slots.versions.len() - 1
+        });
+        slots.versions[slot] += 1;
+        ObjectIndexInObjectContainer {
+            slot,
+            version: slots.versions[slot],
+        }
     }
 
+    /// `index` must be in use.
     pub fn release(&self, _token: &Token, index: ObjectIndexInObjectContainer) {
-        self.0.lock().release_object(index.into());
+        let mut slots = self.0.lock();
+        debug_assert!(slots.versions[index.slot] == index.version);
+        slots.versions[index.slot] += 1;
+        slots.free.push(index.slot);
     }
 
     /// Whether `index` belongs to a stored object or to a queued add.
     pub fn is_in_use(&self, index: ObjectIndexInObjectContainer) -> bool {
-        self.0.lock().get_ref(index.into()).is_some()
+        // Indices are only made with odd (in use) versions.
+        self.0.lock().versions.get(index.slot) == Some(&index.version)
     }
 }
 
@@ -104,5 +144,29 @@ impl<T> PendingQueue<T> {
 
     pub fn is_empty(&self) -> bool {
         self.0.lock().is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_indices_are_reused_with_a_new_version() {
+        let token = &Token::new();
+        let indices = ObjectIndices::default();
+        let first = indices.reserve(token);
+        let second = indices.reserve(token);
+        assert_ne!(first, second);
+        assert!(indices.is_in_use(first) && indices.is_in_use(second));
+
+        indices.release(token, first);
+        assert!(!indices.is_in_use(first));
+
+        let reused = indices.reserve(token);
+        assert_eq!(reused.slot, first.slot);
+        assert_ne!(reused, first);
+        assert!(indices.is_in_use(reused));
+        assert!(!indices.is_in_use(first));
     }
 }
