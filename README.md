@@ -1,3 +1,11 @@
+# Prompts
+- support generic structs
+- fix #6
+- fix #7
+- update dependencies
+- create correct documentation
+- fix #10
+
 # Todo
 * consider using small buffer optimization in iterators
 * create a `type_descriptors!` macro

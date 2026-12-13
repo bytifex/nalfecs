@@ -1,4 +1,4 @@
-use crate::ComponentAccessType;
+use crate::__private::ComponentAccessType;
 
 pub type ComponentContainerId = u16;
 

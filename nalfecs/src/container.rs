@@ -134,7 +134,7 @@ impl Container {
                         container_id: self.id,
                         slot: index,
                     },
-                    container.view_descriptor(component_accesses)?,
+                    container.view_descriptor(&Token::new(), component_accesses)?,
                 ))
             })
             .collect();
@@ -181,7 +181,7 @@ impl Container {
             .filter_map(|(container_index, view_desc_for_container)| {
                 let container = self.object_container(*container_index)?;
                 container
-                    .iter_views_for(view_desc_for_container)
+                    .iter_views_for(&Token::new(), view_desc_for_container)
                     .map(|view| view.with_object_container_index(*container_index))
             })
             .collect();
@@ -207,7 +207,9 @@ impl Container {
             let Some(container) = self.object_container(*container_index) else {
                 continue;
             };
-            if let Some(view) = container.try_iter_views_for(view_desc_for_container)? {
+            if let Some(view) =
+                container.try_iter_views_for(&Token::new(), view_desc_for_container)?
+            {
                 object_container_views.push(view.with_object_container_index(*container_index));
             }
         }
@@ -253,7 +255,7 @@ impl Container {
             .find(|(container_index, _)| *container_index == object_index.object_container_index)?;
         let container = self.object_container(*container_index)?;
         container
-            .iter_views_for(view_desc_for_container)
+            .iter_views_for(&Token::new(), view_desc_for_container)
             .map(|view| view.with_object_container_index(*container_index))
     }
 
@@ -379,7 +381,7 @@ impl Container {
     pub(crate) fn apply_pending_blocking(&self) {
         let token = &Token::new();
         for (_index, object_container) in self.object_containers.iter() {
-            if object_container.has_pending() {
+            if object_container.has_pending(token) {
                 object_container.flush(token);
             }
         }
@@ -391,7 +393,7 @@ impl Container {
         let token = &Token::new();
         let mut applied_everything = true;
         for (_index, object_container) in self.object_containers.iter() {
-            if object_container.has_pending() && object_container.try_flush(token).is_err() {
+            if object_container.has_pending(token) && object_container.try_flush(token).is_err() {
                 applied_everything = false;
             }
         }

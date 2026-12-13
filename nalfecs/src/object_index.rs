@@ -7,6 +7,7 @@ pub struct ObjectIndex {
 }
 
 impl ObjectIndex {
+    #[doc(hidden)]
     pub fn new(
         object_container_index: ObjectContainerIndex,
         object_index_in_object_container: ObjectIndexInObjectContainer,

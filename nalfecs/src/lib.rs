@@ -12,6 +12,7 @@ mod component_view_iterator;
 mod container;
 mod deferred;
 mod generational_slot_map;
+#[cfg(test)]
 mod infallible;
 mod lock_tracking;
 mod object;
@@ -22,19 +23,16 @@ mod object_index_in_object_container;
 mod would_block;
 
 pub use component_access::*;
-pub use component_access_type::*;
 pub use component_container::*;
 pub use component_view::*;
 pub use component_view_descriptor::*;
-pub use component_view_descriptor_for_object_container::*;
-pub use component_view_iterator::*;
+pub use component_view_iterator::{ComponentContainerSplitter, ComponentViewIterator};
 pub use container::*;
 pub use deferred::*;
-pub use generational_slot_map::*;
-pub use infallible::*;
+pub(crate) use generational_slot_map::*;
 pub use macros::*;
 pub use object::*;
-pub use object_container::*;
+pub use object_container::{ObjectContainer, ObjectContainerFor};
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;
@@ -43,5 +41,3 @@ pub use would_block::*;
 #[doc(hidden)]
 #[path = "private.rs"]
 pub mod __private;
-
-pub use parking_lot;

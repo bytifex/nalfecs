@@ -6,18 +6,15 @@ pub struct Bx {
 }
 
 fn main() {
-    let object_container = BoxContainer::new();
-    let view_desc = nalfecs::ObjectContainer::view_descriptor(
-        &object_container,
-        &[nalfecs::ComponentAccess::mutable::<Pos>()],
-    )
-    .unwrap();
-    let mut object_container_view =
-        nalfecs::ObjectContainer::iter_views_for(&object_container, &view_desc).unwrap();
+    let container =
+        nalfecs::Container::new([Box::new(BoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>]);
+    let view_desc = container.view_descriptor(&[nalfecs::ComponentAccess::mutable::<Pos>()]);
+    let mut view = container.lock_view(&view_desc);
+    let object_container_view = view.object_container_views_mut().next().unwrap();
 
     let components: Vec<_> =
-        nalfecs::object_container_iter!(<mut Pos>, &mut object_container_view).collect();
-    drop(object_container_view);
+        nalfecs::object_container_iter!(<mut Pos>, object_container_view).collect();
+    drop(view);
     for (pos,) in components {
         pos.0 += 1;
     }

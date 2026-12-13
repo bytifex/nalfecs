@@ -1,0 +1,49 @@
+error[E0599]: no method named `write` found for struct `nalfecs::__private::Sealed<T>` in the current scope
+  --> tests/ui/no_direct_lock_access.rs:14:54
+   |
+14 |     let _components = object_container.pos_container.write();
+   |                                                      ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, ComponentContainer<Pos>>>`
+
+error[E0599]: no method named `write` found for struct `nalfecs::__private::Sealed<T>` in the current scope
+  --> tests/ui/no_direct_lock_access.rs:15:39
+   |
+15 |     let _gate = object_container.gate.write();
+   |                                       ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, ()>>`
+
+error[E0061]: this function takes 3 arguments but 2 arguments were supplied
+  --> tests/ui/no_direct_lock_access.rs:18:17
+   |
+18 |     let _desc = nalfecs::ObjectContainer::view_descriptor(
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+19 |         object_container,
+20 |         &[nalfecs::ComponentAccess::mutable::<Pos>()],
+   |         --------------------------------------------- argument #2 of type `&nalfecs::__private::Token` is missing
+   |
+note: method defined here
+  --> src/object_container.rs
+   |
+   |     fn view_descriptor(
+   |        ^^^^^^^^^^^^^^^
+help: provide the argument
+   |
+18 |     let _desc = nalfecs::ObjectContainer::view_descriptor(
+19 |         object_container,
+20 ~         /* &Token */,
+21 ~         &[nalfecs::ComponentAccess::mutable::<Pos>()],
+   |
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+  --> tests/ui/no_direct_lock_access.rs:22:17
+   |
+22 |     let _view = nalfecs::ComponentViewIterator::new(Vec::new());
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ ---------- argument #1 of type `&nalfecs::__private::Token` is missing
+   |
+note: associated function defined here
+  --> src/component_view_iterator.rs
+   |
+   |     pub fn new(
+   |            ^^^
+help: provide the argument
+   |
+22 |     let _view = nalfecs::ComponentViewIterator::new(/* &Token */, Vec::new());
+   |                                                     +++++++++++++

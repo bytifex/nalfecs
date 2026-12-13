@@ -188,24 +188,18 @@ fn object_container_iterates_components() {
             .expect("expected matching object container");
     });
 
-    let object_container = container
-        .get_object_container_for::<RigidBox>()
-        .expect("expected registered rigid box container");
-    let view_desc = nalfecs::ObjectContainer::view_descriptor(
-        object_container,
-        &[
-            nalfecs::ComponentAccess::immutable::<component::Transform>(),
-            nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-        ],
-    )
-    .expect("expected component view descriptor");
-
-    let mut object_container_view =
-        nalfecs::ObjectContainer::iter_views_for(object_container, &view_desc)
-            .expect("expected matching object container view");
+    let view_desc = container.view_descriptor(&[
+        nalfecs::ComponentAccess::immutable::<component::Transform>(),
+        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
+    ]);
+    let mut view = container.lock_view(&view_desc);
+    let object_container_view = view
+        .object_container_views_mut()
+        .next()
+        .expect("expected matching object container view");
     let transforms = nalfecs::object_container_iter!(
         <component::Transform, mut component::RigidBody>,
-        &mut object_container_view,
+        object_container_view,
     )
     .map(|(transform, rigid_body)| {
         rigid_body.0.push_str("|modified|");
@@ -214,7 +208,7 @@ fn object_container_iterates_components() {
     .collect::<Vec<_>>();
 
     assert_eq!(transforms, ["transform", "second transform"]);
-    drop(object_container_view);
+    drop(view);
 
     let all_modified = container.component_iter::<component::RigidBody, _>(|iter| {
         let mut all_modified = true;
@@ -556,6 +550,8 @@ fn adding_and_removing_is_only_possible_in_deferred_scopes() {
     tests.compile_fail("tests/ui/no_add_outside_deferred.rs");
     tests.compile_fail("tests/ui/no_flush_outside_deferred.rs");
     tests.compile_fail("tests/ui/no_token_outside_nalfecs.rs");
+    tests.compile_fail("tests/ui/no_direct_lock_access.rs");
+    tests.compile_fail("tests/ui/internals_are_not_public.rs");
 }
 
 #[test]

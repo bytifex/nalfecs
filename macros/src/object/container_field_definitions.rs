@@ -11,8 +11,8 @@ impl quote::ToTokens for ContainerFieldDefinitions<'_> {
         let krate = self.0;
         for (container_field_ident, _field_ident, field_type) in self.1.iter() {
             tokens.extend(quote! {
-                #container_field_ident: #krate::parking_lot::RwLock<
-                    #krate::ComponentContainer<#field_type>
+                #container_field_ident: #krate::__private::Sealed<
+                    #krate::__private::parking_lot::RwLock<#krate::ComponentContainer<#field_type>>
                 >,
             });
         }

@@ -1,5 +1,5 @@
 use crate::{
-    ComponentViewDescriptorForObjectContainer, ObjectContainerIndex,
+    __private::ComponentViewDescriptorForObjectContainer, ObjectContainerIndex,
     object_container_index::ContainerId,
 };
 

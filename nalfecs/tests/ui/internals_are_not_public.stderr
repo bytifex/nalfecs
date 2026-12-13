@@ -1,0 +1,81 @@
+error[E0432]: unresolved import `nalfecs::ComponentAccessType`
+ --> tests/ui/internals_are_not_public.rs:1:5
+  |
+1 | use nalfecs::ComponentAccessType;
+  |     ^^^^^^^^^-------------------
+  |              |
+  |              no `ComponentAccessType` in the root
+  |
+help: a similar name exists in the module
+  |
+1 - use nalfecs::ComponentAccessType;
+1 + use nalfecs::ComponentAccess;
+  |
+
+error[E0432]: unresolved import `nalfecs::ComponentContainerGuard`
+ --> tests/ui/internals_are_not_public.rs:2:5
+  |
+2 | use nalfecs::ComponentContainerGuard;
+  |     ^^^^^^^^^-----------------------
+  |              |
+  |              no `ComponentContainerGuard` in the root
+  |
+help: a similar name exists in the module
+  |
+2 - use nalfecs::ComponentContainerGuard;
+2 + use nalfecs::ComponentContainer;
+  |
+
+error[E0432]: unresolved import `nalfecs::ComponentViewDescriptorForObjectContainer`
+ --> tests/ui/internals_are_not_public.rs:3:5
+  |
+3 | use nalfecs::ComponentViewDescriptorForObjectContainer;
+  |     ^^^^^^^^^-----------------------------------------
+  |              |
+  |              no `ComponentViewDescriptorForObjectContainer` in the root
+  |
+help: a similar name exists in the module
+  |
+3 - use nalfecs::ComponentViewDescriptorForObjectContainer;
+3 + use nalfecs::component_view_descriptor_for_object_container;
+  |
+
+error[E0432]: unresolved import `nalfecs::UnwrapInfallible`
+ --> tests/ui/internals_are_not_public.rs:5:5
+  |
+5 | use nalfecs::UnwrapInfallible;
+  |     ^^^^^^^^^----------------
+  |              |
+  |              no `UnwrapInfallible` in the root
+
+error[E0432]: unresolved import `nalfecs::parking_lot`
+ --> tests/ui/internals_are_not_public.rs:6:5
+  |
+6 | use nalfecs::parking_lot;
+  |     ^^^^^^^^^-----------
+  |              |
+  |              no `parking_lot` in the root
+
+error[E0432]: unresolved import `nalfecs::AsAny`
+ --> tests/ui/internals_are_not_public.rs:7:5
+  |
+7 | use nalfecs::AsAny;
+  |     ^^^^^^^^^-----
+  |              |
+  |              no `AsAny` in the root
+
+error[E0603]: struct `GenerationalSlotMap` is private
+ --> tests/ui/internals_are_not_public.rs:4:14
+  |
+4 | use nalfecs::GenerationalSlotMap;
+  |              ^^^^^^^^^^^^^^^^^^^ private struct
+  |
+note: the struct `GenerationalSlotMap` is defined here
+ --> src/lib.rs
+  |
+  | pub(crate) use generational_slot_map::*;
+  |                ^^^^^^^^^^^^^^^^^^^^^
+help: import `GenerationalSlotMap` directly
+  |
+4 | use nalfecs::generational_slot_map::GenerationalSlotMap;
+  |              +++++++++++++++++++++++

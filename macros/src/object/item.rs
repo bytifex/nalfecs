@@ -75,25 +75,25 @@ impl Item {
                 let (mutable, immutable) = if try_lock {
                     (
                         quote! {
-                            #krate::ComponentContainerGuard::try_mutable(&self.#container_field_ident)
+                            #krate::__private::ComponentContainerGuard::try_mutable(self.#container_field_ident.get(token))
                                 .ok_or(#krate::WouldBlock)?
                         },
                         quote! {
-                            #krate::ComponentContainerGuard::try_immutable(&self.#container_field_ident)
+                            #krate::__private::ComponentContainerGuard::try_immutable(self.#container_field_ident.get(token))
                                 .ok_or(#krate::WouldBlock)?
                         },
                     )
                 } else {
                     (
-                        quote! { #krate::ComponentContainerGuard::mutable(&self.#container_field_ident) },
-                        quote! { #krate::ComponentContainerGuard::immutable(&self.#container_field_ident) },
+                        quote! { #krate::__private::ComponentContainerGuard::mutable(self.#container_field_ident.get(token)) },
+                        quote! { #krate::__private::ComponentContainerGuard::immutable(self.#container_field_ident.get(token)) },
                     )
                 };
 
                 quote! {
                     #index_literal => ::core::option::Option::Some((
                         #type_id,
-                        if ::core::matches!(access_type, #krate::ComponentAccessType::Mutable) {
+                        if ::core::matches!(access_type, #krate::__private::ComponentAccessType::Mutable) {
                             #mutable
                         } else {
                             #immutable
@@ -145,7 +145,7 @@ impl Item {
             .iter()
             .map(|(container_field_ident, _, ty)| {
                 quote! {
-                    #container_field_ident: #krate::parking_lot::RwLockWriteGuard<
+                    #container_field_ident: #krate::__private::parking_lot::RwLockWriteGuard<
                         'a,
                         #krate::ComponentContainer<#ty>
                     >,
@@ -192,7 +192,7 @@ impl Item {
         quote! {
             struct __NalfecsLocked<'a> {
                 // Declared first so it is released first.
-                _gate: #krate::parking_lot::RwLockWriteGuard<'a, ()>,
+                _gate: #krate::__private::parking_lot::RwLockWriteGuard<'a, ()>,
                 #(#guard_fields)*
             }
 
@@ -292,7 +292,7 @@ impl Item {
             ///   waits for a view.
             #[derive(::core::default::Default)]
             #vis struct #container_name {
-                gate: #krate::parking_lot::RwLock<()>,
+                gate: #krate::__private::Sealed<#krate::__private::parking_lot::RwLock<()>>,
                 indices: #krate::__private::ObjectIndices,
                 pending: #krate::__private::PendingQueue<#item_name>,
                 #container_field_definitions
@@ -318,18 +318,24 @@ impl Item {
             const _: () = {
                 #locked_components
 
-                fn lock_components(container: &#container_name) -> __NalfecsLocked<'_> {
+                fn lock_components<'a>(
+                    container: &'a #container_name,
+                    token: &#krate::__private::Token,
+                ) -> __NalfecsLocked<'a> {
                     // The gate first, then the components in field order.
                     __NalfecsLocked {
-                        _gate: container.gate.write(),
-                        #(#container_field_idents: container.#container_field_idents.write(),)*
+                        _gate: container.gate.get(token).write(),
+                        #(#container_field_idents: container.#container_field_idents.get(token).write(),)*
                     }
                 }
 
-                fn try_lock_components(container: &#container_name) -> ::core::option::Option<__NalfecsLocked<'_>> {
+                fn try_lock_components<'a>(
+                    container: &'a #container_name,
+                    token: &#krate::__private::Token,
+                ) -> ::core::option::Option<__NalfecsLocked<'a>> {
                     ::core::option::Option::Some(__NalfecsLocked {
-                        _gate: container.gate.try_write()?,
-                        #(#container_field_idents: container.#container_field_idents.try_write()?,)*
+                        _gate: container.gate.get(token).try_write()?,
+                        #(#container_field_idents: container.#container_field_idents.get(token).try_write()?,)*
                     })
                 }
 
@@ -362,17 +368,18 @@ impl Item {
                 impl #krate::ObjectContainer for #container_name {
                     fn view_descriptor(
                         &self,
+                        _token: &#krate::__private::Token,
                         component_accesses: &[#krate::ComponentAccess],
-                    ) -> ::core::option::Option<#krate::ComponentViewDescriptorForObjectContainer> {
+                    ) -> ::core::option::Option<#krate::__private::ComponentViewDescriptorForObjectContainer> {
                         let component_indices = component_accesses
                             .iter()
                             .map(|component_access| {
                                 let (type_id, component_access) = match component_access {
                                     #krate::ComponentAccess::Immutable(type_id) => {
-                                        (type_id, #krate::ComponentAccessType::Immutable)
+                                        (type_id, #krate::__private::ComponentAccessType::Immutable)
                                     }
                                     #krate::ComponentAccess::Mutable(type_id) => {
-                                        (type_id, #krate::ComponentAccessType::Mutable)
+                                        (type_id, #krate::__private::ComponentAccessType::Mutable)
                                     }
                                 };
 
@@ -381,12 +388,13 @@ impl Item {
                             })
                             .collect::<::core::option::Option<_>>()?;
 
-                        ::core::option::Option::Some(#krate::ComponentViewDescriptorForObjectContainer::new::<Self>(component_indices))
+                        ::core::option::Option::Some(#krate::__private::ComponentViewDescriptorForObjectContainer::new::<Self>(component_indices))
                     }
 
                     fn iter_views_for(
                         &self,
-                        desc: &#krate::ComponentViewDescriptorForObjectContainer,
+                        token: &#krate::__private::Token,
+                        desc: &#krate::__private::ComponentViewDescriptorForObjectContainer,
                     ) -> ::core::option::Option<#krate::ComponentViewIterator<'_>> {
                         #krate::__private::assert_can_block_on_locks("locking a component view");
 
@@ -396,7 +404,7 @@ impl Item {
 
                         // Shared, so views do not block each other here; only
                         // applying queued operations holds them off.
-                        let _gate = self.gate.read();
+                        let _gate = self.gate.get(token).read();
 
                         // Concurrent views may be acquiring at the same time, so
                         // all of them lock in the same order (ascending field
@@ -414,6 +422,7 @@ impl Item {
                         }
 
                         ::core::option::Option::Some(#krate::ComponentViewIterator::new(
+                            token,
                             component_containers
                                 .into_iter()
                                 .map(|component_container| {
@@ -425,14 +434,15 @@ impl Item {
 
                     fn try_iter_views_for(
                         &self,
-                        desc: &#krate::ComponentViewDescriptorForObjectContainer,
+                        token: &#krate::__private::Token,
+                        desc: &#krate::__private::ComponentViewDescriptorForObjectContainer,
                     ) -> ::core::result::Result<::core::option::Option<#krate::ComponentViewIterator<'_>>, #krate::WouldBlock> {
                         if desc.object_container_type_id() != ::std::any::TypeId::of::<Self>() {
                             return ::core::result::Result::Ok(::core::option::Option::None);
                         }
 
                         // Nothing here waits, so the lock order does not matter.
-                        let _gate = self.gate.try_read().ok_or(#krate::WouldBlock)?;
+                        let _gate = self.gate.get(token).try_read().ok_or(#krate::WouldBlock)?;
 
                         let component_containers = desc
                             .component_container_accesses()
@@ -445,10 +455,12 @@ impl Item {
                             })
                             .collect::<::core::result::Result<::core::option::Option<_>, #krate::WouldBlock>>()?;
 
-                        ::core::result::Result::Ok(component_containers.map(#krate::ComponentViewIterator::new))
+                        ::core::result::Result::Ok(component_containers.map(|component_containers| {
+                            #krate::ComponentViewIterator::new(token, component_containers)
+                        }))
                     }
 
-                    fn has_pending(&self) -> bool {
+                    fn has_pending(&self, _token: &#krate::__private::Token) -> bool {
                         !self.pending.is_empty()
                     }
 
@@ -457,7 +469,7 @@ impl Item {
                             "ending a `Container::deferred` scope",
                         );
 
-                        let mut locked = lock_components(self);
+                        let mut locked = lock_components(self, token);
                         let removed = apply_pending(self, &mut locked, token);
                         // Release the locks before running the removed objects'
                         // destructors.
@@ -469,7 +481,7 @@ impl Item {
                         &self,
                         token: &#krate::__private::Token,
                     ) -> ::core::result::Result<(), #krate::WouldBlock> {
-                        let mut locked = try_lock_components(self).ok_or(#krate::WouldBlock)?;
+                        let mut locked = try_lock_components(self, token).ok_or(#krate::WouldBlock)?;
                         let removed = apply_pending(self, &mut locked, token);
                         ::core::mem::drop(locked);
                         ::core::mem::drop(removed);

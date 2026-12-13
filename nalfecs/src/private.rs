@@ -12,7 +12,16 @@ use parking_lot::Mutex;
 
 use crate::{GenerationalSlotMap, ObjectIndexInObjectContainer};
 
-pub use crate::lock_tracking::assert_can_block_on_locks;
+pub use crate::{
+    component_access_type::ComponentAccessType,
+    component_view_descriptor_for_object_container::{
+        ComponentContainerId, ComponentViewDescriptorForObjectContainer,
+    },
+    component_view_iterator::ComponentContainerGuard,
+    lock_tracking::assert_can_block_on_locks,
+    object_container::AsAny,
+};
+pub use parking_lot;
 
 /// Proof that the caller is nalfecs itself. Cannot be created outside the
 /// crate, and is only ever handed out by reference for the duration of a
@@ -22,6 +31,19 @@ pub struct Token(());
 impl Token {
     pub(crate) fn new() -> Self {
         Self(())
+    }
+}
+
+/// A value only nalfecs can reach. The generated containers keep their locks
+/// in these: the container's fields are visible in the module defining the
+/// object, and locking them directly would skip the gate, the lock order and
+/// the deadlock detection.
+#[derive(Default)]
+pub struct Sealed<T>(T);
+
+impl<T> Sealed<T> {
+    pub fn get(&self, _token: &Token) -> &T {
+        &self.0
     }
 }
 
