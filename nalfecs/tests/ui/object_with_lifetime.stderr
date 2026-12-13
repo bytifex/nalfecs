@@ -1,0 +1,5 @@
+error: objects cannot have lifetime parameters: components must be 'static
+ --> tests/ui/object_with_lifetime.rs:2:20
+  |
+2 | pub struct WithRef<'a> {
+  |                    ^^

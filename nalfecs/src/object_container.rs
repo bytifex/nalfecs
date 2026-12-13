@@ -30,9 +30,9 @@ pub trait ObjectContainer: Any + Send + Sync {
     }
 
     /// The component types, in field order. A component's position here is
-    /// its [`ComponentContainerId`].
+    /// its [`ComponentContainerId`]. Called once, by `Container::new`.
     #[doc(hidden)]
-    fn component_type_ids(&self) -> &'static [TypeId];
+    fn component_type_ids(&self) -> Vec<TypeId>;
 
     /// Where each object is stored. Views hold it shared for their whole
     /// life; applying queued operations holds it exclusively.

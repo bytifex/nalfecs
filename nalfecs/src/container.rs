@@ -1,5 +1,5 @@
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     pin::Pin,
@@ -40,17 +40,38 @@ pub struct Container(Arc<Inner>);
 struct Inner {
     id: ContainerId,
     object_containers: Vec<Box<dyn ObjectContainer>>,
+    /// The component types of each object container, in field order.
+    component_type_ids: Vec<Vec<TypeId>>,
     flush_thread: FlushThread,
 }
 
 impl Container {
     /// # Panics
     ///
-    /// If two containers have the same type: objects are added to the
-    /// container of their type, so a second one could never receive any.
+    /// - If two containers have the same type: objects are added to the
+    ///   container of their type, so a second one could never receive any.
+    /// - If an object has two components of the same type, which is only
+    ///   possible with a generic object, like `Pair<A, B> { a: A, b: B }` as
+    ///   `Pair<u32, u32>`: a view could not tell them apart. (Non-generic
+    ///   objects are checked when they are compiled.)
     #[track_caller]
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
         let object_containers: Vec<Box<dyn ObjectContainer>> = containers.into_iter().collect();
+        let component_type_ids: Vec<Vec<TypeId>> = object_containers
+            .iter()
+            .map(|container| container.component_type_ids())
+            .collect();
+
+        for (container, type_ids) in object_containers.iter().zip(&component_type_ids) {
+            for (position, type_id) in type_ids.iter().enumerate() {
+                if type_ids[..position].contains(type_id) {
+                    panic!(
+                        "nalfecs: `{}` has two components of the same type",
+                        container.type_name()
+                    );
+                }
+            }
+        }
 
         for (position, container) in object_containers.iter().enumerate() {
             let type_id = as_any(&**container).type_id();
@@ -68,6 +89,7 @@ impl Container {
         Container(Arc::new(Inner {
             id: ContainerId::unique(),
             object_containers,
+            component_type_ids,
             flush_thread: FlushThread::default(),
         }))
     }
@@ -131,12 +153,12 @@ impl Container {
 
         let view_descriptors = self
             .0
-            .object_containers
+            .component_type_ids
             .iter()
             .enumerate()
-            .filter_map(|(position, container)| {
+            .filter_map(|(position, component_type_ids)| {
                 let desc = ComponentViewDescriptorForObjectContainer::new(
-                    container.component_type_ids(),
+                    component_type_ids,
                     component_accesses,
                 )?;
                 Some((self.index(position), desc))
