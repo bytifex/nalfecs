@@ -1,36 +1,70 @@
-use std::{any::TypeId, collections::HashMap, sync::Arc};
-
-use crate::{
-    ComponentAccess, ComponentView, ComponentViewDescriptor, ComponentViewIterator,
-    GenerationalSlotMap, Object,
-    ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
+use std::{
+    any::TypeId,
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
 };
 
+use crate::{
+    __private::Token,
+    ComponentAccess, ComponentView, ComponentViewDescriptor, ComponentViewIterator, Deferred,
+    GenerationalSlotMap, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
+    ObjectIndex, WouldBlock,
+    async_flush::AsyncFlusher,
+    lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
+};
+
+/// # Adding and removing objects
+///
+/// Only inside a [`Container::deferred`] or [`Container::deferred_async`]
+/// scope: the [`Deferred`] handle queues adds and removes, and they are
+/// applied when the scope ends. There is no other way, so queued operations
+/// cannot be forgotten.
+///
+/// # Locking
+///
+/// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
+/// the end of a [`Container::deferred`] scope wait for the component locks
+/// they need. Never do either while the same thread holds a view: that can
+/// deadlock, so it panics instead (in every build). Queuing with [`Deferred`] and
+/// [`Container::try_lock_view`] never wait.
 #[derive(Clone)]
 pub struct Container {
     object_containers: Arc<GenerationalSlotMap<Box<dyn ObjectContainer>>>,
     object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
+    async_flusher: Arc<AsyncFlusher>,
 }
 
 impl Container {
+    /// # Panics
+    ///
+    /// If two containers have the same type: objects are added to the
+    /// container of their type, so a second one could never receive any.
+    #[track_caller]
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
         let mut object_containers = GenerationalSlotMap::default();
         let mut object_container_indices_by_type = HashMap::new();
 
         for container in containers {
             let object_container_type = container.as_any().type_id();
+            let type_name = container.type_name();
             let object_container_index =
                 ObjectContainerIndex(object_containers.create_object(container));
 
-            // Keep the first container for a type to match previous first_index behavior.
-            object_container_indices_by_type
-                .entry(object_container_type)
-                .or_insert(object_container_index);
+            if object_container_indices_by_type
+                .insert(object_container_type, object_container_index)
+                .is_some()
+            {
+                panic!("nalfecs: `{type_name}` was passed to `Container::new` more than once");
+            }
         }
 
         Container {
             object_containers: Arc::new(object_containers),
             object_container_indices_by_type: Arc::new(object_container_indices_by_type),
+            async_flusher: Arc::default(),
         }
     }
 
@@ -39,11 +73,32 @@ impl Container {
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let object_container_index = self
+        self.typed_object_container::<T>()
+            .map(|(_index, container)| container)
+    }
+
+    pub(crate) fn typed_object_container<T>(&self) -> Option<(ObjectContainerIndex, &T::Container)>
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        let object_container_index = *self
             .object_container_indices_by_type
             .get(&TypeId::of::<T::Container>())?;
         let container = self.object_containers.get_ref(object_container_index.0)?;
-        container.as_any().downcast_ref()
+        let typed_container = container.as_any().downcast_ref::<T::Container>()?;
+        Some((object_container_index, typed_container))
+    }
+
+    pub(crate) fn typed_object_container_of<T>(&self, index: ObjectIndex) -> Option<&T::Container>
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        let container = self
+            .object_containers
+            .get_ref(index.object_container_index.0)?;
+        container.as_any().downcast_ref::<T::Container>()
     }
 
     /// # Panics
@@ -80,64 +135,91 @@ impl Container {
         ComponentViewDescriptor::new(view_descriptors, component_accesses.len())
     }
 
-    pub fn iter_component_view_iters<'a>(
-        &'a self,
-        view_desc: &ComponentViewDescriptor,
-    ) -> impl Iterator<Item = ComponentViewIterator<'a>> {
-        view_desc
+    /// Locks the component containers of every object container matching
+    /// `view_desc`, waiting for them if needed. The locks are held until the
+    /// returned view is dropped.
+    ///
+    /// # Panics
+    ///
+    /// If this thread already holds a view (see
+    /// [`Container`]'s locking notes).
+    #[track_caller]
+    pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
+        let _acquisition = ViewAcquisition::start();
+
+        let object_container_views = view_desc
             .view_descriptors
             .iter()
-            .filter_map(|(container_index, view_desc)| {
+            .filter_map(|(container_index, view_desc_for_container)| {
                 let container = self.object_containers.get_ref(container_index.0)?;
                 container
-                    .iter_views_for(view_desc)
-                    .map(|iter| iter.with_object_container_index(*container_index))
+                    .iter_views_for(view_desc_for_container)
+                    .map(|view| view.with_object_container_index(*container_index))
             })
+            .collect();
+
+        ComponentView::new(object_container_views, view_desc.number_of_components())
     }
 
-    pub fn get_component_view_iter_for_id<'a>(
-        &'a self,
+    /// Like [`Container::lock_view`], but fails instead of waiting if a lock
+    /// is held by someone else. Can be called while holding another view.
+    pub fn try_lock_view(
+        &self,
         view_desc: &ComponentViewDescriptor,
-        object_index: ObjectIndex,
-    ) -> Option<ComponentViewIterator<'a>> {
+    ) -> Result<ComponentView<'_>, WouldBlock> {
+        let mut object_container_views = Vec::with_capacity(view_desc.view_descriptors.len());
+
         for (container_index, view_desc_for_container) in &view_desc.view_descriptors {
-            if *container_index == object_index.object_container_index {
-                let container = self.object_containers.get_ref(container_index.0)?;
-                return container
-                    .iter_views_for(view_desc_for_container)
-                    .map(|iter| iter.with_object_container_index(*container_index));
+            let Some(container) = self.object_containers.get_ref(container_index.0) else {
+                continue;
+            };
+            if let Some(view) = container.try_iter_views_for(view_desc_for_container)? {
+                object_container_views.push(view.with_object_container_index(*container_index));
             }
         }
 
-        None
-    }
-
-    /// Locks the component containers of every object container matching
-    /// `view_desc`. The locks are held until the returned view is dropped.
-    pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
-        ComponentView::new(
-            self.iter_component_view_iters(view_desc).collect(),
+        Ok(ComponentView::new(
+            object_container_views,
             view_desc.number_of_components(),
-        )
+        ))
     }
 
     /// Like [`Container::lock_view`], but only locks the object container
     /// that `object_index` belongs to.
+    #[track_caller]
     pub fn lock_view_for_object(
         &self,
         view_desc: &ComponentViewDescriptor,
         object_index: ObjectIndex,
     ) -> ComponentView<'_> {
+        let _acquisition = ViewAcquisition::start();
+
         ComponentView::new(
-            self.get_component_view_iter_for_id(view_desc, object_index)
+            self.view_for_object(view_desc, object_index)
                 .into_iter()
                 .collect(),
             view_desc.number_of_components(),
         )
     }
 
+    fn view_for_object<'a>(
+        &'a self,
+        view_desc: &ComponentViewDescriptor,
+        object_index: ObjectIndex,
+    ) -> Option<ComponentViewIterator<'a>> {
+        let (container_index, view_desc_for_container) = view_desc
+            .view_descriptors
+            .iter()
+            .find(|(container_index, _)| *container_index == object_index.object_container_index)?;
+        let container = self.object_containers.get_ref(container_index.0)?;
+        container
+            .iter_views_for(view_desc_for_container)
+            .map(|view| view.with_object_container_index(*container_index))
+    }
+
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for reading while `f` runs.
+    #[track_caller]
     pub fn component_iter<T: 'static, R>(
         &self,
         f: impl FnOnce(&mut dyn Iterator<Item = &T>) -> R,
@@ -154,6 +236,7 @@ impl Container {
 
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for writing while `f` runs.
+    #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,
         f: impl FnOnce(&mut dyn Iterator<Item = &mut T>) -> R,
@@ -168,35 +251,150 @@ impl Container {
         f(&mut iter)
     }
 
-    #[must_use]
-    pub fn add<T>(&self, object: T) -> Option<ObjectIndex>
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        let object_container_index = *self
-            .object_container_indices_by_type
-            .get(&TypeId::of::<T::Container>())?;
-        let container = self.object_containers.get_ref(object_container_index.0)?;
-        let typed_container = container.as_any().downcast_ref::<T::Container>()?;
-
-        let object_in_object_container = typed_container.add_object(object);
-        Some(ObjectIndex::new(
-            object_container_index,
-            object_in_object_container,
-        ))
+    /// Runs `f` with a [`Deferred`] handle for adding and removing objects,
+    /// then applies everything queued, waiting for the component locks.
+    /// Returns what `f` returns.
+    ///
+    /// Views must be dropped before the scope ends, so lock them inside `f`:
+    ///
+    /// ```
+    /// # pub struct Pos(pub f32);
+    /// # pub struct Vel(pub f32);
+    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # pub struct Ball { pos: Pos, vel: Vel }
+    /// # let container = nalfecs::Container::new([
+    /// #     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+    /// # ]);
+    /// use nalfecs::ComponentAccess;
+    ///
+    /// container.deferred(|deferred| {
+    ///     let _ = deferred.add(Ball { pos: Pos(-1.0), vel: Vel(0.0) });
+    ///     let _ = deferred.add(Ball { pos: Pos(1.0), vel: Vel(0.0) });
+    /// });
+    ///
+    /// let view_desc = container.view_descriptor(&[
+    ///     ComponentAccess::immutable::<Pos>(),
+    ///     ComponentAccess::mutable::<Vel>(),
+    /// ]);
+    /// container.deferred(|deferred| {
+    ///     let mut view = container.lock_view(&view_desc);
+    ///     for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
+    ///         vel.0 += 1.0;
+    ///         if pos.0 < 0.0 {
+    ///             deferred.remove::<Ball>(index);
+    ///         }
+    ///     }
+    /// }); // the removal is applied here
+    /// # assert_eq!(container.component_iter::<Pos, _>(|iter| iter.count()), 1);
+    /// ```
+    ///
+    /// The end of the scope applies every queued operation of the container,
+    /// including those queued by other threads' scopes that are still
+    /// running. Scopes can be nested; the inner one applies what is queued so
+    /// far. If `f` panics, its operations stay queued and are applied when the
+    /// next scope ends.
+    ///
+    /// # Panics
+    ///
+    /// If this thread still holds a view when the scope ends.
+    #[track_caller]
+    pub fn deferred<R>(&self, f: impl FnOnce(&Deferred<'_>) -> R) -> R {
+        let result = f(&Deferred::new(self));
+        self.flush();
+        result
     }
 
-    #[must_use]
-    pub fn remove<T>(&self, index: ObjectIndex) -> Option<T>
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        let container = self
-            .object_containers
-            .get_ref(index.object_container_index.0)?;
-        let typed_container = container.as_any().downcast_ref::<T::Container>()?;
-        typed_container.remove_object(index.object_index_in_object_container)
+    /// Like [`Container::deferred`], for async code. Applying the queued
+    /// operations never blocks the executor. If the locks are free, they are
+    /// applied right away. If someone else holds them, the task yields once
+    /// and tries again; if they are still busy, a helper thread waits for the
+    /// locks and applies the operations while the task sleeps. So a contended
+    /// scope neither keeps a core busy nor can be starved by views that keep
+    /// overlapping: the helper waits in line like [`Container::deferred`].
+    /// The helper thread only runs while there is such a scope.
+    ///
+    /// If the returned future is dropped before it completes (for example a
+    /// cancelled task), its operations stay queued and are applied when the
+    /// next scope ends, or by the helper thread if it was already asked to.
+    ///
+    /// # Panics
+    ///
+    /// - If applying the operations is blocked while this thread holds a
+    ///   view, which could make it wait forever. For example a view held
+    ///   across the end of the scope on a single-threaded runtime.
+    /// - If the destructor of a removed component panics.
+    pub async fn deferred_async<R>(&self, f: impl AsyncFnOnce(&Deferred<'_>) -> R) -> R {
+        let result = f(&Deferred::new(self)).await;
+        self.flush_without_blocking().await;
+        result
+    }
+
+    #[track_caller]
+    fn flush(&self) {
+        assert_can_block_on_locks("ending a `Container::deferred` scope");
+        self.apply_pending_blocking();
+    }
+
+    /// Applies every queued operation, waiting for the locks.
+    pub(crate) fn apply_pending_blocking(&self) {
+        let token = &Token::new();
+        for (_index, object_container) in self.object_containers.iter() {
+            if object_container.has_pending() {
+                object_container.flush(token);
+            }
+        }
+    }
+
+    /// Applies what it can without waiting. Returns whether everything was
+    /// applied.
+    fn try_apply_pending(&self) -> bool {
+        let token = &Token::new();
+        let mut applied_everything = true;
+        for (_index, object_container) in self.object_containers.iter() {
+            if object_container.has_pending() && object_container.try_flush(token).is_err() {
+                applied_everything = false;
+            }
+        }
+        applied_everything
+    }
+
+    pub(crate) fn async_flusher(&self) -> &AsyncFlusher {
+        &self.async_flusher
+    }
+
+    async fn flush_without_blocking(&self) {
+        if self.try_apply_pending() {
+            return;
+        }
+
+        // Blocked while this thread holds a view: on a single-threaded
+        // runtime that view may never be released while this task waits.
+        assert_can_block_on_locks("ending a `Container::deferred_async` scope");
+
+        // Short contention is common; let the lock holders run once.
+        YieldNow(false).await;
+        if self.try_apply_pending() {
+            return;
+        }
+
+        self.async_flusher.request(self).await;
+    }
+}
+
+/// Lets the executor run other tasks once, without depending on a specific
+/// runtime.
+struct YieldNow(bool);
+
+impl Future for YieldNow {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
     }
 }

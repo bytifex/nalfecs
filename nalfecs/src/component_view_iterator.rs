@@ -2,7 +2,10 @@ use std::any::{Any, TypeId};
 
 use parking_lot::RwLock;
 
-use crate::{ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
+use crate::{
+    ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer,
+    lock_tracking::HeldView,
+};
 
 pub enum ComponentContainerGuard<'a> {
     Immutable(parking_lot::MappedRwLockReadGuard<'a, dyn Any>),
@@ -19,6 +22,22 @@ impl<'a> ComponentContainerGuard<'a> {
         let guard =
             parking_lot::RwLockWriteGuard::map(rwlock.write(), |value| value as &mut dyn Any);
         Self::Mutable(guard)
+    }
+
+    /// Like [`Self::immutable`], but returns `None` instead of waiting if the
+    /// lock is held for writing.
+    pub fn try_immutable<T: 'static>(rwlock: &'a RwLock<T>) -> Option<Self> {
+        let guard =
+            parking_lot::RwLockReadGuard::map(rwlock.try_read()?, |value| value as &dyn Any);
+        Some(Self::Immutable(guard))
+    }
+
+    /// Like [`Self::mutable`], but returns `None` instead of waiting if the
+    /// lock is held.
+    pub fn try_mutable<T: 'static>(rwlock: &'a RwLock<T>) -> Option<Self> {
+        let guard =
+            parking_lot::RwLockWriteGuard::map(rwlock.try_write()?, |value| value as &mut dyn Any);
+        Some(Self::Mutable(guard))
     }
 
     /// The returned reference borrows the guard, so it cannot outlive the lock.
@@ -47,6 +66,7 @@ impl<'a> ComponentContainerGuard<'a> {
 pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
     component_containers: Vec<(TypeId, ComponentContainerGuard<'a>)>,
+    _held_view: HeldView,
 }
 
 impl<'a> ComponentViewIterator<'a> {
@@ -54,6 +74,7 @@ impl<'a> ComponentViewIterator<'a> {
         Self {
             object_container_index: None,
             component_containers,
+            _held_view: HeldView::new(),
         }
     }
 
@@ -78,7 +99,7 @@ impl<'a> ComponentViewIterator<'a> {
         object_index_in_object_container: ObjectIndexInObjectContainer,
     ) -> ObjectIndex {
         let object_container_index = self.object_container_index.expect(
-            "object container index is missing; this iterator must come from Container::iter_component_view_iters",
+            "object container index is missing; this view must come from Container::lock_view",
         );
 
         ObjectIndex::new(object_container_index, object_index_in_object_container)
@@ -97,7 +118,10 @@ impl<'a> ComponentViewIterator<'a> {
     }
 
     #[track_caller]
-    pub fn component_container_unchecked<T: 'static>(&self, index: usize) -> &ComponentContainer<T> {
+    pub fn component_container_unchecked<T: 'static>(
+        &self,
+        index: usize,
+    ) -> &ComponentContainer<T> {
         match self.component_container::<T>(index) {
             Some(container) => container,
             None => panic!(

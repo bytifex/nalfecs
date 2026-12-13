@@ -1,0 +1,12 @@
+error[E0603]: struct `SecretContainer` is private
+  --> tests/ui/container_is_as_private_as_the_object.rs:12:22
+   |
+12 |     let _ = objects::SecretContainer::new();
+   |                      ^^^^^^^^^^^^^^^ private struct
+   |
+note: the struct `SecretContainer` is defined here
+  --> tests/ui/container_is_as_private_as_the_object.rs:5:5
+   |
+ 5 |     #[nalfecs::object(container_name = "SecretContainer")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)

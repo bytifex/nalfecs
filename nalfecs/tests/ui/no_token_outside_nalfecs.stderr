@@ -1,0 +1,16 @@
+error[E0603]: tuple struct constructor `Token` is private
+  --> tests/ui/no_token_outside_nalfecs.rs:15:37
+   |
+15 |     let token = nalfecs::__private::Token(());
+   |                                     ^^^^^ private tuple struct constructor
+   |
+  ::: src/private.rs
+   |
+   | pub struct Token(());
+   |                  -- a constructor is private if any of the fields is private
+   |
+note: the tuple struct constructor `Token` is defined here
+  --> src/private.rs
+   |
+   | pub struct Token(());
+   | ^^^^^^^^^^^^^^^^

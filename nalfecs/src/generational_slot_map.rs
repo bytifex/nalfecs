@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct GenerationalSlotMapIndex {
     index: usize,
     version: isize,
@@ -13,6 +13,19 @@ impl GenerationalSlotMapIndex {
             index: 0,
             version: -1,
         }
+    }
+
+    pub(crate) fn from_parts(index: usize, version: isize) -> Self {
+        Self { index, version }
+    }
+
+    /// Position of the slot.
+    pub(crate) fn slot(&self) -> usize {
+        self.index
+    }
+
+    pub(crate) fn version(&self) -> isize {
+        self.version
     }
 
     pub fn invalidate(&mut self) -> Self {

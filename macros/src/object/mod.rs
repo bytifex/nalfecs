@@ -1,6 +1,5 @@
 mod arg;
 mod args;
-mod container_add_calls;
 mod container_field_definitions;
 mod item;
 
@@ -15,7 +14,11 @@ pub fn object(arg: TokenStream, input: TokenStream) -> TokenStream {
     let item: Item = syn::parse_macro_input!(input);
 
     let mut tokens = TokenStream2::new();
-    item.to_tokens(&mut tokens, args.container_name());
+    item.to_tokens(
+        &mut tokens,
+        &crate::crate_path::nalfecs(),
+        args.container_name(),
+    );
 
     if args.debug() {
         eprintln!("{}", tokens);

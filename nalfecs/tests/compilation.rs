@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
 use rand::{RngExt, SeedableRng};
 
@@ -29,21 +26,23 @@ fn compilation() {
         appearance: component::Appearance,
     }
 
-    let rigid_box_container = RigidBoxContainer::new();
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
 
     const ITEM_COUNT: usize = 10;
-    for i in 0..ITEM_COUNT {
-        rigid_box_container.add(RigidBox {
-            label: format!("rigid_box_{i}"),
-            transform: component::Transform(format!("transform_{i}")),
-            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-            appearance: component::Appearance(format!("appearance_{i}")),
-        });
-    }
-
-    let container = nalfecs::Container::new([
-        Box::new(rigid_box_container) as Box<dyn nalfecs::ObjectContainer>
-    ]);
+    container.deferred(|deferred| {
+        for i in 0..ITEM_COUNT {
+            let _ = deferred
+                .add(RigidBox {
+                    label: format!("rigid_box_{i}"),
+                    transform: component::Transform(format!("transform_{i}")),
+                    rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                    appearance: component::Appearance(format!("appearance_{i}")),
+                })
+                .unwrap();
+        }
+    });
 
     let view_desc = container.view_descriptor(&[
         nalfecs::ComponentAccess::immutable::<component::Transform>(),
@@ -73,7 +72,6 @@ fn operate_on<'a>(
 ) -> usize {
     let mut count = 0;
     for (_object_index, _transform, _rigid_body, _appearance) in rigid_bodies {
-        // println!("{:?}, {:?}, {:?}", _transform, _rigid_body, _appearance);
         count += 1;
     }
     count
@@ -93,25 +91,51 @@ fn add_remove_through_container() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    let index = container
-        .add(RigidBox {
-            label: "rigid_box_0".to_string(),
-            transform: component::Transform("transform_0".to_string()),
-            rigid_body: component::RigidBody("rigid_body_0".to_string()),
-            appearance: component::Appearance("appearance_0".to_string()),
-        })
-        .expect("expected matching archetype container");
+    let index = container.deferred(|deferred| {
+        deferred
+            .add(RigidBox {
+                label: "rigid_box_0".to_string(),
+                transform: component::Transform("transform_0".to_string()),
+                rigid_body: component::RigidBody("rigid_body_0".to_string()),
+                appearance: component::Appearance("appearance_0".to_string()),
+            })
+            .expect("expected matching archetype container")
+    });
 
-    let removed = container
-        .remove::<RigidBox>(index)
-        .expect("expected to remove added object");
+    let view_desc = container.view_descriptor(&[
+        nalfecs::ComponentAccess::immutable::<String>(),
+        nalfecs::ComponentAccess::immutable::<component::Transform>(),
+        nalfecs::ComponentAccess::immutable::<component::RigidBody>(),
+        nalfecs::ComponentAccess::immutable::<component::Appearance>(),
+    ]);
+    {
+        let mut view = container.lock_view_for_object(&view_desc, index);
+        let (label, transform, rigid_body, appearance) = nalfecs::container_get!(
+            <String, component::Transform, component::RigidBody, component::Appearance>,
+            &mut view,
+            index,
+        )
+        .expect("expected the added object");
+        assert_eq!(label, "rigid_box_0");
+        assert_eq!(transform.0, "transform_0");
+        assert_eq!(rigid_body.0, "rigid_body_0");
+        assert_eq!(appearance.0, "appearance_0");
+    }
 
-    assert_eq!(removed.label, "rigid_box_0");
-    assert_eq!(removed.transform.0, "transform_0");
-    assert_eq!(removed.rigid_body.0, "rigid_body_0");
-    assert_eq!(removed.appearance.0, "appearance_0");
+    assert!(container.deferred(|deferred| deferred.remove::<RigidBox>(index)));
 
-    assert!(container.remove::<RigidBox>(index).is_none());
+    let mut view = container.lock_view_for_object(&view_desc, index);
+    assert!(
+        nalfecs::container_get!(
+            <String, component::Transform, component::RigidBody, component::Appearance>,
+            &mut view,
+            index,
+        )
+        .is_none()
+    );
+    drop(view);
+
+    assert!(!container.deferred(|deferred| deferred.remove::<RigidBox>(index)));
 }
 
 #[test]
@@ -149,18 +173,21 @@ fn object_container_iterates_components() {
     let container = nalfecs::Container::new([
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    let first_index = container
-        .add(RigidBox {
-            transform: component::Transform("transform".to_string()),
-            rigid_body: component::RigidBody("rigid_body".to_string()),
-        })
-        .expect("expected matching object container");
-    let second_index = container
-        .add(RigidBox {
-            transform: component::Transform("second transform".to_string()),
-            rigid_body: component::RigidBody("second rigid body".to_string()),
-        })
-        .expect("expected matching object container");
+    container.deferred(|deferred| {
+        let _ = deferred
+            .add(RigidBox {
+                transform: component::Transform("transform".to_string()),
+                rigid_body: component::RigidBody("rigid_body".to_string()),
+            })
+            .expect("expected matching object container");
+        let _ = deferred
+            .add(RigidBox {
+                transform: component::Transform("second transform".to_string()),
+                rigid_body: component::RigidBody("second rigid body".to_string()),
+            })
+            .expect("expected matching object container");
+    });
+
     let object_container = container
         .get_object_container_for::<RigidBox>()
         .expect("expected registered rigid box container");
@@ -189,12 +216,14 @@ fn object_container_iterates_components() {
     assert_eq!(transforms, ["transform", "second transform"]);
     drop(object_container_view);
 
-    for index in [first_index, second_index] {
-        let removed = container
-            .remove::<RigidBox>(index)
-            .expect("expected to remove inserted object");
-        assert!(removed.rigid_body.0.contains("|modified|"));
-    }
+    let all_modified = container.component_iter::<component::RigidBody, _>(|iter| {
+        let mut all_modified = true;
+        for rigid_body in iter {
+            all_modified &= rigid_body.0.contains("|modified|");
+        }
+        all_modified
+    });
+    assert!(all_modified);
 }
 
 #[test]
@@ -211,14 +240,16 @@ fn container_get_by_object_index() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    let object_index = container
-        .add(RigidBox {
-            label: "rigid_box_0".to_string(),
-            transform: component::Transform("transform_0".to_string()),
-            rigid_body: component::RigidBody("rigid_body_0".to_string()),
-            appearance: component::Appearance("appearance_0".to_string()),
-        })
-        .expect("expected matching archetype container");
+    let object_index = container.deferred(|deferred| {
+        deferred
+            .add(RigidBox {
+                label: "rigid_box_0".to_string(),
+                transform: component::Transform("transform_0".to_string()),
+                rigid_body: component::RigidBody("rigid_body_0".to_string()),
+                appearance: component::Appearance("appearance_0".to_string()),
+            })
+            .expect("expected matching archetype container")
+    });
 
     let view_desc = container.view_descriptor(&[
         nalfecs::ComponentAccess::immutable::<component::Transform>(),
@@ -239,12 +270,15 @@ fn container_get_by_object_index() {
     appearance.0.push_str("|m2|");
     drop(view);
 
-    let removed = container
-        .remove::<RigidBox>(object_index)
-        .expect("expected to remove inserted object");
-
-    assert!(removed.rigid_body.0.contains("|m1|"));
-    assert!(removed.appearance.0.contains("|m2|"));
+    let mut view = container.lock_view_for_object(&view_desc, object_index);
+    let (_transform, rigid_body, appearance) = nalfecs::container_get!(
+        <component::Transform, mut component::RigidBody, mut component::Appearance>,
+        &mut view,
+        object_index,
+    )
+    .expect("expected component set for object index");
+    assert!(rigid_body.0.contains("|m1|"));
+    assert!(appearance.0.contains("|m2|"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -290,59 +324,65 @@ async fn parallel_add_remove_through_container() {
                 // Seed deterministically per task to avoid relying on OS entropy APIs.
                 let mut rng = rand::rngs::SmallRng::seed_from_u64(task_id as u64 + 1);
 
-                for item_id in 0..ITEMS_PER_TASK {
-                    let add_box = || {
-                        container
-                            .add(RigidBox {
-                                label: format!("rigid_box_{task_id}_{item_id}"),
-                                transform: component::Transform(format!(
-                                    "transform_{task_id}_{item_id}"
-                                )),
-                                rigid_body: component::RigidBody(format!(
-                                    "rigid_body_{task_id}_{item_id}"
-                                )),
-                                appearance: component::Appearance(format!(
-                                    "appearance_{task_id}_{item_id}"
-                                )),
-                            })
-                            .expect("expected matching object container")
-                    };
-                    let add_sphere = || {
-                        container
-                            .add(RigidSphere {
-                                label: format!("rigid_sphere_{task_id}_{item_id}"),
-                                transform: component::Transform(format!(
-                                    "transform_{task_id}_{item_id}"
-                                )),
-                                rigid_body: component::RigidBody(format!(
-                                    "rigid_body_{task_id}_{item_id}"
-                                )),
-                                appearance: component::Appearance(format!(
-                                    "appearance_{task_id}_{item_id}"
-                                )),
-                            })
-                            .expect("expected matching object container")
-                    };
+                container
+                    .deferred_async(async |deferred| {
+                        for item_id in 0..ITEMS_PER_TASK {
+                            let add_box = || {
+                                deferred
+                                    .add(RigidBox {
+                                        label: format!("rigid_box_{task_id}_{item_id}"),
+                                        transform: component::Transform(format!(
+                                            "transform_{task_id}_{item_id}"
+                                        )),
+                                        rigid_body: component::RigidBody(format!(
+                                            "rigid_body_{task_id}_{item_id}"
+                                        )),
+                                        appearance: component::Appearance(format!(
+                                            "appearance_{task_id}_{item_id}"
+                                        )),
+                                    })
+                                    .expect("expected matching object container")
+                            };
+                            let add_sphere = || {
+                                deferred
+                                    .add(RigidSphere {
+                                        label: format!("rigid_sphere_{task_id}_{item_id}"),
+                                        transform: component::Transform(format!(
+                                            "transform_{task_id}_{item_id}"
+                                        )),
+                                        rigid_body: component::RigidBody(format!(
+                                            "rigid_body_{task_id}_{item_id}"
+                                        )),
+                                        appearance: component::Appearance(format!(
+                                            "appearance_{task_id}_{item_id}"
+                                        )),
+                                    })
+                                    .expect("expected matching object container")
+                            };
 
-                    let (rigid_box_index, rigid_sphere_index) = if rng.random_bool(0.5) {
-                        let rigid_box_index = add_box();
-                        let rigid_sphere_index = add_sphere();
-                        (rigid_box_index, rigid_sphere_index)
-                    } else {
-                        let rigid_sphere_index = add_sphere();
-                        let rigid_box_index = add_box();
-                        (rigid_box_index, rigid_sphere_index)
-                    };
+                            let (rigid_box_index, rigid_sphere_index) = if rng.random_bool(0.5) {
+                                let rigid_box_index = add_box();
+                                let rigid_sphere_index = add_sphere();
+                                (rigid_box_index, rigid_sphere_index)
+                            } else {
+                                let rigid_sphere_index = add_sphere();
+                                let rigid_box_index = add_box();
+                                (rigid_box_index, rigid_sphere_index)
+                            };
 
-                    rigid_box_indices
-                        .lock()
-                        .expect("mutex poisoned")
-                        .push(rigid_box_index);
-                    rigid_sphere_indices
-                        .lock()
-                        .expect("mutex poisoned")
-                        .push(rigid_sphere_index);
-                }
+                            rigid_box_indices
+                                .lock()
+                                .expect("mutex poisoned")
+                                .push(rigid_box_index);
+                            rigid_sphere_indices
+                                .lock()
+                                .expect("mutex poisoned")
+                                .push(rigid_sphere_index);
+
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await;
             })
         })
         .collect();
@@ -368,63 +408,48 @@ async fn parallel_add_remove_through_container() {
     assert_eq!(modifier_one_count, TOTAL_ITEMS);
     assert_eq!(modifier_two_count, TOTAL_ITEMS);
 
-    let rigid_box_indices = Arc::new(Mutex::new(std::mem::take(
-        &mut *rigid_box_indices.lock().expect("mutex poisoned"),
-    )));
-    let rigid_sphere_indices = Arc::new(Mutex::new(std::mem::take(
-        &mut *rigid_sphere_indices.lock().expect("mutex poisoned"),
-    )));
-    let removed_rigid_box_count = Arc::new(AtomicUsize::new(0));
-    let removed_rigid_sphere_count = Arc::new(AtomicUsize::new(0));
+    let view_desc = container.view_descriptor(&[
+        nalfecs::ComponentAccess::immutable::<String>(),
+        nalfecs::ComponentAccess::immutable::<component::RigidBody>(),
+        nalfecs::ComponentAccess::immutable::<component::Appearance>(),
+    ]);
+    {
+        let mut view = container.lock_view(&view_desc);
+        let mut checked = 0;
+        for (_index, label, rigid_body, appearance) in nalfecs::container_iter!(
+            <String, component::RigidBody, component::Appearance>,
+            &mut view,
+        ) {
+            assert!(label.starts_with("rigid_box_") || label.starts_with("rigid_sphere_"));
+            assert!(rigid_body.0.contains(MARKER_ONE));
+            assert!(appearance.0.contains(MARKER_TWO));
+            checked += 1;
+        }
+        assert_eq!(checked, TOTAL_ITEMS);
+    }
 
-    let remove_tasks: Vec<_> = (0..TASK_COUNT)
-        .map(|_| {
+    let rigid_box_indices = std::mem::take(&mut *rigid_box_indices.lock().expect("mutex poisoned"));
+    let rigid_sphere_indices =
+        std::mem::take(&mut *rigid_sphere_indices.lock().expect("mutex poisoned"));
+
+    let remove_tasks: Vec<_> = rigid_box_indices
+        .chunks(ITEMS_PER_TASK)
+        .zip(rigid_sphere_indices.chunks(ITEMS_PER_TASK))
+        .map(|(rigid_boxes, rigid_spheres)| {
             let container = Arc::clone(&container);
-            let rigid_box_indices = Arc::clone(&rigid_box_indices);
-            let rigid_sphere_indices = Arc::clone(&rigid_sphere_indices);
-            let removed_rigid_box_count = Arc::clone(&removed_rigid_box_count);
-            let removed_rigid_sphere_count = Arc::clone(&removed_rigid_sphere_count);
+            let (rigid_boxes, rigid_spheres) = (rigid_boxes.to_vec(), rigid_spheres.to_vec());
 
             tokio::spawn(async move {
-                loop {
-                    let removed_any = {
-                        let rigid_box_index_opt =
-                            rigid_box_indices.lock().expect("mutex poisoned").pop();
-                        if let Some(index) = rigid_box_index_opt {
-                            let removed = container
-                                .remove::<RigidBox>(index)
-                                .expect("expected to remove inserted rigid box");
-                            assert!(removed.label.starts_with("rigid_box_"));
-                            assert!(removed.rigid_body.0.contains(MARKER_ONE));
-                            assert!(removed.appearance.0.contains(MARKER_TWO));
-                            removed_rigid_box_count.fetch_add(1, Ordering::Relaxed);
-                            true
-                        } else {
-                            false
+                container
+                    .deferred_async(async |deferred| {
+                        for (rigid_box, rigid_sphere) in rigid_boxes.into_iter().zip(rigid_spheres)
+                        {
+                            assert!(deferred.remove::<RigidBox>(rigid_box));
+                            assert!(deferred.remove::<RigidSphere>(rigid_sphere));
+                            tokio::task::yield_now().await;
                         }
-                    };
-
-                    let removed_any = {
-                        let rigid_sphere_index_opt =
-                            rigid_sphere_indices.lock().expect("mutex poisoned").pop();
-                        if let Some(index) = rigid_sphere_index_opt {
-                            let removed = container
-                                .remove::<RigidSphere>(index)
-                                .expect("expected to remove inserted rigid sphere");
-                            assert!(removed.label.starts_with("rigid_sphere_"));
-                            assert!(removed.rigid_body.0.contains(MARKER_ONE));
-                            assert!(removed.appearance.0.contains(MARKER_TWO));
-                            removed_rigid_sphere_count.fetch_add(1, Ordering::Relaxed);
-                            true
-                        } else {
-                            removed_any
-                        }
-                    };
-
-                    if !removed_any {
-                        break;
-                    }
-                }
+                    })
+                    .await;
             })
         })
         .collect();
@@ -434,12 +459,8 @@ async fn parallel_add_remove_through_container() {
     }
 
     assert_eq!(
-        removed_rigid_box_count.load(Ordering::Relaxed),
-        TOTAL_ITEMS_PER_TYPE
-    );
-    assert_eq!(
-        removed_rigid_sphere_count.load(Ordering::Relaxed),
-        TOTAL_ITEMS_PER_TYPE
+        container.component_iter::<String, _>(|iter| iter.count()),
+        0
     );
 }
 
@@ -528,6 +549,16 @@ fn component_references_cannot_outlive_or_alias_locks() {
 }
 
 #[test]
+fn adding_and_removing_is_only_possible_in_deferred_scopes() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/deferred_handle_cannot_escape.rs");
+    tests.compile_fail("tests/ui/deferred_handle_cannot_escape_async.rs");
+    tests.compile_fail("tests/ui/no_add_outside_deferred.rs");
+    tests.compile_fail("tests/ui/no_flush_outside_deferred.rs");
+    tests.compile_fail("tests/ui/no_token_outside_nalfecs.rs");
+}
+
+#[test]
 fn single_component_immutable_iteration() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
     struct RigidBox {
@@ -537,21 +568,21 @@ fn single_component_immutable_iteration() {
         appearance: component::Appearance,
     }
 
-    let rigid_box_container = RigidBoxContainer::new();
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
 
     const ITEM_COUNT: usize = 5;
-    for i in 0..ITEM_COUNT {
-        rigid_box_container.add(RigidBox {
-            label: format!("rigid_box_{i}"),
-            transform: component::Transform(format!("transform_{i}")),
-            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-            appearance: component::Appearance(format!("appearance_{i}")),
-        });
-    }
-
-    let container = nalfecs::Container::new([
-        Box::new(rigid_box_container) as Box<dyn nalfecs::ObjectContainer>
-    ]);
+    container.deferred(|deferred| {
+        for i in 0..ITEM_COUNT {
+            let _ = deferred.add(RigidBox {
+                label: format!("rigid_box_{i}"),
+                transform: component::Transform(format!("transform_{i}")),
+                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                appearance: component::Appearance(format!("appearance_{i}")),
+            });
+        }
+    });
 
     // Use component_iter to iterate over just Transform components
     let count = container.component_iter::<component::Transform, _>(|iter| iter.count());
@@ -568,21 +599,21 @@ fn single_component_mutable_iteration() {
         appearance: component::Appearance,
     }
 
-    let rigid_box_container = RigidBoxContainer::new();
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
 
     const ITEM_COUNT: usize = 5;
-    for i in 0..ITEM_COUNT {
-        rigid_box_container.add(RigidBox {
-            label: format!("rigid_box_{i}"),
-            transform: component::Transform(format!("transform_{i}")),
-            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-            appearance: component::Appearance(format!("appearance_{i}")),
-        });
-    }
-
-    let container = nalfecs::Container::new([
-        Box::new(rigid_box_container) as Box<dyn nalfecs::ObjectContainer>
-    ]);
+    container.deferred(|deferred| {
+        for i in 0..ITEM_COUNT {
+            let _ = deferred.add(RigidBox {
+                label: format!("rigid_box_{i}"),
+                transform: component::Transform(format!("transform_{i}")),
+                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                appearance: component::Appearance(format!("appearance_{i}")),
+            });
+        }
+    });
 
     // Use component_iter_mut to iterate over mutable RigidBody components
     let modified_count = container.component_iter_mut::<component::RigidBody, _>(|iter| {
@@ -607,21 +638,21 @@ fn iterating_component_set_exposes_object_index() {
         appearance: component::Appearance,
     }
 
-    let rigid_box_container = RigidBoxContainer::new();
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
 
     const ITEM_COUNT: usize = 4;
-    for i in 0..ITEM_COUNT {
-        rigid_box_container.add(RigidBox {
-            label: format!("rigid_box_{i}"),
-            transform: component::Transform(format!("transform_{i}")),
-            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-            appearance: component::Appearance(format!("appearance_{i}")),
-        });
-    }
-
-    let container = nalfecs::Container::new([
-        Box::new(rigid_box_container) as Box<dyn nalfecs::ObjectContainer>
-    ]);
+    container.deferred(|deferred| {
+        for i in 0..ITEM_COUNT {
+            let _ = deferred.add(RigidBox {
+                label: format!("rigid_box_{i}"),
+                transform: component::Transform(format!("transform_{i}")),
+                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                appearance: component::Appearance(format!("appearance_{i}")),
+            });
+        }
+    });
 
     let view_desc = container.view_descriptor(&[
         nalfecs::ComponentAccess::immutable::<component::Transform>(),
@@ -644,16 +675,19 @@ fn iterating_component_set_exposes_object_index() {
     assert_eq!(indices.len(), ITEM_COUNT);
     drop(view);
 
-    let mut removed = 0;
-    for index in indices {
-        let object = container
-            .remove::<RigidBox>(index)
-            .expect("expected object reachable by iterated object index");
-        assert!(object.rigid_body.0.contains("|seen|"));
-        removed += 1;
-    }
+    container.deferred(|deferred| {
+        for &index in &indices {
+            assert!(
+                deferred.remove::<RigidBox>(index),
+                "expected object reachable by iterated object index"
+            );
+        }
+    });
 
-    assert_eq!(removed, ITEM_COUNT);
+    assert_eq!(
+        container.component_iter::<String, _>(|iter| iter.count()),
+        0
+    );
 }
 
 // todo!()

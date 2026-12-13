@@ -1,4 +1,5 @@
 mod container_iter;
+mod crate_path;
 mod object;
 
 use proc_macro::TokenStream;

@@ -16,3 +16,8 @@ macros = { path = "../macros" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 rand.workspace = true
 trybuild.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "nalfecs"
+harness = false

@@ -1,0 +1,10 @@
+error[E0624]: method `flush` is private
+  --> tests/ui/no_flush_outside_deferred.rs:14:15
+   |
+14 |     container.flush();
+   |               ^^^^^ private method
+   |
+  ::: src/container.rs
+   |
+   |     fn flush(&self) {
+   |     --------------- private method defined here

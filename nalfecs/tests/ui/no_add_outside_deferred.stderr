@@ -1,0 +1,15 @@
+error[E0599]: no method named `add` found for struct `Container` in the current scope
+  --> tests/ui/no_add_outside_deferred.rs:14:23
+   |
+14 |     let _ = container.add(Bx { pos: Pos(0) });
+   |                       ^^^ method not found in `Container`
+
+error[E0599]: no method named `add` found for reference `&BoxContainer` in the current scope
+  --> tests/ui/no_add_outside_deferred.rs:16:30
+   |
+16 |     let _ = object_container.add(Bx { pos: Pos(1) });
+   |                              ^^^ method not found in `&BoxContainer`
+   |
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following trait defines an item `add`, perhaps you need to implement it:
+           candidate #1: `Add`

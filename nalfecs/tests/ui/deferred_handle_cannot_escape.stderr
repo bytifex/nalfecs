@@ -1,0 +1,9 @@
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/deferred_handle_cannot_escape.rs:15:35
+   |
+14 |     let mut leaked = None;
+   |         ---------- `leaked` declared here, outside of the closure body
+15 |     container.deferred(|deferred| leaked = Some(deferred));
+   |                         --------  ^^^^^^^^^^^^^^^^^^^^^^^ `deferred` escapes the closure body here
+   |                         |
+   |                         `deferred` is only valid in the closure body

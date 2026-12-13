@@ -1,0 +1,17 @@
+error: `container_name` must be a valid type name, found "Box Container"
+ --> tests/ui/invalid_container_name.rs:3:36
+  |
+3 | #[nalfecs::object(container_name = "Box Container")]
+  |                                    ^^^^^^^^^^^^^^^
+
+error: `container_name` must be a valid type name, found "type"
+ --> tests/ui/invalid_container_name.rs:8:36
+  |
+8 | #[nalfecs::object(container_name = "type")]
+  |                                    ^^^^^^
+
+error: expected the container's type name, like `container_name = BoxContainer`
+  --> tests/ui/invalid_container_name.rs:13:36
+   |
+13 | #[nalfecs::object(container_name = 42)]
+   |                                    ^^

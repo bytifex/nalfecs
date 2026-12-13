@@ -2,7 +2,7 @@ use crate::{ComponentIndex, GenerationalSlotMapIndex};
 
 /// Basically this is the same as `ObjectIndexInObjectContainer`. The underlying
 /// data should have the same value for every components in the same object.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectIndexInObjectContainer(pub(crate) GenerationalSlotMapIndex);
 
 impl From<ComponentIndex> for ObjectIndexInObjectContainer {

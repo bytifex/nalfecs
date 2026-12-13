@@ -1,6 +1,6 @@
 use crate::{ObjectContainerIndex, ObjectIndexInObjectContainer};
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectIndex {
     pub(crate) object_container_index: ObjectContainerIndex,
     pub(crate) object_index_in_object_container: ObjectIndexInObjectContainer,
