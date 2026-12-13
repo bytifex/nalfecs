@@ -1,4 +1,5 @@
-//! `container_iter!`, `container_get!` and `object_container_iter!`.
+//! `type_descriptors!`, `container_iter!`, `container_get!` and
+//! `object_container_iter!`.
 //!
 //! Their own local variables have mixed-site hygiene, so they can neither
 //! shadow nor be shadowed by the caller's variables.
@@ -15,6 +16,20 @@ use syn::{
 };
 
 use crate::container_iter::access_type::AccessType;
+
+/// `type_descriptors!(<A, mut B>)`: the component accesses of a view, for
+/// `Container::view_descriptor`.
+pub fn type_descriptors(input: TokenStream) -> TokenStream {
+    let components = syn::parse_macro_input!(input as Components);
+
+    let krate = crate::crate_path::nalfecs();
+    let accesses = components.0.iter().map(|access| match access {
+        AccessType::Immutable(ty) => quote! { #krate::ComponentAccess::immutable::<#ty>() },
+        AccessType::Mutable(ty) => quote! { #krate::ComponentAccess::mutable::<#ty>() },
+    });
+
+    quote! { &[#(#accesses),*] }.into()
+}
 
 /// `container_iter!(<A, mut B>, &mut view)`: every object in the view, as
 /// `(ObjectIndex, &A, &mut B)`.
@@ -137,16 +152,42 @@ struct Input {
 
 impl Parse for Input {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        input.parse::<Token![<]>()?;
-        let components = Punctuated::<AccessType, Token![,]>::parse_separated_nonempty(input)?;
-        input.parse::<Token![>]>()?;
+        let components = input.parse()?;
         input.parse::<Token![,]>()?;
         let arguments = Punctuated::parse_terminated(input)?;
 
         Ok(Self {
-            components: Components(components.into_iter().collect()),
+            components,
             arguments,
         })
+    }
+}
+
+/// `<A, mut B>`, with an optional trailing comma.
+impl Parse for Components {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let open = input.parse::<Token![<]>()?;
+        let mut components = Vec::new();
+        while !input.peek(Token![>]) {
+            components.push(input.parse()?);
+
+            // After a type: another one, or the end of the list.
+            let lookahead = input.lookahead1();
+            if lookahead.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            } else if !lookahead.peek(Token![>]) {
+                return Err(lookahead.error());
+            }
+        }
+        input.parse::<Token![>]>()?;
+
+        if components.is_empty() {
+            return Err(syn::Error::new(
+                open.span,
+                "expected at least one component type, like `<A, mut B>`",
+            ));
+        }
+        Ok(Self(components))
     }
 }
 

@@ -34,7 +34,7 @@ same ones) at the same time.
 ## Example
 
 ```rust
-use nalfecs::{ComponentAccess, Container, ObjectContainer};
+use nalfecs::{Container, ObjectContainer};
 
 pub struct Position(pub f32);
 pub struct Velocity(pub f32);
@@ -58,10 +58,7 @@ let ball = container.deferred(|deferred| {
 
 // A view locks components: here positions for writing and velocities for
 // reading, in every object type that has both.
-let movement = container.view_descriptor(&[
-    ComponentAccess::mutable::<Position>(),
-    ComponentAccess::immutable::<Velocity>(),
-]);
+let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 let mut view = container.lock_view(&movement);
 for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
     position.0 += velocity.0;
@@ -83,7 +80,7 @@ when the scope ends. Views must be dropped before that, so lock them inside the
 scope:
 
 ```rust
-use nalfecs::{ComponentAccess, Container, ObjectContainer};
+use nalfecs::{Container, ObjectContainer};
 
 pub struct Health(pub i32);
 
@@ -98,7 +95,7 @@ container.deferred(|deferred| {
     let _ = deferred.add(Enemy { health: Health(5) });
 });
 
-let health = container.view_descriptor(&[ComponentAccess::immutable::<Health>()]);
+let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 container.deferred(|deferred| {
     let mut view = container.lock_view(&health);
     for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {

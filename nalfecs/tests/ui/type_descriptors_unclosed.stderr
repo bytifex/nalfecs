@@ -1,0 +1,13 @@
+error: unexpected end of input, expected `,` or `>`
+ --> tests/ui/type_descriptors_unclosed.rs:5:13
+  |
+5 |     let _ = nalfecs::type_descriptors!(<Pos);
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `nalfecs::type_descriptors` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: expected `,` or `>`
+ --> tests/ui/type_descriptors_unclosed.rs:6:45
+  |
+6 |     let _ = nalfecs::type_descriptors!(<Pos Vel>);
+  |                                             ^^^

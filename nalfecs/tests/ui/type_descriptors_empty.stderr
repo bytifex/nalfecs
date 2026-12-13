@@ -1,0 +1,5 @@
+error: expected at least one component type, like `<A, mut B>`
+ --> tests/ui/type_descriptors_empty.rs:2:40
+  |
+2 |     let _ = nalfecs::type_descriptors!(<>);
+  |                                        ^

@@ -10,7 +10,7 @@
 //! # Example
 //!
 //! ```
-//! use nalfecs::{ComponentAccess, Container, ObjectContainer};
+//! use nalfecs::{Container, ObjectContainer};
 //!
 //! pub struct Position(pub f32);
 //! pub struct Velocity(pub f32);
@@ -35,10 +35,7 @@
 //!
 //! // A view locks components: here positions for writing and velocities
 //! // for reading, in every object type that has both.
-//! let movement = container.view_descriptor(&[
-//!     ComponentAccess::mutable::<Position>(),
-//!     ComponentAccess::immutable::<Velocity>(),
-//! ]);
+//! let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 //! let mut view = container.lock_view(&movement);
 //! for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
 //!     position.0 += velocity.0;
@@ -77,7 +74,7 @@
 //! waits for a lock, so it can be done while iterating a view:
 //!
 //! ```
-//! # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+//! # use nalfecs::{Container, ObjectContainer};
 //! # pub struct Health(pub i32);
 //! # #[nalfecs::object(container_name = "EnemyContainer")]
 //! # pub struct Enemy { health: Health }
@@ -86,7 +83,7 @@
 //! #     let _ = deferred.add(Enemy { health: Health(0) });
 //! #     let _ = deferred.add(Enemy { health: Health(5) });
 //! # });
-//! let health = container.view_descriptor(&[ComponentAccess::immutable::<Health>()]);
+//! let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 //! container.deferred(|deferred| {
 //!     let mut view = container.lock_view(&health);
 //!     for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {
@@ -102,7 +99,8 @@
 //! # Reading and writing components
 //!
 //! - [`Container::view_descriptor`] describes which components a view
-//!   needs, and how. Make it once and reuse it.
+//!   needs, and how: a list of [`ComponentAccess`], most easily written
+//!   with [`type_descriptors!`]. Make it once and reuse it.
 //! - [`Container::lock_view`] locks them in every object type that has all
 //!   of them, until the returned [`ComponentView`] is dropped.
 //!   [`Container::lock_view_for_object`] only locks the object type of one
@@ -222,6 +220,33 @@ pub use deferred::*;
 /// - Two components of the same type. For generic objects, where it depends
 ///   on the parameters (`a: A, b: B`), [`Container::new`] panics instead.
 pub use macros::object;
+
+/// The components a view needs, and how, for
+/// [`Container::view_descriptor`]: a shorter way to write the
+/// [`ComponentAccess`] list.
+///
+/// `type_descriptors!(<A, mut B>)` reads `A` and writes `B`. It expands to
+/// `&[ComponentAccess::immutable::<A>(), ComponentAccess::mutable::<B>()]`.
+///
+/// ```
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = nalfecs::Container::new([
+/// #     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+/// # ]);
+/// let movement = container.view_descriptor(nalfecs::type_descriptors!(<
+///     mut Position,
+///     Velocity,
+/// >));
+///
+/// let mut view = container.lock_view(&movement);
+/// for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
+///     position.0 += velocity.0;
+/// }
+/// ```
+pub use macros::type_descriptors;
 
 /// Iterates every object of a [`ComponentView`], with its index.
 ///

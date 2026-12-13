@@ -10,6 +10,11 @@ pub fn object(arg: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 #[proc_macro]
+pub fn type_descriptors(input: TokenStream) -> TokenStream {
+    container_iter::type_descriptors(input)
+}
+
+#[proc_macro]
 pub fn container_iter(input: TokenStream) -> TokenStream {
     container_iter::container_iter(input)
 }
