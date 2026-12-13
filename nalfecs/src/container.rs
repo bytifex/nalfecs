@@ -14,6 +14,7 @@ use crate::{
     ObjectIndex, WouldBlock,
     async_flush::AsyncFlusher,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
+    object_container_index::ContainerId,
 };
 
 /// # Adding and removing objects
@@ -32,6 +33,7 @@ use crate::{
 /// [`Container::try_lock_view`] never wait.
 #[derive(Clone)]
 pub struct Container {
+    id: ContainerId,
     object_containers: Arc<GenerationalSlotMap<Box<dyn ObjectContainer>>>,
     object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
     async_flusher: Arc<AsyncFlusher>,
@@ -44,14 +46,17 @@ impl Container {
     /// container of their type, so a second one could never receive any.
     #[track_caller]
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
+        let id = ContainerId::unique();
         let mut object_containers = GenerationalSlotMap::default();
         let mut object_container_indices_by_type = HashMap::new();
 
         for container in containers {
             let object_container_type = container.as_any().type_id();
             let type_name = container.type_name();
-            let object_container_index =
-                ObjectContainerIndex(object_containers.create_object(container));
+            let object_container_index = ObjectContainerIndex {
+                container_id: id,
+                slot: object_containers.create_object(container),
+            };
 
             if object_container_indices_by_type
                 .insert(object_container_type, object_container_index)
@@ -62,6 +67,7 @@ impl Container {
         }
 
         Container {
+            id,
             object_containers: Arc::new(object_containers),
             object_container_indices_by_type: Arc::new(object_container_indices_by_type),
             async_flusher: Arc::default(),
@@ -85,7 +91,7 @@ impl Container {
         let object_container_index = *self
             .object_container_indices_by_type
             .get(&TypeId::of::<T::Container>())?;
-        let container = self.object_containers.get_ref(object_container_index.0)?;
+        let container = self.object_container(object_container_index)?;
         let typed_container = container.as_any().downcast_ref::<T::Container>()?;
         Some((object_container_index, typed_container))
     }
@@ -95,9 +101,7 @@ impl Container {
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let container = self
-            .object_containers
-            .get_ref(index.object_container_index.0)?;
+        let container = self.object_container(index.object_container_index)?;
         container.as_any().downcast_ref::<T::Container>()
     }
 
@@ -126,13 +130,35 @@ impl Container {
             .iter()
             .filter_map(|(index, container)| {
                 Some((
-                    ObjectContainerIndex(index),
+                    ObjectContainerIndex {
+                        container_id: self.id,
+                        slot: index,
+                    },
                     container.view_descriptor(component_accesses)?,
                 ))
             })
             .collect();
 
-        ComponentViewDescriptor::new(view_descriptors, component_accesses.len())
+        ComponentViewDescriptor::new(self.id, view_descriptors, component_accesses.len())
+    }
+
+    /// The object container at `index`, if `index` was made by this
+    /// container (or a clone of it).
+    fn object_container(&self, index: ObjectContainerIndex) -> Option<&dyn ObjectContainer> {
+        if index.container_id != self.id {
+            return None;
+        }
+        self.object_containers
+            .get_ref(index.slot)
+            .map(|container| &**container)
+    }
+
+    #[track_caller]
+    fn assert_own_view_descriptor(&self, view_desc: &ComponentViewDescriptor) {
+        assert!(
+            view_desc.container_id() == self.id,
+            "nalfecs: the view descriptor was made by another `Container`"
+        );
     }
 
     /// Locks the component containers of every object container matching
@@ -141,17 +167,19 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view (see
-    /// [`Container`]'s locking notes).
+    /// - If this thread already holds a view (see [`Container`]'s locking
+    ///   notes).
+    /// - If `view_desc` was made by another `Container`.
     #[track_caller]
     pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
+        self.assert_own_view_descriptor(view_desc);
         let _acquisition = ViewAcquisition::start();
 
         let object_container_views = view_desc
             .view_descriptors
             .iter()
             .filter_map(|(container_index, view_desc_for_container)| {
-                let container = self.object_containers.get_ref(container_index.0)?;
+                let container = self.object_container(*container_index)?;
                 container
                     .iter_views_for(view_desc_for_container)
                     .map(|view| view.with_object_container_index(*container_index))
@@ -163,14 +191,20 @@ impl Container {
 
     /// Like [`Container::lock_view`], but fails instead of waiting if a lock
     /// is held by someone else. Can be called while holding another view.
+    ///
+    /// # Panics
+    ///
+    /// If `view_desc` was made by another `Container`.
+    #[track_caller]
     pub fn try_lock_view(
         &self,
         view_desc: &ComponentViewDescriptor,
     ) -> Result<ComponentView<'_>, WouldBlock> {
+        self.assert_own_view_descriptor(view_desc);
         let mut object_container_views = Vec::with_capacity(view_desc.view_descriptors.len());
 
         for (container_index, view_desc_for_container) in &view_desc.view_descriptors {
-            let Some(container) = self.object_containers.get_ref(container_index.0) else {
+            let Some(container) = self.object_container(*container_index) else {
                 continue;
             };
             if let Some(view) = container.try_iter_views_for(view_desc_for_container)? {
@@ -185,13 +219,19 @@ impl Container {
     }
 
     /// Like [`Container::lock_view`], but only locks the object container
-    /// that `object_index` belongs to.
+    /// that `object_index` belongs to. The view is empty if `object_index`
+    /// was made by another `Container`.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Container::lock_view`].
     #[track_caller]
     pub fn lock_view_for_object(
         &self,
         view_desc: &ComponentViewDescriptor,
         object_index: ObjectIndex,
     ) -> ComponentView<'_> {
+        self.assert_own_view_descriptor(view_desc);
         let _acquisition = ViewAcquisition::start();
 
         ComponentView::new(
@@ -211,7 +251,7 @@ impl Container {
             .view_descriptors
             .iter()
             .find(|(container_index, _)| *container_index == object_index.object_container_index)?;
-        let container = self.object_containers.get_ref(container_index.0)?;
+        let container = self.object_container(*container_index)?;
         container
             .iter_views_for(view_desc_for_container)
             .map(|view| view.with_object_container_index(*container_index))

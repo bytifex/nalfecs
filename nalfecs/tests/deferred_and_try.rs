@@ -771,3 +771,73 @@ mod contended_deferred_async {
         }));
     }
 }
+
+/// Indices and view descriptors only work with the `Container` that made
+/// them (and its clones).
+mod separate_containers {
+    use super::*;
+
+    /// Two containers with the same layout, each with one box at the same
+    /// slot.
+    fn two_worlds() -> (
+        nalfecs::Container,
+        nalfecs::ObjectIndex,
+        nalfecs::Container,
+        nalfecs::ObjectIndex,
+    ) {
+        let a = container();
+        let b = container();
+        let in_a = a.deferred(|deferred| deferred.add(bx(1)).unwrap());
+        let in_b = b.deferred(|deferred| deferred.add(bx(2)).unwrap());
+        (a, in_a, b, in_b)
+    }
+
+    #[test]
+    fn removing_with_an_index_of_another_container_does_nothing() {
+        let (a, in_a, b, in_b) = two_worlds();
+
+        assert!(!b.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert_eq!(get_box(&b, in_b), Some((2, 2)));
+
+        assert!(a.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert_eq!(pos_count(&a), 0);
+        assert_eq!(pos_count(&b), 1);
+    }
+
+    #[test]
+    fn getting_with_an_index_of_another_container_finds_nothing() {
+        let (_a, in_a, b, _in_b) = two_worlds();
+
+        assert_eq!(get_box(&b, in_a), None);
+
+        let view_desc = b.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let mut view = b.lock_view(&view_desc);
+        assert!(nalfecs::container_get!(<Pos>, &mut view, in_a).is_none());
+    }
+
+    #[test]
+    fn clones_share_indices() {
+        let (a, in_a, _b, _in_b) = two_worlds();
+        let clone = a.clone();
+
+        assert_eq!(get_box(&clone, in_a), Some((1, 1)));
+        assert!(clone.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert_eq!(pos_count(&a), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the view descriptor was made by another `Container`")]
+    fn locking_with_a_view_descriptor_of_another_container_panics() {
+        let (a, _in_a, b, _in_b) = two_worlds();
+        let view_desc = a.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let _view = b.lock_view(&view_desc);
+    }
+
+    #[test]
+    #[should_panic(expected = "the view descriptor was made by another `Container`")]
+    fn try_locking_with_a_view_descriptor_of_another_container_panics() {
+        let (a, _in_a, b, _in_b) = two_worlds();
+        let view_desc = a.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let _view = b.try_lock_view(&view_desc);
+    }
+}
