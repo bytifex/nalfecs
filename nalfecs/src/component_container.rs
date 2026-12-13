@@ -18,32 +18,39 @@ impl<T> Default for ComponentContainer<T> {
 }
 
 impl<T> ComponentContainer<T> {
+    /// An empty container.
     pub fn new() -> Self {
         Self {
             components: Vec::new(),
         }
     }
 
+    /// The number of components, which is the number of objects.
     pub fn len(&self) -> usize {
         self.components.len()
     }
 
+    /// Whether there are no objects.
     pub fn is_empty(&self) -> bool {
         self.components.is_empty()
     }
 
+    /// The components, in storage order.
     pub fn as_slice(&self) -> &[T] {
         &self.components
     }
 
+    /// The components, in storage order.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.components
     }
 
+    /// Iterates the components, in storage order.
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.components.iter()
     }
 
+    /// Iterates the components, in storage order.
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
         self.components.iter_mut()
     }
@@ -54,6 +61,7 @@ impl<T> ComponentContainer<T> {
         self.components.get(position)
     }
 
+    /// The component at `position`, like [`ComponentContainer::get`].
     pub fn get_mut(&mut self, position: usize) -> Option<&mut T> {
         self.components.get_mut(position)
     }

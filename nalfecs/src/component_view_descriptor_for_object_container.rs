@@ -1,5 +1,6 @@
 use crate::{__private::ComponentAccessType, ComponentAccess};
 
+/// A component of an object type, by its position in the struct's fields.
 pub type ComponentContainerId = u16;
 
 /// Which component containers of one object container a view locks.

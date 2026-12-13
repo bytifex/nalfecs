@@ -13,10 +13,12 @@ pub struct ObjectPositions {
 }
 
 impl ObjectPositions {
+    /// The number of objects.
     pub fn len(&self) -> usize {
         self.indices.len()
     }
 
+    /// Whether there are no objects.
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }

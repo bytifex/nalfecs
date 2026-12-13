@@ -22,16 +22,19 @@ impl<'a> ComponentView<'a> {
         }
     }
 
+    /// The number of component types the view was made for.
     pub fn number_of_components(&self) -> usize {
         self.number_of_components
     }
 
+    /// The view's part in each object type that has all its components.
     pub fn object_container_views_mut(
         &mut self,
     ) -> std::slice::IterMut<'_, ObjectContainerView<'a>> {
         self.object_container_views.iter_mut()
     }
 
+    /// The view's part in one object type, if it has all the components.
     pub fn object_container_view_mut(
         &mut self,
         object_container_index: ObjectContainerIndex,

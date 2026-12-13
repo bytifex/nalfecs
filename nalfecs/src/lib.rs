@@ -1,3 +1,149 @@
+//! Structure-of-arrays storage for game objects, built for concurrent
+//! access.
+//!
+//! Mark a struct with [`#[nalfecs::object]`](object) and each of its fields
+//! becomes a *component*: instead of storing whole objects, nalfecs stores
+//! every component type in its own dense array. Systems then lock just the
+//! components they need, for reading or for writing, and many threads can
+//! work on different components (or read the same ones) at the same time.
+//!
+//! # Example
+//!
+//! ```
+//! use nalfecs::{ComponentAccess, Container, ObjectContainer};
+//!
+//! pub struct Position(pub f32);
+//! pub struct Velocity(pub f32);
+//!
+//! // Generates `BallContainer`, which stores the components of `Ball`s.
+//! #[nalfecs::object(container_name = "BallContainer")]
+//! pub struct Ball {
+//!     position: Position,
+//!     velocity: Velocity,
+//! }
+//!
+//! // A `Container` holds one object container for each object type.
+//! let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//!
+//! // Objects are added (and removed) in a deferred scope, and appear when
+//! // it ends.
+//! let ball = container.deferred(|deferred| {
+//!     deferred
+//!         .add(Ball { position: Position(0.0), velocity: Velocity(2.0) })
+//!         .expect("the container stores balls")
+//! });
+//!
+//! // A view locks components: here positions for writing and velocities
+//! // for reading, in every object type that has both.
+//! let movement = container.view_descriptor(&[
+//!     ComponentAccess::mutable::<Position>(),
+//!     ComponentAccess::immutable::<Velocity>(),
+//! ]);
+//! let mut view = container.lock_view(&movement);
+//! for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
+//!     position.0 += velocity.0;
+//! }
+//!
+//! // One object, by its index.
+//! let (position, _velocity) =
+//!     nalfecs::container_get!(<mut Position, Velocity>, &mut view, ball).unwrap();
+//! assert_eq!(position.0, 2.0);
+//! drop(view);
+//!
+//! container.deferred(|deferred| {
+//!     assert!(deferred.remove::<Ball>(ball));
+//! });
+//! ```
+//!
+//! # Objects
+//!
+//! [`#[nalfecs::object]`](object) is applied to a struct with named fields;
+//! each field is a component. It generates an object container type (named
+//! by `container_name`) storing the objects, and implements [`Object`] for
+//! the struct. The component types of an object must be different from each
+//! other, `'static`, `Send` and `Sync`.
+//!
+//! Generic objects are supported: every instantiation is its own object
+//! type with its own container, so `BoxContainer<u32>` and
+//! `BoxContainer<f32>` can both be in a [`Container`]. Lifetime parameters
+//! are not, because components must be `'static`.
+//!
+//! # Adding and removing objects
+//!
+//! Only through the [`Deferred`] handle of a [`Container::deferred`] or
+//! [`Container::deferred_async`] scope. Adds and removes are queued, and
+//! applied in order when the scope ends, so they cannot be forgotten. An
+//! added object's [`ObjectIndex`] is returned right away. Queuing never
+//! waits for a lock, so it can be done while iterating a view:
+//!
+//! ```
+//! # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+//! # pub struct Health(pub i32);
+//! # #[nalfecs::object(container_name = "EnemyContainer")]
+//! # pub struct Enemy { health: Health }
+//! # let container = Container::new([Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>]);
+//! # container.deferred(|deferred| {
+//! #     let _ = deferred.add(Enemy { health: Health(0) });
+//! #     let _ = deferred.add(Enemy { health: Health(5) });
+//! # });
+//! let health = container.view_descriptor(&[ComponentAccess::immutable::<Health>()]);
+//! container.deferred(|deferred| {
+//!     let mut view = container.lock_view(&health);
+//!     for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {
+//!         if health.0 <= 0 {
+//!             deferred.remove::<Enemy>(index);
+//!         }
+//!     }
+//!     // The view must be dropped before the scope ends; it is, here.
+//! });
+//! assert_eq!(container.component_iter::<Health, _>(|healths| healths.count()), 1);
+//! ```
+//!
+//! # Reading and writing components
+//!
+//! - [`Container::view_descriptor`] describes which components a view
+//!   needs, and how. Make it once and reuse it.
+//! - [`Container::lock_view`] locks them in every object type that has all
+//!   of them, until the returned [`ComponentView`] is dropped.
+//!   [`Container::lock_view_for_object`] only locks the object type of one
+//!   object, and [`Container::try_lock_view`] fails instead of waiting.
+//! - [`container_iter!`] iterates every object of a view, with its index.
+//!   [`container_get!`] gets one object by its index.
+//!   [`object_container_iter!`] iterates one object type's part of a view
+//!   ([`ObjectContainerView`]).
+//! - [`Container::component_iter`] and [`Container::component_iter_mut`]
+//!   iterate a single component type.
+//!
+//! The borrow checker ties every component reference to its view, so
+//! references cannot outlive the locks.
+//!
+//! # Indices
+//!
+//! An [`ObjectIndex`] stays valid while its object exists, even though
+//! removing other objects moves its components. Once the object is
+//! removed, its index finds nothing, even if a new object reuses the slot.
+//! Indices only work with the [`Container`] (and its clones) that made
+//! them.
+//!
+//! # Concurrency
+//!
+//! [`Container`] is cheap to clone and can be shared between threads. Views
+//! of different components do not wait for each other, and views reading the
+//! same components share them. The end of a deferred scope needs every lock
+//! of the object types it changes, so it waits for their views, and new
+//! views of those object types wait for it.
+//!
+//! All locks are taken in one fixed order, so threads cannot deadlock each
+//! other. A thread can still deadlock itself: by locking a view, or ending a
+//! scope, while it holds a view. Both panic instead (in every build). Lock
+//! views inside the scope, as above, or use [`Container::try_lock_view`],
+//! which never waits.
+//!
+//! In async code, [`Container::deferred_async`] ends its scope without
+//! blocking the executor.
+
+#![warn(missing_docs)]
+
 // Lets code generated by the macros name this crate `::nalfecs` from inside it.
 extern crate self as nalfecs;
 
@@ -28,7 +174,148 @@ pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
 pub use deferred::*;
-pub use macros::*;
+/// Makes a struct an object: each of its named fields is a component.
+///
+/// Generates, next to the struct:
+/// - the object container type named by `container_name`, with the struct's
+///   visibility and generic parameters, and a `new()` function. Hand it to
+///   [`Container::new`].
+/// - an [`Object`] implementation for the struct.
+///
+/// # Arguments
+///
+/// - `container_name = "BallContainer"`, or `container_name = BallContainer`
+///   (required): the name of the generated container type.
+/// - `debug`: prints the generated code while compiling.
+///
+/// # Example
+///
+/// ```
+/// pub struct Position(pub f32);
+/// pub struct Velocity(pub f32);
+///
+/// #[nalfecs::object(container_name = "BallContainer")]
+/// pub struct Ball {
+///     position: Position,
+///     velocity: Velocity,
+/// }
+///
+/// // Generic objects: each instantiation is its own object type.
+/// #[nalfecs::object(container_name = "MarkerContainer")]
+/// pub struct Marker<T> {
+///     position: Position,
+///     label: T,
+/// }
+///
+/// let container = nalfecs::Container::new([
+///     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+///     Box::new(MarkerContainer::<&'static str>::new()) as Box<dyn nalfecs::ObjectContainer>,
+///     Box::new(MarkerContainer::<u32>::new()) as Box<dyn nalfecs::ObjectContainer>,
+/// ]);
+/// ```
+///
+/// # Compile errors
+///
+/// - A struct without named fields, or without fields.
+/// - Lifetime parameters: components must be `'static`.
+/// - Components that are not `Send` and `Sync`.
+/// - Two components of the same type. For generic objects, where it depends
+///   on the parameters (`a: A, b: B`), [`Container::new`] panics instead.
+pub use macros::object;
+
+/// Iterates every object of a [`ComponentView`], with its index.
+///
+/// `container_iter!(<A, mut B>, &mut view)` yields `(ObjectIndex, &A, &mut
+/// B)`. List the components in the order of the view descriptor, with `mut`
+/// where it asked for mutable access.
+///
+/// ```
+/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # container.deferred(|deferred| {
+/// #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
+/// # });
+/// let view_desc = container.view_descriptor(&[
+///     ComponentAccess::mutable::<Position>(),
+///     ComponentAccess::immutable::<Velocity>(),
+/// ]);
+/// let mut view = container.lock_view(&view_desc);
+/// for (index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
+///     position.0 += velocity.0;
+/// }
+/// ```
+///
+/// # Panics
+///
+/// If the components do not match the view descriptor.
+pub use macros::container_iter;
+
+/// Gets the components of one object from a [`ComponentView`].
+///
+/// `container_get!(<A, mut B>, &mut view, object_index)` returns
+/// `Option<(&A, &mut B)>`: `None` if the object does not exist (anymore), or
+/// is not in the view. List the components like for [`container_iter!`].
+///
+/// ```
+/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// let ball = container.deferred(|deferred| {
+///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(0.0) }).unwrap()
+/// });
+///
+/// let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Position>()]);
+/// // Only locks the object type of `ball`.
+/// let mut view = container.lock_view_for_object(&view_desc, ball);
+/// let (position,) = nalfecs::container_get!(<Position>, &mut view, ball).unwrap();
+/// assert_eq!(position.0, 1.0);
+/// ```
+///
+/// # Panics
+///
+/// If the components do not match the view descriptor.
+pub use macros::container_get;
+
+/// Iterates the objects of one object type in a view: an
+/// [`ObjectContainerView`], as yielded by
+/// [`ComponentView::object_container_views_mut`].
+///
+/// `object_container_iter!(<A, mut B>, object_container_view)` yields
+/// `(&A, &mut B)`, without indices. List the components like for
+/// [`container_iter!`].
+///
+/// ```
+/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Position>()]);
+/// let mut view = container.lock_view(&view_desc);
+/// for object_container_view in view.object_container_views_mut() {
+///     for (position,) in nalfecs::object_container_iter!(<mut Position>, object_container_view) {
+///         position.0 = 0.0;
+///     }
+/// }
+/// ```
+///
+/// # Panics
+///
+/// If the components do not match the view descriptor.
+pub use macros::object_container_iter;
+
+/// Like [`container_iter!`], and prints the generated code while compiling.
+pub use macros::container_iter_debug;
+
+/// Like [`container_get!`], and prints the generated code while compiling.
+pub use macros::container_get_debug;
 pub use object::*;
 pub use object_container::{ObjectContainer, ObjectContainerFor};
 pub use object_container_index::*;
@@ -40,3 +327,8 @@ pub use would_block::*;
 #[doc(hidden)]
 #[path = "private.rs"]
 pub mod __private;
+
+// Runs the README's examples as doc-tests, so they stay correct.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct ReadmeExamples;

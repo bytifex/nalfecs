@@ -46,6 +46,9 @@ struct Inner {
 }
 
 impl Container {
+    /// A container of the given object containers, one for each object type
+    /// it stores.
+    ///
     /// # Panics
     ///
     /// - If two containers have the same type: objects are added to the
@@ -131,10 +134,14 @@ impl Container {
         as_any(&*self.0.object_containers[index.position]).downcast_ref::<T::Container>()
     }
 
+    /// Describes a view of the components in `component_accesses`, in every
+    /// object type that has all of them. Lock it with
+    /// [`Container::lock_view`]; make it once and reuse it.
+    ///
     /// # Panics
     ///
-    /// Panics if a component type is listed more than once, because locking
-    /// it twice would deadlock.
+    /// If a component type is listed more than once, because locking it
+    /// twice would deadlock.
     #[track_caller]
     pub fn view_descriptor(
         &self,
@@ -286,6 +293,10 @@ impl Container {
 
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for reading while `f` runs.
+    ///
+    /// # Panics
+    ///
+    /// If this thread already holds a view, like [`Container::lock_view`].
     #[track_caller]
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
@@ -299,6 +310,10 @@ impl Container {
 
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for writing while `f` runs.
+    ///
+    /// # Panics
+    ///
+    /// If this thread already holds a view, like [`Container::lock_view`].
     #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,
@@ -382,6 +397,41 @@ impl Container {
     /// scope neither keeps a core busy nor can be starved by views that keep
     /// overlapping: the helper waits in line like [`Container::deferred`].
     /// The helper thread only runs while there is such a scope.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # pub struct Ball { position: Position }
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    ///
+    /// // Tasks on any thread can add (and remove) objects at the same time.
+    /// let tasks: Vec<_> = (0..4)
+    ///     .map(|task| {
+    ///         let container = container.clone();
+    ///         tokio::spawn(async move {
+    ///             container
+    ///                 .deferred_async(async |deferred| {
+    ///                     let _ = deferred.add(Ball { position: Position(task as f32) });
+    ///                     // Other async work can be awaited inside the scope.
+    ///                     tokio::task::yield_now().await;
+    ///                 })
+    ///                 .await;
+    ///         })
+    ///     })
+    ///     .collect();
+    /// for task in tasks {
+    ///     task.await.unwrap();
+    /// }
+    ///
+    /// assert_eq!(container.component_iter::<Position, _>(|positions| positions.count()), 4);
+    /// # });
+    /// ```
+    ///
+    /// A view's locks cannot move between threads, so a task that can (like
+    /// one from `tokio::spawn`) cannot hold a view across an `await`: lock
+    /// views between `await`s.
     ///
     /// If the returned future is dropped before it completes (for example a
     /// cancelled task), its operations stay queued and are applied when the

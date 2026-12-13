@@ -1,35 +1,136 @@
-# Prompts
-- support generic structs
-- fix #7 (compact storage)
-- update dependencies
-- create correct documentation
-- fix #10
+# nalfecs
 
-# Todo
-* consider using small buffer optimization in iterators
-* create a `type_descriptors!` macro
-  ```rust
-  let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-        nalfecs::ComponentAccess::mutable::<component::Appearance>(),
-    ]);
-  ```
-  ```rust
-  let view_desc = container.view_descriptor(
-    nalfecs::type_descriptors!(<
-      component::Transform,
-      mut component::RigidBody,
-      mut component::Appearance,
-    >)
-  );
-  ```
+Structure-of-arrays storage for game objects, built for concurrent access.
 
-* consider generating `Container` also
-  * remove `GenerationalSlotMap<Arc<dyn ContainerType>>` from it and generate fields for each 
-  * this may eliminate the possibility of dynamic container adding and removing
+Mark a struct with `#[nalfecs::object]` and each of its fields becomes a
+*component*. Instead of storing whole objects, nalfecs stores every component
+type in its own dense array, so iterating one component touches only that
+component's memory. Systems lock just the components they need, for reading or
+for writing, and many threads can work on different components (or read the
+same ones) at the same time.
 
-* choose archetype or object
+## Features
 
-* be able to work on structs with unnamed fields
-* support generics
+- **Dense storage.** Components live in plain arrays, with no gaps: removing an
+  object moves the last one into its place. Iterating costs as much as the
+  number of objects, however many were removed before.
+- **Fine-grained locking.** A view locks only the components it needs. Views of
+  different components run in parallel; views reading the same components
+  share them.
+- **No forgotten changes.** Objects are added and removed in deferred scopes,
+  and the changes are applied when the scope ends, so they cannot be forgotten.
+  Queuing a change never waits, so it works while iterating.
+- **Compile-time safety.** Component references cannot outlive their locks or
+  alias each other: the borrow checker rejects it.
+- **No silent deadlocks.** Locks are taken in a fixed order, so threads cannot
+  deadlock each other, and a thread that would deadlock itself panics instead.
+- **Async support.** `Container::deferred_async` ends its scope without blocking
+  the executor.
+- **Stable indices.** An object's index stays valid while the object exists, and
+  finds nothing once it is removed, even if its slot is reused.
+- **Generic objects.** `Ball<T>` works; each instantiation is its own object
+  type.
+
+## Example
+
+```rust
+use nalfecs::{ComponentAccess, Container, ObjectContainer};
+
+pub struct Position(pub f32);
+pub struct Velocity(pub f32);
+
+// Generates `BallContainer`, which stores the components of `Ball`s.
+#[nalfecs::object(container_name = "BallContainer")]
+pub struct Ball {
+    position: Position,
+    velocity: Velocity,
+}
+
+// A `Container` holds one object container for each object type.
+let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+
+// Objects are added (and removed) in a deferred scope, and appear when it ends.
+let ball = container.deferred(|deferred| {
+    deferred
+        .add(Ball { position: Position(0.0), velocity: Velocity(2.0) })
+        .expect("the container stores balls")
+});
+
+// A view locks components: here positions for writing and velocities for
+// reading, in every object type that has both.
+let movement = container.view_descriptor(&[
+    ComponentAccess::mutable::<Position>(),
+    ComponentAccess::immutable::<Velocity>(),
+]);
+let mut view = container.lock_view(&movement);
+for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
+    position.0 += velocity.0;
+}
+
+// One object, by its index.
+let (position, _velocity) =
+    nalfecs::container_get!(<mut Position, Velocity>, &mut view, ball).unwrap();
+assert_eq!(position.0, 2.0);
+drop(view);
+
+container.deferred(|deferred| {
+    assert!(deferred.remove::<Ball>(ball));
+});
+```
+
+Objects can also be removed while iterating: the removal is queued, and applied
+when the scope ends. Views must be dropped before that, so lock them inside the
+scope:
+
+```rust
+use nalfecs::{ComponentAccess, Container, ObjectContainer};
+
+pub struct Health(pub i32);
+
+#[nalfecs::object(container_name = "EnemyContainer")]
+pub struct Enemy {
+    health: Health,
+}
+
+let container = Container::new([Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>]);
+container.deferred(|deferred| {
+    let _ = deferred.add(Enemy { health: Health(0) });
+    let _ = deferred.add(Enemy { health: Health(5) });
+});
+
+let health = container.view_descriptor(&[ComponentAccess::immutable::<Health>()]);
+container.deferred(|deferred| {
+    let mut view = container.lock_view(&health);
+    for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {
+        if health.0 <= 0 {
+            deferred.remove::<Enemy>(index);
+        }
+    }
+});
+assert_eq!(container.component_iter::<Health, _>(|healths| healths.count()), 1);
+```
+
+## Documentation
+
+The API documentation explains every concept with tested examples: objects,
+adding and removing, views, indices, and the locking rules. Build it with:
+
+```sh
+cargo doc --open -p nalfecs
+```
+
+## Using it
+
+nalfecs is in early development and not published on crates.io yet. Depend on
+it from git:
+
+```toml
+[dependencies]
+nalfecs = { git = "https://github.com/bytifex/nalfecs" }
+```
+
+Run the tests and the benchmarks with `cargo test` and `cargo bench`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

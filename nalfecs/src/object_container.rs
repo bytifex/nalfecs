@@ -56,6 +56,9 @@ pub trait ObjectContainer: Any + Send + Sync {
     fn apply_pending(&self, token: &Token, mode: LockMode) -> Result<(), WouldBlock>;
 }
 
+/// Implemented by the container generated for the object `T`. Used as a
+/// bound by [`Deferred`](crate::Deferred); like [`ObjectContainer`], do not
+/// implement it yourself.
 pub trait ObjectContainerFor<T>: ObjectContainer
 where
     T: Object<Container = Self>,

@@ -10,7 +10,9 @@ use crate::{
 
 /// A locked component container, of any component type.
 pub enum ComponentContainerGuard<'a> {
+    /// Locked for reading.
     Immutable(MappedRwLockReadGuard<'a, dyn Any>),
+    /// Locked for writing.
     Mutable(MappedRwLockWriteGuard<'a, dyn Any>),
 }
 
@@ -53,9 +55,11 @@ impl<'a> ComponentContainerGuard<'a> {
     }
 }
 
-/// Holds the locks of the component containers of a single object container
-/// for the duration of a view. Every reference handed out borrows from this
-/// value, therefore the locks are held as long as any reference is alive.
+/// One object type's part of a [`ComponentView`](crate::ComponentView): the
+/// locks of its component containers. Every reference handed out borrows
+/// from this value, so the locks are held as long as any reference is alive.
+///
+/// Usually read through [`object_container_iter!`](crate::object_container_iter).
 ///
 /// The components are stored densely: position `i` of every component
 /// container belongs to the object `object_indices()[i]`.
@@ -82,10 +86,12 @@ impl<'a> ObjectContainerView<'a> {
         }
     }
 
+    /// The object type (object container) this part of the view is in.
     pub fn object_container_index(&self) -> ObjectContainerIndex {
         self.object_container_index
     }
 
+    /// The number of component types the view was made for.
     pub fn number_of_components(&self) -> usize {
         self.component_containers.len()
     }
@@ -95,6 +101,7 @@ impl<'a> ObjectContainerView<'a> {
         self.objects.len()
     }
 
+    /// Whether there are no objects.
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }
@@ -110,6 +117,7 @@ impl<'a> ObjectContainerView<'a> {
         self.objects.position_of(index)
     }
 
+    /// The [`ObjectIndex`] of an object of this object type.
     pub fn object_index(
         &self,
         object_index_in_object_container: ObjectIndexInObjectContainer,
@@ -120,10 +128,14 @@ impl<'a> ObjectContainerView<'a> {
         )
     }
 
+    /// The `index`-th component of the view (in view descriptor order), if
+    /// it is a `T` locked for reading.
     pub fn component_container<T: 'static>(&self, index: usize) -> Option<&ComponentContainer<T>> {
         self.component_containers.get(index)?.as_immutable()
     }
 
+    /// Like [`ObjectContainerView::component_container`], but panics
+    /// instead of returning `None`.
     #[track_caller]
     pub fn component_container_unchecked<T: 'static>(
         &self,
@@ -133,6 +145,9 @@ impl<'a> ObjectContainerView<'a> {
             .unwrap_or_else(|| wrong_component_type::<T>(index, false))
     }
 
+    /// The `index`-th component of the view (in view descriptor order), if
+    /// it is a `T` locked for writing. Only one at a time; use
+    /// [`ObjectContainerView::split`] for several.
     pub fn component_container_mut<T: 'static>(
         &mut self,
         index: usize,
@@ -140,6 +155,8 @@ impl<'a> ObjectContainerView<'a> {
         self.component_containers.get_mut(index)?.as_mutable()
     }
 
+    /// Like [`ObjectContainerView::component_container_mut`], but panics
+    /// instead of returning `None`.
     #[track_caller]
     pub fn component_container_mut_unchecked<T: 'static>(
         &mut self,
@@ -160,7 +177,7 @@ impl<'a> ObjectContainerView<'a> {
     }
 }
 
-/// Hands out disjoint borrows of the component containers held by a
+/// Hands out disjoint borrows of the component containers held by an
 /// [`ObjectContainerView`], one per component, in view descriptor order.
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
@@ -178,6 +195,12 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
         self.objects.position_of(index)
     }
 
+    /// The next component of the view, which must be a `T` locked for
+    /// reading.
+    ///
+    /// # Panics
+    ///
+    /// If it is not, or if there are no more components.
     #[track_caller]
     pub fn next_immutable<T: 'static>(&mut self) -> &'b ComponentContainer<T> {
         let Some((index, guard)) = self.guards.next() else {
@@ -189,6 +212,12 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
             .unwrap_or_else(|| wrong_component_type::<T>(index, false))
     }
 
+    /// The next component of the view, which must be a `T` locked for
+    /// writing.
+    ///
+    /// # Panics
+    ///
+    /// If it is not, or if there are no more components.
     #[track_caller]
     pub fn next_mutable<T: 'static>(&mut self) -> &'b mut ComponentContainer<T> {
         let Some((index, guard)) = self.guards.next() else {
