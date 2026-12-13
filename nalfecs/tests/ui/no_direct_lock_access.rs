@@ -12,7 +12,7 @@ fn main() {
 
     // The fields are visible in this module, but the locks inside are not.
     let _components = object_container.pos_container.write();
-    let _gate = object_container.gate.write();
+    let _objects = object_container.objects.write();
 
     // Views can only be made by `Container::lock_view` and friends.
     let _desc = nalfecs::ObjectContainer::view_descriptor(

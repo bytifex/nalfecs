@@ -1,7 +1,6 @@
 # Prompts
 - support generic structs
-- fix #6
-- fix #7
+- fix #7 (compact storage)
 - update dependencies
 - create correct documentation
 - fix #10

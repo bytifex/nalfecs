@@ -3,8 +3,9 @@ use std::any::{Any, TypeId};
 use parking_lot::RwLock;
 
 use crate::{
-    __private::Token, ComponentContainer, ObjectContainerIndex, ObjectIndex,
-    ObjectIndexInObjectContainer, lock_tracking::HeldView,
+    __private::{ObjectPositions, Token},
+    ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer,
+    lock_tracking::HeldView,
 };
 
 pub enum ComponentContainerGuard<'a> {
@@ -63,8 +64,14 @@ impl<'a> ComponentContainerGuard<'a> {
 /// Holds the locks of the component containers of a single object container
 /// for the duration of a view. Every reference handed out borrows from this
 /// value, therefore the locks are held as long as any reference is alive.
+///
+/// The components are stored densely: position `i` of every component
+/// container belongs to the object `object_indices()[i]`.
 pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
+    /// Shared lock on where the objects are stored. Held for the whole view:
+    /// applying queued operations needs it exclusively.
+    objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
     component_containers: Vec<(TypeId, ComponentContainerGuard<'a>)>,
     _held_view: HeldView,
 }
@@ -75,10 +82,12 @@ impl<'a> ComponentViewIterator<'a> {
     #[doc(hidden)]
     pub fn new(
         _token: &Token,
+        objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
         component_containers: Vec<(TypeId, ComponentContainerGuard<'a>)>,
     ) -> Self {
         Self {
             object_container_index: None,
+            objects,
             component_containers,
             _held_view: HeldView::new(),
         }
@@ -98,6 +107,26 @@ impl<'a> ComponentViewIterator<'a> {
 
     pub fn number_of_components(&self) -> usize {
         self.component_containers.len()
+    }
+
+    /// The number of objects.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// The object at each position of the component containers.
+    pub fn object_indices(&self) -> &[ObjectIndexInObjectContainer] {
+        self.objects.indices()
+    }
+
+    /// The position of the object at `index` in the component containers, if
+    /// the object exists.
+    pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
+        self.objects.position_of(index)
     }
 
     pub fn object_index(
@@ -171,6 +200,7 @@ impl<'a> ComponentViewIterator<'a> {
     /// taken in the order of the view descriptor.
     pub fn split(&mut self) -> ComponentContainerSplitter<'_, 'a> {
         ComponentContainerSplitter {
+            objects: &self.objects,
             guards: self.component_containers.iter_mut().enumerate(),
         }
     }
@@ -179,10 +209,21 @@ impl<'a> ComponentViewIterator<'a> {
 /// Hands out disjoint borrows of the component containers held by a
 /// [`ComponentViewIterator`], one per component, in view descriptor order.
 pub struct ComponentContainerSplitter<'b, 'a> {
+    objects: &'b ObjectPositions,
     guards: std::iter::Enumerate<std::slice::IterMut<'b, (TypeId, ComponentContainerGuard<'a>)>>,
 }
 
 impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
+    /// See [`ComponentViewIterator::object_indices`].
+    pub fn object_indices(&self) -> &'b [ObjectIndexInObjectContainer] {
+        self.objects.indices()
+    }
+
+    /// See [`ComponentViewIterator::position_of`].
+    pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
+        self.objects.position_of(index)
+    }
+
     #[track_caller]
     pub fn next_immutable<T: 'static>(&mut self) -> &'b ComponentContainer<T> {
         let Some((index, (type_id, guard))) = self.guards.next() else {

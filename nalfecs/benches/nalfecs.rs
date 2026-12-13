@@ -133,6 +133,45 @@ fn single_thread(c: &mut Criterion) {
         );
     }
 
+    // After most objects were removed (for example the end of a wave), the
+    // cost should follow the remaining objects, not the peak.
+    {
+        let container = new_container();
+        let all: Vec<_> = container.deferred(|deferred| {
+            (0..100_000)
+                .map(|id| deferred.add(body(id)).unwrap())
+                .collect()
+        });
+        container.deferred(|deferred| {
+            for (id, index) in all.into_iter().enumerate() {
+                if id % 10 != 0 {
+                    assert!(deferred.remove::<Body>(index));
+                }
+            }
+        });
+        let view_desc = container.view_descriptor(&[
+            ComponentAccess::immutable::<C0>(),
+            ComponentAccess::mutable::<C1>(),
+            ComponentAccess::mutable::<C2>(),
+        ]);
+
+        group.throughput(Throughput::Elements(10_000));
+        group.bench_function(
+            "container_iter_3_components_after_removing_90_percent_of_100000",
+            |b| {
+                b.iter(|| {
+                    let mut view = container.lock_view(&view_desc);
+                    for (_index, c0, c1, c2) in
+                        nalfecs::container_iter!(<C0, mut C1, mut C2>, &mut view)
+                    {
+                        c1.0 = c1.0.wrapping_add(c0.0);
+                        c2.0 = c2.0.wrapping_add(1);
+                    }
+                })
+            },
+        );
+    }
+
     let (container, indices) = populated(10_000);
     let lookups: Vec<_> = indices.iter().copied().step_by(7).take(1_000).collect();
     let view_desc = container.view_descriptor(&[

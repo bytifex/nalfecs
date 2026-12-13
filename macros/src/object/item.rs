@@ -126,9 +126,9 @@ impl Item {
         }
     }
 
-    /// A struct holding the gate and every component container write-locked,
-    /// with methods to insert and take whole objects. Generated inside the
-    /// hidden `const _` block.
+    /// A struct holding the object positions and every component container
+    /// write-locked, with methods to insert and take whole objects. Generated
+    /// inside the hidden `const _` block.
     fn locked_components(
         krate: &TokenStream,
         container_fields: &[ContainerField<'_>],
@@ -137,7 +137,7 @@ impl Item {
         // Mixed-site hygiene: the fields of the object are bound as locals in
         // `take`, and must not shadow these whatever they are called.
         let token = syn::Ident::new("token", Span::mixed_site());
-        let component_index = syn::Ident::new("component_index", Span::mixed_site());
+        let position = syn::Ident::new("position", Span::mixed_site());
         let index = syn::Ident::new("index", Span::mixed_site());
         let object = syn::Ident::new("object", Span::mixed_site());
 
@@ -152,38 +152,24 @@ impl Item {
                 }
             });
 
-        let inserts = container_fields
+        // Every component goes to the same position as the object.
+        let pushes = container_fields
             .iter()
             .map(|(container_field_ident, field_ident, _)| {
                 quote! {
-                    self.#container_field_ident.__insert(
-                        #token,
-                        #component_index,
-                        #object.#field_ident,
-                    );
+                    self.#container_field_ident.__push(#token, #object.#field_ident);
                 }
             });
 
-        // The first component tells whether the object exists; the others must
-        // agree because they are always inserted and removed together.
-        let takes = container_fields.iter().enumerate().map(
-            |(index, (container_field_ident, field_ident, _))| {
-                if index == 0 {
-                    quote! {
-                        let #field_ident = self
-                            .#container_field_ident
-                            .__remove(#token, #component_index)?;
-                    }
-                } else {
-                    quote! {
-                        let #field_ident = self
-                            .#container_field_ident
-                            .__remove(#token, #component_index)
-                            .expect("component containers are out of sync");
-                    }
+        let takes = container_fields
+            .iter()
+            .map(|(container_field_ident, field_ident, _)| {
+                quote! {
+                    let #field_ident = self
+                        .#container_field_ident
+                        .__swap_remove(#token, #position);
                 }
-            },
-        );
+            });
 
         let field_idents = container_fields
             .iter()
@@ -191,8 +177,10 @@ impl Item {
 
         quote! {
             struct __NalfecsLocked<'a> {
-                // Declared first so it is released first.
-                _gate: #krate::__private::parking_lot::RwLockWriteGuard<'a, ()>,
+                objects: #krate::__private::parking_lot::RwLockWriteGuard<
+                    'a,
+                    #krate::__private::ObjectPositions,
+                >,
                 #(#guard_fields)*
             }
 
@@ -203,8 +191,8 @@ impl Item {
                     #index: #krate::ObjectIndexInObjectContainer,
                     #object: #item_name,
                 ) {
-                    let #component_index = #krate::ComponentIndex::from(#index);
-                    #(#inserts)*
+                    self.objects.__push(#token, #index);
+                    #(#pushes)*
                 }
 
                 fn take(
@@ -212,7 +200,7 @@ impl Item {
                     #token: &#krate::__private::Token,
                     #index: #krate::ObjectIndexInObjectContainer,
                 ) -> ::core::option::Option<#item_name> {
-                    let #component_index = #krate::ComponentIndex::from(#index);
+                    let #position = self.objects.__swap_remove(#token, #index)?;
                     #(#takes)*
                     ::core::option::Option::Some(#item_name { #(#field_idents,)* })
                 }
@@ -284,15 +272,18 @@ impl Item {
             ///   lock, so they can be taken anywhere. Applying holds `pending`
             ///   for the whole batch and takes `indices` inside it; queuing takes
             ///   them one after the other, never in the opposite order.
-            /// - `gate`: applying queued operations holds it exclusively,
-            ///   together with every component lock, so it is atomic to views.
-            ///   Views hold it shared while they acquire their component locks,
-            ///   in ascending field order.
+            /// - `objects` (where each object is stored): views hold it shared
+            ///   for their whole life and lock their components after it, in
+            ///   ascending field order. Applying queued operations holds it
+            ///   exclusively, then takes every component lock (immediately, as
+            ///   no view can exist then), so it is atomic to views.
             /// - Queuing only touches `indices` and `pending`, so it never
             ///   waits for a view.
             #[derive(::core::default::Default)]
             #vis struct #container_name {
-                gate: #krate::__private::Sealed<#krate::__private::parking_lot::RwLock<()>>,
+                objects: #krate::__private::Sealed<
+                    #krate::__private::parking_lot::RwLock<#krate::__private::ObjectPositions>
+                >,
                 indices: #krate::__private::ObjectIndices,
                 pending: #krate::__private::PendingQueue<#item_name>,
                 #container_field_definitions
@@ -322,9 +313,10 @@ impl Item {
                     container: &'a #container_name,
                     token: &#krate::__private::Token,
                 ) -> __NalfecsLocked<'a> {
-                    // The gate first, then the components in field order.
+                    // The object positions first, then the components in field
+                    // order.
                     __NalfecsLocked {
-                        _gate: container.gate.get(token).write(),
+                        objects: container.objects.get(token).write(),
                         #(#container_field_idents: container.#container_field_idents.get(token).write(),)*
                     }
                 }
@@ -334,7 +326,7 @@ impl Item {
                     token: &#krate::__private::Token,
                 ) -> ::core::option::Option<__NalfecsLocked<'a>> {
                     ::core::option::Option::Some(__NalfecsLocked {
-                        _gate: container.gate.get(token).try_write()?,
+                        objects: container.objects.get(token).try_write()?,
                         #(#container_field_idents: container.#container_field_idents.get(token).try_write()?,)*
                     })
                 }
@@ -403,8 +395,9 @@ impl Item {
                         }
 
                         // Shared, so views do not block each other here; only
-                        // applying queued operations holds them off.
-                        let _gate = self.gate.get(token).read();
+                        // applying queued operations holds them off. Held by
+                        // the view, so the object positions stay put.
+                        let objects = self.objects.get(token).read();
 
                         // Concurrent views may be acquiring at the same time, so
                         // all of them lock in the same order (ascending field
@@ -423,6 +416,7 @@ impl Item {
 
                         ::core::option::Option::Some(#krate::ComponentViewIterator::new(
                             token,
+                            objects,
                             component_containers
                                 .into_iter()
                                 .map(|component_container| {
@@ -442,7 +436,7 @@ impl Item {
                         }
 
                         // Nothing here waits, so the lock order does not matter.
-                        let _gate = self.gate.get(token).try_read().ok_or(#krate::WouldBlock)?;
+                        let objects = self.objects.get(token).try_read().ok_or(#krate::WouldBlock)?;
 
                         let component_containers = desc
                             .component_container_accesses()
@@ -456,7 +450,7 @@ impl Item {
                             .collect::<::core::result::Result<::core::option::Option<_>, #krate::WouldBlock>>()?;
 
                         ::core::result::Result::Ok(component_containers.map(|component_containers| {
-                            #krate::ComponentViewIterator::new(token, component_containers)
+                            #krate::ComponentViewIterator::new(token, objects, component_containers)
                         }))
                     }
 

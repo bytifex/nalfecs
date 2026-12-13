@@ -20,6 +20,7 @@ pub use crate::{
     component_view_iterator::ComponentContainerGuard,
     lock_tracking::assert_can_block_on_locks,
     object_container::AsAny,
+    object_positions::ObjectPositions,
 };
 pub use parking_lot;
 

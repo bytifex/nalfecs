@@ -841,3 +841,48 @@ mod separate_containers {
         let _view = b.try_lock_view(&view_desc);
     }
 }
+
+/// Removing an object moves the last one into its place; indices must keep
+/// finding their own object.
+#[test]
+fn indices_follow_objects_moved_by_removals() {
+    let container = container();
+    let indices: Vec<_> =
+        container.deferred(|deferred| (0..6).map(|id| deferred.add(bx(id)).unwrap()).collect());
+
+    container.deferred(|deferred| {
+        assert!(deferred.remove::<Bx>(indices[0]));
+        assert!(deferred.remove::<Bx>(indices[3]));
+    });
+    // Reuses a freed slot, with a newer version.
+    let reused = container.deferred(|deferred| deferred.add(bx(100)).unwrap());
+
+    for (id, &index) in indices.iter().enumerate() {
+        let expected = (id != 0 && id != 3).then_some((id as u64, id as u64));
+        assert_eq!(get_box(&container, index), expected, "object {id}");
+    }
+    assert_eq!(get_box(&container, reused), Some((100, 100)));
+
+    let view_desc = container.view_descriptor(&[
+        ComponentAccess::immutable::<Pos>(),
+        ComponentAccess::immutable::<Vel>(),
+    ]);
+    let mut view = container.lock_view(&view_desc);
+    let mut seen: Vec<_> = nalfecs::container_iter!(<Pos, Vel>, &mut view)
+        .map(|(index, pos, vel)| {
+            assert_eq!(pos.0, vel.0);
+            (pos.0, index)
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (1, indices[1]),
+            (2, indices[2]),
+            (4, indices[4]),
+            (5, indices[5]),
+            (100, reused)
+        ]
+    );
+}

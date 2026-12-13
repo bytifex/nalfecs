@@ -9,9 +9,9 @@ use std::{
 
 use crate::{
     __private::Token,
-    ComponentAccess, ComponentView, ComponentViewDescriptor, ComponentViewIterator, Deferred,
-    GenerationalSlotMap, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
-    ObjectIndex, WouldBlock,
+    ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
+    ComponentViewIterator, Deferred, GenerationalSlotMap, Object, ObjectContainer,
+    ObjectContainerFor, ObjectContainerIndex, ObjectIndex, WouldBlock,
     async_flush::AsyncFlusher,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
@@ -262,18 +262,19 @@ impl Container {
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for reading while `f` runs.
     #[track_caller]
-    pub fn component_iter<T: 'static, R>(
-        &self,
-        f: impl FnOnce(&mut dyn Iterator<Item = &T>) -> R,
-    ) -> R {
+    pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
-        let mut iter = view
+        let slices = view
             .object_container_views_mut()
-            .flat_map(|object_container_view| {
-                object_container_view.split().next_immutable::<T>().iter()
-            });
-        f(&mut iter)
+            .map(|object_container_view| {
+                object_container_view
+                    .split()
+                    .next_immutable::<T>()
+                    .as_slice()
+            })
+            .collect();
+        f(ComponentIter::new(slices))
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -281,16 +282,20 @@ impl Container {
     #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,
-        f: impl FnOnce(&mut dyn Iterator<Item = &mut T>) -> R,
+        f: impl FnOnce(ComponentIterMut<'_, T>) -> R,
     ) -> R {
         let view_desc = self.view_descriptor(&[ComponentAccess::mutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
-        let mut iter = view
+        let slices = view
             .object_container_views_mut()
-            .flat_map(|object_container_view| {
-                object_container_view.split().next_mutable::<T>().iter_mut()
-            });
-        f(&mut iter)
+            .map(|object_container_view| {
+                object_container_view
+                    .split()
+                    .next_mutable::<T>()
+                    .as_mut_slice()
+            })
+            .collect();
+        f(ComponentIterMut::new(slices))
     }
 
     /// Runs `f` with a [`Deferred`] handle for adding and removing objects,

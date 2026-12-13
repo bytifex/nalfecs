@@ -1,25 +1,20 @@
-use crate::{ComponentIndex, GenerationalSlotMapIndex};
+use crate::GenerationalSlotMapIndex;
 
-/// Basically this is the same as `ObjectIndexInObjectContainer`. The underlying
-/// data should have the same value for every components in the same object.
+/// Index of an object inside its object container. Stays valid while the
+/// object exists, even though removing other objects moves its components.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectIndexInObjectContainer(pub(crate) GenerationalSlotMapIndex);
 
-impl From<ComponentIndex> for ObjectIndexInObjectContainer {
-    fn from(value: ComponentIndex) -> Self {
-        Self(value.0)
+impl ObjectIndexInObjectContainer {
+    /// The index slot, reused by later objects (with a newer version).
+    pub(crate) fn slot(&self) -> usize {
+        self.0.slot()
     }
 }
 
 impl From<GenerationalSlotMapIndex> for ObjectIndexInObjectContainer {
     fn from(value: GenerationalSlotMapIndex) -> Self {
         Self(value)
-    }
-}
-
-impl From<ObjectIndexInObjectContainer> for ComponentIndex {
-    fn from(value: ObjectIndexInObjectContainer) -> Self {
-        Self(value.0)
     }
 }
 

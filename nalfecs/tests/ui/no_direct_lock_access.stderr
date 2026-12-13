@@ -5,10 +5,10 @@ error[E0599]: no method named `write` found for struct `nalfecs::__private::Seal
    |                                                      ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, ComponentContainer<Pos>>>`
 
 error[E0599]: no method named `write` found for struct `nalfecs::__private::Sealed<T>` in the current scope
-  --> tests/ui/no_direct_lock_access.rs:15:39
+  --> tests/ui/no_direct_lock_access.rs:15:45
    |
-15 |     let _gate = object_container.gate.write();
-   |                                       ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, ()>>`
+15 |     let _objects = object_container.objects.write();
+   |                                             ^^^^^ method not found in `nalfecs::__private::Sealed<nalfecs::__private::parking_lot::lock_api::RwLock<nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>>`
 
 error[E0061]: this function takes 3 arguments but 2 arguments were supplied
   --> tests/ui/no_direct_lock_access.rs:18:17
@@ -32,18 +32,18 @@ help: provide the argument
 21 ~         &[nalfecs::ComponentAccess::mutable::<Pos>()],
    |
 
-error[E0061]: this function takes 2 arguments but 1 argument was supplied
+error[E0061]: this function takes 3 arguments but 1 argument was supplied
   --> tests/ui/no_direct_lock_access.rs:22:17
    |
 22 |     let _view = nalfecs::ComponentViewIterator::new(Vec::new());
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ ---------- argument #1 of type `&nalfecs::__private::Token` is missing
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------ two arguments of type `&nalfecs::__private::Token` and `nalfecs::__private::parking_lot::lock_api::RwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>` are missing
    |
 note: associated function defined here
   --> src/component_view_iterator.rs
    |
    |     pub fn new(
    |            ^^^
-help: provide the argument
+help: provide the arguments
    |
-22 |     let _view = nalfecs::ComponentViewIterator::new(/* &Token */, Vec::new());
-   |                                                     +++++++++++++
+22 |     let _view = nalfecs::ComponentViewIterator::new(/* &Token */, /* RwLockReadGuard<'_, RawRwLock, ObjectPositions> */, Vec::new());
+   |                                                     ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

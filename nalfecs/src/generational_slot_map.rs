@@ -15,6 +15,7 @@ impl GenerationalSlotMapIndex {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(index: usize, version: isize) -> Self {
         Self { index, version }
     }
@@ -22,10 +23,6 @@ impl GenerationalSlotMapIndex {
     /// Position of the slot.
     pub(crate) fn slot(&self) -> usize {
         self.index
-    }
-
-    pub(crate) fn version(&self) -> isize {
-        self.version
     }
 
     pub fn invalidate(&mut self) -> Self {

@@ -98,18 +98,18 @@ fn number_of_components_literal(generic_types: &[AccessType]) -> syn::LitInt {
 }
 
 /// Takes the component containers out of `containers` (a
-/// `nalfecs::ComponentContainerSplitter`), then checks that their lengths
-/// match:
+/// `nalfecs::ComponentContainerSplitter`). They are stored densely, position
+/// `i` of each belonging to the same object, so they all have the same
+/// length:
 ///
 /// ```text
+/// let mut containers = iter.split();
 /// let container_0 = containers.next_immutable::<A>();
 /// let container_1 = containers.next_mutable::<B>();
-/// assert_eq!(container_0.len(), container_1.len(), "...");
 /// ```
 fn container_definitions(generic_types: &[AccessType]) -> TokenStream2 {
     let containers = local("containers");
     let iter = local("iter");
-    let container_0 = indexed_ident("container", 0);
     let definitions: TokenStream2 = generic_types
         .iter()
         .enumerate()
@@ -126,62 +126,60 @@ fn container_definitions(generic_types: &[AccessType]) -> TokenStream2 {
         })
         .collect();
 
-    let len_asserts: TokenStream2 = (1..generic_types.len())
-        .map(|index| {
-            let container_varname = indexed_ident("container", index);
-            let msg_literal =
-                format!("component length mismatch, component indices = (0, {index})");
-
-            quote! {
-                ::core::assert_eq!(#container_0.len(), #container_varname.len(), #msg_literal);
-            }
-        })
-        .collect();
-
     quote! {
         let mut #containers = #iter.split();
         #definitions
-        #len_asserts
     }
 }
 
-/// Zips the iterators of the component containers. The first one also yields
-/// the index of the object. Returns the zipped iterator expression and the
+/// Zips the slice iterators of the component containers, optionally preceded
+/// by the object indices. Returns the zipped iterator expression and the
 /// pattern destructuring its items:
 ///
 /// ```text
-/// container_0.iter_with_index().zip(container_1.iter_mut().zip(container_2.iter()))
-/// (component_0, (component_1, component_2))
+/// containers.object_indices().iter()
+///     .zip(container_0.iter().zip(container_1.iter_mut()))
+/// (object_index_in_object_container, (component_0, component_1))
 /// ```
-fn zipped_iter_and_pattern(generic_types: &[AccessType]) -> (TokenStream2, TokenStream2) {
-    let iter_calls = generic_types
-        .iter()
-        .enumerate()
-        .map(|(index, generic_type)| {
-            let container_varname = indexed_ident("container", index);
-            let container_iter_method = match (index, generic_type) {
-                (0, AccessType::Immutable(_)) => quote! { iter_with_index },
-                (0, AccessType::Mutable(_)) => quote! { iter_mut_with_index },
-                (_, AccessType::Immutable(_)) => quote! { iter },
-                (_, AccessType::Mutable(_)) => quote! { iter_mut },
-            };
+fn zipped_iter_and_pattern(
+    generic_types: &[AccessType],
+    with_object_indices: bool,
+) -> (TokenStream2, TokenStream2) {
+    let containers = local("containers");
+    let object_index_in_object_container = local("object_index_in_object_container");
 
-            quote! { #container_varname.#container_iter_method() }
-        })
+    let mut parts: Vec<(TokenStream2, TokenStream2)> = Vec::new();
+    if with_object_indices {
+        parts.push((
+            quote! { #containers.object_indices().iter() },
+            quote! { #object_index_in_object_container },
+        ));
+    }
+    parts.extend(
+        generic_types
+            .iter()
+            .enumerate()
+            .map(|(index, generic_type)| {
+                let container_varname = indexed_ident("container", index);
+                let component_varname = indexed_ident("component", index);
+                let iter_call = match generic_type {
+                    AccessType::Immutable(_) => quote! { #container_varname.iter() },
+                    AccessType::Mutable(_) => quote! { #container_varname.iter_mut() },
+                };
+                (iter_call, quote! { #component_varname })
+            }),
+    );
+
+    parts
+        .into_iter()
         .rev()
-        .reduce(|acc, iter_call| quote! { #iter_call.zip(#acc) })
-        .expect("at least one type has to be defined");
-
-    let pattern = (0..generic_types.len())
-        .rev()
-        .map(|index| {
-            let component_varname = indexed_ident("component", index);
-            quote! { #component_varname }
+        .reduce(|(acc_iter, acc_pattern), (iter_call, pattern)| {
+            (
+                quote! { #iter_call.zip(#acc_iter) },
+                quote! { (#pattern, #acc_pattern) },
+            )
         })
-        .reduce(|acc, component_varname| quote! { (#component_varname, #acc) })
-        .expect("at least one type has to be defined");
-
-    (iter_calls, pattern)
+        .expect("at least one type has to be defined")
 }
 
 fn component_enumeration(generic_types: &[AccessType]) -> TokenStream2 {
@@ -202,10 +200,9 @@ impl ToTokens for InputForIter {
         let object_container_index = local("object_container_index");
         let object_index_in_object_container = local("object_index_in_object_container");
         let object_index = local("object_index");
-        let component_0 = indexed_ident("component", 0);
         let number_of_components_literal = number_of_components_literal(&self.generic_types);
         let container_definitions = container_definitions(&self.generic_types);
-        let (container_iter_zips, zip_pattern) = zipped_iter_and_pattern(&self.generic_types);
+        let (container_iter_zips, zip_pattern) = zipped_iter_and_pattern(&self.generic_types, true);
         let component_enumeration = component_enumeration(&self.generic_types);
 
         tokens.extend(quote! {
@@ -226,10 +223,9 @@ impl ToTokens for InputForIter {
                     #container_definitions
 
                     #container_iter_zips.map(move |#zip_pattern| {
-                        let (#object_index_in_object_container, #component_0) = #component_0;
                         let #object_index = #krate::ObjectIndex::new(
                             #object_container_index,
-                            #object_index_in_object_container,
+                            *#object_index_in_object_container,
                         );
                         (#object_index, #component_enumeration)
                     })
@@ -247,7 +243,8 @@ impl ToTokens for InputForGet {
         let view = local("view");
         let iter = local("iter");
         let object_index = local("object_index");
-        let component_index = local("component_index");
+        let containers = local("containers");
+        let position = local("position");
         let number_of_components_literal = number_of_components_literal(&self.generic_types);
         let container_definitions = container_definitions(&self.generic_types);
 
@@ -259,10 +256,10 @@ impl ToTokens for InputForGet {
                 let container_varname = indexed_ident("container", index);
                 match generic_type {
                     AccessType::Immutable(_) => quote! {
-                        #container_varname.get(#component_index)?,
+                        #container_varname.get(#position)?,
                     },
                     AccessType::Mutable(_) => quote! {
-                        #container_varname.get_mut(#component_index)?,
+                        #container_varname.get_mut(#position)?,
                     },
                 }
             })
@@ -283,9 +280,9 @@ impl ToTokens for InputForGet {
                     .and_then(|#iter| {
                         #container_definitions
 
-                        let #component_index = #krate::ComponentIndex::from(
+                        let #position = #containers.position_of(
                             #object_index.object_index_in_object_container(),
-                        );
+                        )?;
 
                         ::core::option::Option::Some((
                             #component_gets
@@ -301,10 +298,10 @@ impl ToTokens for InputForObjectContainerIter {
         let krate = crate::crate_path::nalfecs();
         let object_container_view = &self.object_container_view;
         let iter = local("iter");
-        let component_0 = indexed_ident("component", 0);
         let number_of_components_literal = number_of_components_literal(&self.generic_types);
         let container_definitions = container_definitions(&self.generic_types);
-        let (container_iter_zips, zip_pattern) = zipped_iter_and_pattern(&self.generic_types);
+        let (container_iter_zips, zip_pattern) =
+            zipped_iter_and_pattern(&self.generic_types, false);
         let component_enumeration = component_enumeration(&self.generic_types);
 
         tokens.extend(quote! {
@@ -319,10 +316,7 @@ impl ToTokens for InputForObjectContainerIter {
 
                 #container_definitions
 
-                #container_iter_zips.map(move |#zip_pattern| {
-                    let (_, #component_0) = #component_0;
-                    (#component_enumeration)
-                })
+                #container_iter_zips.map(move |#zip_pattern| (#component_enumeration))
             }
         });
     }
