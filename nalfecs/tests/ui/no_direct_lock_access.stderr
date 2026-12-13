@@ -21,7 +21,7 @@ error[E0624]: associated function `new` is private
    | /     pub(crate) fn new(
    | |         object_container_index: ObjectContainerIndex,
    | |         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
-   | |         component_containers: Vec<ComponentContainerGuard<'a>>,
+   | |         component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
    | |     ) -> Self {
    | |_____________- private associated function defined here
 

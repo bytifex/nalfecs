@@ -68,7 +68,8 @@ pub struct ObjectContainerView<'a> {
     /// Shared lock on where the objects are stored. Held for the whole view:
     /// applying queued operations needs it exclusively.
     objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
-    component_containers: Vec<ComponentContainerGuard<'a>>,
+    /// `None` for an optional component this object type does not have.
+    component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
     _held_view: HeldView,
 }
 
@@ -76,7 +77,7 @@ impl<'a> ObjectContainerView<'a> {
     pub(crate) fn new(
         object_container_index: ObjectContainerIndex,
         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
-        component_containers: Vec<ComponentContainerGuard<'a>>,
+        component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
     ) -> Self {
         Self {
             object_container_index,
@@ -129,9 +130,13 @@ impl<'a> ObjectContainerView<'a> {
     }
 
     /// The `index`-th component of the view (in view descriptor order), if
-    /// it is a `T` locked for reading.
+    /// it is a `T` locked for reading. `None` also for an optional component
+    /// this object type does not have.
     pub fn component_container<T: 'static>(&self, index: usize) -> Option<&ComponentContainer<T>> {
-        self.component_containers.get(index)?.as_immutable()
+        self.component_containers
+            .get(index)?
+            .as_ref()?
+            .as_immutable()
     }
 
     /// Like [`ObjectContainerView::component_container`], but panics
@@ -146,13 +151,17 @@ impl<'a> ObjectContainerView<'a> {
     }
 
     /// The `index`-th component of the view (in view descriptor order), if
-    /// it is a `T` locked for writing. Only one at a time; use
+    /// it is a `T` locked for writing. `None` also for an optional component
+    /// this object type does not have. Only one at a time; use
     /// [`ObjectContainerView::split`] for several.
     pub fn component_container_mut<T: 'static>(
         &mut self,
         index: usize,
     ) -> Option<&mut ComponentContainer<T>> {
-        self.component_containers.get_mut(index)?.as_mutable()
+        self.component_containers
+            .get_mut(index)?
+            .as_mut()?
+            .as_mutable()
     }
 
     /// Like [`ObjectContainerView::component_container_mut`], but panics
@@ -181,7 +190,7 @@ impl<'a> ObjectContainerView<'a> {
 /// [`ObjectContainerView`], one per component, in view descriptor order.
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
-    guards: std::iter::Enumerate<std::slice::IterMut<'b, ComponentContainerGuard<'a>>>,
+    guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
 }
 
 impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
@@ -200,13 +209,16 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
     ///
     /// # Panics
     ///
-    /// If it is not, or if there are no more components.
+    /// If it is not, if it is an optional component this object type does
+    /// not have (use [`Self::next_optional_immutable`]), or if there are no
+    /// more components.
     #[track_caller]
     pub fn next_immutable<T: 'static>(&mut self) -> &'b ComponentContainer<T> {
-        let Some((index, guard)) = self.guards.next() else {
-            panic!("the view has fewer components than requested");
+        let (index, guard) = self.next_guard();
+        let guard: &'b Option<ComponentContainerGuard<'a>> = guard;
+        let Some(guard) = guard else {
+            missing_component::<T>(index)
         };
-        let guard: &'b ComponentContainerGuard<'a> = guard;
         guard
             .as_immutable()
             .unwrap_or_else(|| wrong_component_type::<T>(index, false))
@@ -217,16 +229,64 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
     ///
     /// # Panics
     ///
-    /// If it is not, or if there are no more components.
+    /// If it is not, if it is an optional component this object type does
+    /// not have (use [`Self::next_optional_mutable`]), or if there are no
+    /// more components.
     #[track_caller]
     pub fn next_mutable<T: 'static>(&mut self) -> &'b mut ComponentContainer<T> {
-        let Some((index, guard)) = self.guards.next() else {
-            panic!("the view has fewer components than requested");
+        let (index, guard) = self.next_guard();
+        let Some(guard) = guard else {
+            missing_component::<T>(index)
         };
-
         guard
             .as_mutable()
             .unwrap_or_else(|| wrong_component_type::<T>(index, true))
+    }
+
+    /// The next component of the view, which must be a `T` locked for
+    /// reading, or `None` if it is an optional component this object type
+    /// does not have.
+    ///
+    /// # Panics
+    ///
+    /// If it is not a `T` locked for reading, or if there are no more
+    /// components.
+    #[track_caller]
+    pub fn next_optional_immutable<T: 'static>(&mut self) -> Option<&'b ComponentContainer<T>> {
+        let (index, guard) = self.next_guard();
+        let guard: &'b Option<ComponentContainerGuard<'a>> = guard;
+        let guard = guard.as_ref()?;
+        Some(
+            guard
+                .as_immutable()
+                .unwrap_or_else(|| wrong_component_type::<T>(index, false)),
+        )
+    }
+
+    /// The next component of the view, which must be a `T` locked for
+    /// writing, or `None` if it is an optional component this object type
+    /// does not have.
+    ///
+    /// # Panics
+    ///
+    /// If it is not a `T` locked for writing, or if there are no more
+    /// components.
+    #[track_caller]
+    pub fn next_optional_mutable<T: 'static>(&mut self) -> Option<&'b mut ComponentContainer<T>> {
+        let (index, guard) = self.next_guard();
+        let guard = guard.as_mut()?;
+        Some(
+            guard
+                .as_mutable()
+                .unwrap_or_else(|| wrong_component_type::<T>(index, true)),
+        )
+    }
+
+    #[track_caller]
+    fn next_guard(&mut self) -> (usize, &'b mut Option<ComponentContainerGuard<'a>>) {
+        self.guards
+            .next()
+            .unwrap_or_else(|| panic!("the view has fewer components than requested"))
     }
 }
 
@@ -235,6 +295,15 @@ fn wrong_component_type<T>(index: usize, mutable: bool) -> ! {
     let access = if mutable { "mut " } else { "" };
     panic!(
         "Component type at index {index} is not of type `{access}{}`",
+        std::any::type_name::<T>()
+    )
+}
+
+#[track_caller]
+fn missing_component<T>(index: usize) -> ! {
+    panic!(
+        "the component at index {index}, `{}`, is optional in the view, and this object type does \
+         not have it: request it as optional, with `?`",
         std::any::type_name::<T>()
     )
 }

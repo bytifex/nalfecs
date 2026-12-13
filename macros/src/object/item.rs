@@ -72,10 +72,48 @@ impl Item {
         let (bounded_impl_generics, _, bounded_where_clause) = bounded.split_for_impl();
 
         // The same, with the lifetime of the locks.
-        let mut locked = bounded.clone();
-        locked.params.insert(0, syn::parse_quote! { 'a });
+        let mut locked_generics = bounded.clone();
+        locked_generics.params.insert(0, syn::parse_quote! { 'a });
         let (locked_impl_generics, locked_type_generics, locked_where_clause) =
-            locked.split_for_impl();
+            locked_generics.split_for_impl();
+
+        // The generated code's own variables. The prefix keeps the calling
+        // crate's constants and unit structs (like a `const index`) from
+        // turning them into patterns; mixed-site hygiene keeps them apart from
+        // its variables.
+        let [
+            container,
+            token,
+            mode,
+            index,
+            object,
+            operation,
+            position,
+            removed,
+            locked,
+            id,
+            access,
+            exists,
+        ] = [
+            "container",
+            "token",
+            "mode",
+            "index",
+            "object",
+            "operation",
+            "position",
+            "removed",
+            "locked",
+            "id",
+            "access",
+            "exists",
+        ]
+        .map(|name| {
+            syn::Ident::new(
+                &format!("__nalfecs_{name}"),
+                proc_macro2::Span::mixed_site(),
+            )
+        });
 
         // Paths used by the generated code, which must not depend on the
         // names the calling crate defines.
@@ -158,13 +196,13 @@ impl Item {
                     /// The object positions first, then the components in
                     /// field order.
                     fn lock(
-                        container: &'a #container_type,
-                        token: &#private::Token,
-                        mode: #private::LockMode,
+                        #container: &'a #container_type,
+                        #token: &#private::Token,
+                        #mode: #private::LockMode,
                     ) -> #option<Self> {
                         #option::Some(Self {
-                            objects: #private::write(container.objects.get(token), mode)?,
-                            #(#containers: #private::write(container.#containers.get(token), mode)?,)*
+                            objects: #private::write(#container.objects.get(#token), #mode)?,
+                            #(#containers: #private::write(#container.#containers.get(#token), #mode)?,)*
                         })
                     }
 
@@ -173,26 +211,26 @@ impl Item {
                     /// released.
                     fn apply(
                         &mut self,
-                        container: &#container_type,
-                        token: &#private::Token,
+                        #container: &#container_type,
+                        #token: &#private::Token,
                     ) -> ::std::vec::Vec<#item_type> {
-                        let mut removed = ::std::vec::Vec::new();
-                        container.pending.drain(token, |operation| match operation {
-                            #private::PendingOperation::Add(index, object) => {
+                        let mut #removed = ::std::vec::Vec::new();
+                        #container.pending.drain(#token, |#operation| match #operation {
+                            #private::PendingOperation::Add(#index, #object) => {
                                 // Every component goes to the same position.
-                                self.objects.__push(token, index);
-                                #(self.#containers.__push(token, object.#fields);)*
+                                self.objects.__push(#token, #index);
+                                #(self.#containers.__push(#token, #object.#fields);)*
                             }
-                            #private::PendingOperation::Remove(index) => {
-                                if let #option::Some(position) = self.objects.__swap_remove(token, index) {
-                                    container.indices.release(token, index);
-                                    removed.push(#item_name {
-                                        #(#fields: self.#containers.__swap_remove(token, position),)*
+                            #private::PendingOperation::Remove(#index) => {
+                                if let #option::Some(#position) = self.objects.__swap_remove(#token, #index) {
+                                    #container.indices.release(#token, #index);
+                                    #removed.push(#item_name {
+                                        #(#fields: self.#containers.__swap_remove(#token, #position),)*
                                     });
                                 }
                             }
                         });
-                        removed
+                        #removed
                     }
                 }
 
@@ -201,36 +239,36 @@ impl Item {
                         ::std::vec![#(#type_id::of::<#types>(),)*]
                     }
 
-                    fn objects(&self, token: &#private::Token) -> &#rw_lock<#private::ObjectPositions> {
-                        self.objects.get(token)
+                    fn objects(&self, #token: &#private::Token) -> &#rw_lock<#private::ObjectPositions> {
+                        self.objects.get(#token)
                     }
 
                     fn lock_component(
                         &self,
-                        token: &#private::Token,
-                        id: #private::ComponentContainerId,
-                        access: #private::ComponentAccessType,
-                        mode: #private::LockMode,
+                        #token: &#private::Token,
+                        #id: #private::ComponentContainerId,
+                        #access: #private::ComponentAccessType,
+                        #mode: #private::LockMode,
                     ) -> #option<#private::ComponentContainerGuard<'_>> {
-                        match id {
-                            #(#ids => #private::ComponentContainerGuard::lock(self.#containers.get(token), access, mode),)*
-                            _ => ::core::unreachable!("component container {} does not exist", id),
+                        match #id {
+                            #(#ids => #private::ComponentContainerGuard::lock(self.#containers.get(#token), #access, #mode),)*
+                            _ => ::core::unreachable!("component container {} does not exist", #id),
                         }
                     }
 
                     fn apply_pending(
                         &self,
-                        token: &#private::Token,
-                        mode: #private::LockMode,
+                        #token: &#private::Token,
+                        #mode: #private::LockMode,
                     ) -> #result<(), #krate::WouldBlock> {
                         if self.pending.is_empty() {
                             return #result::Ok(());
                         }
-                        let mut locked = __NalfecsLocked::lock(self, token, mode).ok_or(#krate::WouldBlock)?;
-                        let removed = locked.apply(self, token);
+                        let mut #locked = __NalfecsLocked::lock(self, #token, #mode).ok_or(#krate::WouldBlock)?;
+                        let #removed = #locked.apply(self, #token);
                         // Their destructors run without holding the locks.
-                        ::core::mem::drop(locked);
-                        ::core::mem::drop(removed);
+                        ::core::mem::drop(#locked);
+                        ::core::mem::drop(#removed);
                         #result::Ok(())
                     }
                 }
@@ -238,24 +276,24 @@ impl Item {
                 impl #bounded_impl_generics #krate::ObjectContainerFor<#item_type> for #container_type #bounded_where_clause {
                     fn add_object_deferred(
                         &self,
-                        token: &#private::Token,
-                        object: #item_type,
+                        #token: &#private::Token,
+                        #object: #item_type,
                     ) -> #krate::ObjectIndexInObjectContainer {
-                        let index = self.indices.reserve(token);
-                        self.pending.push(token, #private::PendingOperation::Add(index, object));
-                        index
+                        let #index = self.indices.reserve(#token);
+                        self.pending.push(#token, #private::PendingOperation::Add(#index, #object));
+                        #index
                     }
 
                     fn remove_object_deferred(
                         &self,
-                        token: &#private::Token,
-                        index: #krate::ObjectIndexInObjectContainer,
+                        #token: &#private::Token,
+                        #index: #krate::ObjectIndexInObjectContainer,
                     ) -> bool {
-                        let exists = self.indices.is_in_use(index);
-                        if exists {
-                            self.pending.push(token, #private::PendingOperation::Remove(index));
+                        let #exists = self.indices.is_in_use(#index);
+                        if #exists {
+                            self.pending.push(#token, #private::PendingOperation::Remove(#index));
                         }
-                        exists
+                        #exists
                     }
                 }
             };

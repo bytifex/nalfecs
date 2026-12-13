@@ -115,6 +115,47 @@
 //! The borrow checker ties every component reference to its view, so
 //! references cannot outlive the locks.
 //!
+//! ## Optional components
+//!
+//! A view covers the object types that have all its components. Mark a
+//! component optional with `?` (or [`ComponentAccess::optional`]) and the
+//! view also covers object types without it; the macros yield an `Option`
+//! for it, `None` for those objects:
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer};
+//! pub struct Position(pub f32);
+//! pub struct Velocity(pub f32);
+//!
+//! #[nalfecs::object(container_name = "BallContainer")]
+//! pub struct Ball { position: Position, velocity: Velocity }
+//!
+//! // Walls do not move.
+//! #[nalfecs::object(container_name = "WallContainer")]
+//! pub struct Wall { position: Position }
+//!
+//! # let container = Container::new([
+//! #     Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
+//! #     Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
+//! # ]);
+//! # container.deferred(|deferred| {
+//! #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
+//! #     let _ = deferred.add(Wall { position: Position(5.0) });
+//! # });
+//! let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position, ?Velocity>));
+//! let mut view = container.lock_view(&positions);
+//! for (_index, position, velocity) in nalfecs::container_iter!(<Position, ?Velocity>, &mut view) {
+//!     let moving = velocity.is_some();
+//!     println!("an object at {}, moving: {moving}", position.0);
+//! }
+//! ```
+//!
+//! An optional component is only locked in the object types that have it.
+//! But the view covers the other object types too, and holds their object
+//! positions to list their objects, so the end of a scope that changes them
+//! waits for the view, like for any view covering them. A view with only
+//! optional components covers every object type.
+//!
 //! # Indices
 //!
 //! An [`ObjectIndex`] stays valid while its object exists, even though
@@ -225,8 +266,12 @@ pub use macros::object;
 /// [`Container::view_descriptor`]: a shorter way to write the
 /// [`ComponentAccess`] list.
 ///
-/// `type_descriptors!(<A, mut B>)` reads `A` and writes `B`. It expands to
-/// `&[ComponentAccess::immutable::<A>(), ComponentAccess::mutable::<B>()]`.
+/// `type_descriptors!(<A, mut B, ?C, ?mut D>)` reads `A`, writes `B`, and
+/// optionally reads `C` and writes `D` (see
+/// [`ComponentAccess::optional`]). It expands to
+/// `&[ComponentAccess::immutable::<A>(), ComponentAccess::mutable::<B>(),
+/// ComponentAccess::immutable::<C>().optional(),
+/// ComponentAccess::mutable::<D>().optional()]`.
 ///
 /// ```
 /// # pub struct Position(pub f32);
@@ -252,7 +297,8 @@ pub use macros::type_descriptors;
 ///
 /// `container_iter!(<A, mut B>, &mut view)` yields `(ObjectIndex, &A, &mut
 /// B)`. List the components in the order of the view descriptor, with `mut`
-/// where it asked for mutable access.
+/// where it asked for mutable access, and `?` where it asked for an optional
+/// one: `?C` yields `Option<&C>`, `?mut D` yields `Option<&mut D>`.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
@@ -283,7 +329,8 @@ pub use macros::container_iter;
 ///
 /// `container_get!(<A, mut B>, &mut view, object_index)` returns
 /// `Option<(&A, &mut B)>`: `None` if the object does not exist (anymore), or
-/// is not in the view. List the components like for [`container_iter!`].
+/// is not in the view. List the components like for [`container_iter!`]; an
+/// optional component `?C` is an `Option<&C>` in the tuple.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
@@ -314,7 +361,7 @@ pub use macros::container_get;
 ///
 /// `object_container_iter!(<A, mut B>, object_container_view)` yields
 /// `(&A, &mut B)`, without indices. List the components like for
-/// [`container_iter!`].
+/// [`container_iter!`], including optional ones.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};

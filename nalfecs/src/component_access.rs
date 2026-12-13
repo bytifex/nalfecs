@@ -1,33 +1,62 @@
-/// One component type a view needs, and whether it reads or writes it. See
-/// [`Container::view_descriptor`](crate::Container::view_descriptor).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ComponentAccess {
-    /// Read: shared with other views reading it.
-    Immutable(std::any::TypeId),
-    /// Written: exclusive.
-    Mutable(std::any::TypeId),
+use std::any::TypeId;
+
+/// One component type a view needs, whether it reads or writes it, and
+/// whether it is optional. See
+/// [`Container::view_descriptor`](crate::Container::view_descriptor), and
+/// [`type_descriptors!`](crate::type_descriptors) for a shorter way to write
+/// a list of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComponentAccess {
+    type_id: TypeId,
+    mutable: bool,
+    optional: bool,
 }
 
 impl ComponentAccess {
-    /// Writes `T` components.
-    pub fn mutable<T: 'static>() -> Self {
-        ComponentAccess::Mutable(std::any::TypeId::of::<T>())
+    /// Reads `T` components, shared with other views reading them.
+    pub fn immutable<T: 'static>() -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            mutable: false,
+            optional: false,
+        }
     }
 
-    /// Reads `T` components.
-    pub fn immutable<T: 'static>() -> Self {
-        ComponentAccess::Immutable(std::any::TypeId::of::<T>())
+    /// Writes `T` components, exclusively.
+    pub fn mutable<T: 'static>() -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            mutable: true,
+            optional: false,
+        }
+    }
+
+    /// Makes the component optional: the view also covers object types that
+    /// do not have it, and yields `None` for their objects. Without it, the
+    /// view only covers object types that have the component.
+    ///
+    /// The component is only locked in the object types that have it, but
+    /// the end of a scope changing any object type the view covers waits for
+    /// the view (see [Concurrency](crate#concurrency)).
+    pub fn optional(self) -> Self {
+        Self {
+            optional: true,
+            ..self
+        }
     }
 
     /// The component type.
-    pub fn type_id(&self) -> std::any::TypeId {
-        match self {
-            ComponentAccess::Immutable(type_id) | ComponentAccess::Mutable(type_id) => *type_id,
-        }
+    pub fn type_id(&self) -> TypeId {
+        self.type_id
     }
 
     /// Whether the component is written.
     pub fn is_mutable(&self) -> bool {
-        matches!(self, ComponentAccess::Mutable(_))
+        self.mutable
+    }
+
+    /// Whether the component is optional.
+    pub fn is_optional(&self) -> bool {
+        self.optional
     }
 }

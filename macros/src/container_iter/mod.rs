@@ -1,8 +1,11 @@
 //! `type_descriptors!`, `container_iter!`, `container_get!` and
 //! `object_container_iter!`.
 //!
-//! Their own local variables have mixed-site hygiene, so they can neither
-//! shadow nor be shadowed by the caller's variables.
+//! Their own local variables are prefixed with `__nalfecs_` and have
+//! mixed-site hygiene: they can neither shadow nor be shadowed by the
+//! caller's variables, and the prefix keeps the caller's constants and unit
+//! structs (which hygiene does not separate) from turning them into
+//! patterns.
 
 mod access_type;
 
@@ -17,15 +20,21 @@ use syn::{
 
 use crate::container_iter::access_type::AccessType;
 
-/// `type_descriptors!(<A, mut B>)`: the component accesses of a view, for
-/// `Container::view_descriptor`.
+/// `type_descriptors!(<A, mut B, ?C>)`: the component accesses of a view,
+/// for `Container::view_descriptor`.
 pub fn type_descriptors(input: TokenStream) -> TokenStream {
     let components = syn::parse_macro_input!(input as Components);
 
     let krate = crate::crate_path::nalfecs();
-    let accesses = components.0.iter().map(|access| match access {
-        AccessType::Immutable(ty) => quote! { #krate::ComponentAccess::immutable::<#ty>() },
-        AccessType::Mutable(ty) => quote! { #krate::ComponentAccess::mutable::<#ty>() },
+    let accesses = components.0.iter().map(|access| {
+        let ty = &access.ty;
+        let access_kind = if access.mutable {
+            quote! { mutable }
+        } else {
+            quote! { immutable }
+        };
+        let optional = access.optional.then(|| quote! { .optional() });
+        quote! { #krate::ComponentAccess::#access_kind::<#ty>() #optional }
     });
 
     quote! { &[#(#accesses),*] }.into()
@@ -50,7 +59,7 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
     ]);
     let check_count = components.check_count(&view);
     let split = components.split(&object_container_view);
-    let (zipped, pattern) = components.zip(Some(&index));
+    let (zipped, pattern) = components.zip(&krate, Some(&index));
     let names = components.names();
 
     quote! {
@@ -130,7 +139,7 @@ pub fn object_container_iter(input: TokenStream) -> TokenStream {
     let [object_container_view] = locals(["object_container_view"]);
     let check_count = components.check_count(&object_container_view);
     let split = components.split(&object_container_view);
-    let (zipped, pattern) = components.zip(None);
+    let (zipped, pattern) = components.zip(&krate, None);
     let names = components.names();
 
     quote! {
@@ -231,14 +240,14 @@ impl Components {
         let [containers] = locals(["containers"]);
         let takes = self.0.iter().enumerate().map(|(i, access)| {
             let container = indexed_local("container", i);
-            match access {
-                AccessType::Immutable(ty) => {
-                    quote! { let #container = #containers.next_immutable::<#ty>(); }
-                }
-                AccessType::Mutable(ty) => {
-                    quote! { let #container = #containers.next_mutable::<#ty>(); }
-                }
-            }
+            let ty = &access.ty;
+            let next = match (access.optional, access.mutable) {
+                (false, false) => quote! { next_immutable },
+                (false, true) => quote! { next_mutable },
+                (true, false) => quote! { next_optional_immutable },
+                (true, true) => quote! { next_optional_mutable },
+            };
+            quote! { let #container = #containers.#next::<#ty>(); }
         });
         quote! {
             let mut #containers = #object_container_view.split();
@@ -253,7 +262,11 @@ impl Components {
     /// containers.object_indices().iter().zip(container_0.iter().zip(container_1.iter_mut()))
     /// (index, (component_0, component_1))
     /// ```
-    fn zip(&self, index: Option<&syn::Ident>) -> (TokenStream2, TokenStream2) {
+    fn zip(
+        &self,
+        krate: &TokenStream2,
+        index: Option<&syn::Ident>,
+    ) -> (TokenStream2, TokenStream2) {
         let [containers] = locals(["containers"]);
         let indices = index.map(|index| {
             (
@@ -264,10 +277,25 @@ impl Components {
         let components = self.0.iter().enumerate().map(|(i, access)| {
             let container = indexed_local("container", i);
             let component = indexed_local("component", i);
-            match access {
-                AccessType::Immutable(_) => (quote! { #container.iter() }, quote! { #component }),
-                AccessType::Mutable(_) => (quote! { #container.iter_mut() }, quote! { #component }),
-            }
+            let iter = if access.mutable {
+                quote! { iter_mut }
+            } else {
+                quote! { iter }
+            };
+            let iterator = if access.optional {
+                // `Option<&A>` for every object, `None` if the object type
+                // does not have the component.
+                let [present] = locals(["present"]);
+                quote! {
+                    #krate::__private::OptionalComponents::new(
+                        #container.map(|#present| #present.#iter()),
+                        #containers.object_indices().len(),
+                    )
+                }
+            } else {
+                quote! { #container.#iter() }
+            };
+            (iterator, quote! { #component })
         });
 
         indices
@@ -289,23 +317,37 @@ impl Components {
         quote! { #(#names,)* }
     }
 
-    /// `container_0.get(position)?, container_1.get_mut(position)?,`
+    /// `container_0.get(position)?, container_1.get_mut(position)?,`, and
+    /// `container_2.and_then(|present| present.get(position)),` for an
+    /// optional component.
     fn gets(&self, position: &syn::Ident) -> TokenStream2 {
         let gets = self.0.iter().enumerate().map(|(i, access)| {
             let container = indexed_local("container", i);
-            match access {
-                AccessType::Immutable(_) => quote! { #container.get(#position)? },
-                AccessType::Mutable(_) => quote! { #container.get_mut(#position)? },
+            let get = if access.mutable {
+                quote! { get_mut }
+            } else {
+                quote! { get }
+            };
+            if access.optional {
+                let [present] = locals(["present"]);
+                quote! { #container.and_then(|#present| #present.#get(#position)) }
+            } else {
+                quote! { #container.#get(#position)? }
             }
         });
         quote! { #(#gets,)* }
     }
 }
 
+/// The generated code's own variables (see the module documentation).
 fn locals<const N: usize>(names: [&str; N]) -> [syn::Ident; N] {
-    names.map(|name| syn::Ident::new(name, Span::mixed_site()))
+    names.map(local)
 }
 
 fn indexed_local(prefix: &str, index: usize) -> syn::Ident {
-    syn::Ident::new(&format!("{prefix}_{index}"), Span::mixed_site())
+    local(&format!("{prefix}_{index}"))
+}
+
+fn local(name: &str) -> syn::Ident {
+    syn::Ident::new(&format!("__nalfecs_{name}"), Span::mixed_site())
 }

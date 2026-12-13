@@ -28,6 +28,8 @@ same ones) at the same time.
   the executor.
 - **Stable indices.** An object's index stays valid while the object exists, and
   finds nothing once it is removed, even if its slot is reused.
+- **Optional components.** `<Position, ?Velocity>` covers every object with a
+  position, and yields `Option<&Velocity>`, `None` for those without one.
 - **Generic objects.** `Ball<T>` works; each instantiation is its own object
   type.
 

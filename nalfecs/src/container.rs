@@ -276,19 +276,17 @@ impl Container {
         let objects = __private::read(container.objects(token), mode)?;
 
         // Every view locks the components in the same order (ascending id),
-        // so views waiting for each other cannot deadlock.
+        // so views waiting for each other cannot deadlock. Optional
+        // components this object type does not have stay `None`.
         let accesses = desc.component_container_accesses();
         let mut guards: Vec<Option<ComponentContainerGuard>> =
             accesses.iter().map(|_| None).collect();
         for &position in desc.lock_order() {
-            let (id, access) = accesses[position];
+            let (id, access) = accesses[position].expect("only present components are locked");
             guards[position] = Some(container.lock_component(token, id, access, mode)?);
         }
 
-        let guards = guards
-            .into_iter()
-            .map(|guard| guard.expect("every component is locked"));
-        Some(ObjectContainerView::new(index, objects, guards.collect()))
+        Some(ObjectContainerView::new(index, objects, guards))
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are

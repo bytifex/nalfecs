@@ -42,6 +42,49 @@ pub fn write<T>(lock: &RwLock<T>, mode: LockMode) -> Option<RwLockWriteGuard<'_,
     }
 }
 
+/// The components of an optional component, one item per object: `Some`
+/// if the object type has the component, otherwise `None`. Used by
+/// `container_iter!` and `object_container_iter!`.
+pub enum OptionalComponents<I> {
+    /// The object type has the component.
+    Present(I),
+    /// It does not; this many objects are left.
+    Absent(usize),
+}
+
+impl<I> OptionalComponents<I> {
+    /// `components` iterates the component if the object type has it;
+    /// `objects` is the number of objects.
+    pub fn new(components: Option<I>, objects: usize) -> Self {
+        match components {
+            Some(components) => Self::Present(components),
+            None => Self::Absent(objects),
+        }
+    }
+}
+
+impl<I: Iterator> Iterator for OptionalComponents<I> {
+    type Item = Option<I::Item>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Present(components) => components.next().map(Some),
+            Self::Absent(0) => None,
+            Self::Absent(left) => {
+                *left -= 1;
+                Some(None)
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Present(components) => components.size_hint(),
+            Self::Absent(left) => (*left, Some(*left)),
+        }
+    }
+}
+
 /// Proof that the caller is nalfecs itself. Cannot be created outside the
 /// crate, and is only ever handed out by reference for the duration of a
 /// call, so it cannot be kept either.

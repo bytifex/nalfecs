@@ -101,3 +101,73 @@ fn the_same_object_container_type_twice_panics() {
         Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
     ]);
 }
+
+/// Constants named like the generated code's variables: an identifier
+/// pattern naming a constant matches it instead of binding, so the generated
+/// variables must not be called like this.
+mod constants_named_like_generated_variables {
+    #![allow(dead_code, non_upper_case_globals)]
+
+    const container: u8 = 0;
+    const token: u8 = 0;
+    const mode: u8 = 0;
+    const index: u8 = 0;
+    const object: u8 = 0;
+    const operation: u8 = 0;
+    const position: u8 = 0;
+    const removed: u8 = 0;
+    const locked: u8 = 0;
+    const id: u8 = 0;
+    const access: u8 = 0;
+    const exists: u8 = 0;
+    const view: u8 = 0;
+    const object_index: u8 = 0;
+    const object_container_view: u8 = 0;
+    const object_container_index: u8 = 0;
+    const containers: u8 = 0;
+    const present: u8 = 0;
+    const container_0: u8 = 0;
+    const container_1: u8 = 0;
+    const component_0: u8 = 0;
+    const component_1: u8 = 0;
+
+    pub struct Pos(pub u32);
+    pub struct Vel(pub u32);
+
+    #[::nalfecs::object(container_name = BallContainer)]
+    pub struct Ball {
+        pos: Pos,
+        vel: Vel,
+    }
+
+    #[test]
+    fn every_macro_still_works() {
+        let world = ::nalfecs::Container::new([
+            Box::new(BallContainer::new()) as Box<dyn ::nalfecs::ObjectContainer>
+        ]);
+        let ball = world.deferred(|deferred| {
+            deferred
+                .add(Ball {
+                    pos: Pos(1),
+                    vel: Vel(2),
+                })
+                .unwrap()
+        });
+
+        let desc = world.view_descriptor(::nalfecs::type_descriptors!(<mut Pos, ?Vel>));
+        let mut v = world.lock_view(&desc);
+        for (_, p, q) in ::nalfecs::container_iter!(<mut Pos, ?Vel>, &mut v) {
+            p.0 += q.map_or(0, |q| q.0);
+        }
+        let found = ::nalfecs::container_get!(<mut Pos, ?Vel>, &mut v, ball).map(|(p, _)| p.0);
+        assert_eq!(found, Some(3));
+        for part in v.object_container_views_mut() {
+            for (p, _) in ::nalfecs::object_container_iter!(<mut Pos, ?Vel>, part) {
+                p.0 += 1;
+            }
+        }
+        drop(v);
+
+        assert!(world.deferred(|deferred| deferred.remove::<Ball>(ball)));
+    }
+}
