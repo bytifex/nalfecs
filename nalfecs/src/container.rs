@@ -23,8 +23,8 @@ use crate::{
 ///
 /// Committed operations are applied as soon as their object type is free.
 /// The end of the scope tries right away; if a view holds the object type,
-/// every later access to it (locking a view, ending a scope) tries again,
-/// until one succeeds. Applying never waits for a lock, except in
+/// every later access to it (locking a view of it, ending another scope that
+/// changes it) tries again, until one succeeds. Applying never waits for a lock, except in
 /// [`Container::apply_pending`].
 ///
 /// # Locking
@@ -118,6 +118,22 @@ impl Container {
                 let container = as_any(&**container).downcast_ref::<T::Container>()?;
                 Some((self.index(position), container))
             })
+    }
+
+    /// The object container at `position`.
+    pub(crate) fn object_container_at(&self, position: usize) -> &dyn ObjectContainer {
+        &*self.0.object_containers[position]
+    }
+
+    /// The object container at `position`, which stores `T` objects.
+    pub(crate) fn object_container_at_for<T>(&self, position: usize) -> &T::Container
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        as_any(self.object_container_at(position))
+            .downcast_ref::<T::Container>()
+            .expect("the object container at this position stores `T`")
     }
 
     /// The object container of the `T` object at `index`, if `index` was
@@ -371,10 +387,11 @@ impl Container {
     /// ```
     ///
     /// When the scope ends, its operations are appended to those committed
-    /// before, and every committed operation whose object type is free is
-    /// applied. If a view (of any thread, this one included) holds an object
-    /// type, its operations stay committed, and the next access to it that
-    /// finds it free applies them: locking a view, ending a scope, or
+    /// before, and every object type it changed is applied, with the
+    /// operations other scopes committed to it, if it is free. If a view (of
+    /// any thread, this one included) holds an object type, its operations
+    /// stay committed, and the next access to it that finds it free applies
+    /// them: locking a view of it, ending another scope that changes it, or
     /// [`Container::try_apply_pending`]. A view never sees part of a scope's
     /// operations on one object type; it sees all of them or none.
     /// [`Container::apply_pending`] waits until everything is applied.
@@ -396,8 +413,7 @@ impl Container {
     pub fn deferred<R>(&self, f: impl FnOnce(&Deferred<'_>) -> R) -> R {
         let deferred = Deferred::new(self);
         let result = f(&deferred);
-        drop(deferred);
-        let _ = self.try_apply_pending();
+        deferred.end();
         result
     }
 
@@ -449,8 +465,7 @@ impl Container {
     pub async fn deferred_async<R>(&self, f: impl AsyncFnOnce(&Deferred<'_>) -> R) -> R {
         let deferred = Deferred::new(self);
         let result = f(&deferred).await;
-        drop(deferred);
-        let _ = self.try_apply_pending();
+        deferred.end();
         result
     }
 

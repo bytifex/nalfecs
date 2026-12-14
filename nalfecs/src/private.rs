@@ -176,9 +176,11 @@ pub trait LockedObjects<T> {
 /// The operations committed by the deferred scopes of an object container,
 /// waiting to be applied. Never held while waiting for another lock, so it
 /// can be taken anywhere. Applying holds it for the whole batch (briefly
-/// taking [`ObjectIndices`] inside it), which keeps the buffer's capacity
-/// between batches instead of reallocating it every time. Nothing takes the
-/// two in the opposite order.
+/// taking [`ObjectIndices`] inside it). Nothing takes the two in the
+/// opposite order.
+///
+/// The scopes' buffers are reused, capacity included, so a scope allocates
+/// nothing once the buffers have grown to fit.
 pub struct PendingQueue<T> {
     queue: Mutex<Queue<T>>,
     /// Whether `queue` has operations, so checking costs no lock.
@@ -191,7 +193,21 @@ struct Queue<T> {
     /// removal of an object whose add another scope had not committed yet.
     /// The add drops the object instead of storing it.
     removed_before_added: Vec<ObjectIndexInObjectContainer>,
+    /// Empty buffers for scopes to queue into, at most [`MAX_SPARE_BUFFERS`].
+    /// Boxed, because a scope holds its buffer as a `Box<dyn Any>`: reusing
+    /// the box saves allocating one.
+    #[allow(clippy::vec_box, reason = "the boxes are reused, see above")]
+    spare_buffers: Vec<Box<Vec<PendingOperation<T>>>>,
 }
+
+/// Enough for the scopes that usually queue at the same time; more would
+/// only keep memory.
+const MAX_SPARE_BUFFERS: usize = 8;
+
+/// The most operations a buffer keeps room for once it is empty, so a single
+/// large scope does not keep its memory for good. Larger buffers are shrunk
+/// (the queue's) or dropped (the spare ones).
+const MAX_KEPT_CAPACITY: usize = 1024;
 
 impl<T> Default for PendingQueue<T> {
     fn default() -> Self {
@@ -199,6 +215,7 @@ impl<T> Default for PendingQueue<T> {
             queue: Mutex::new(Queue {
                 operations: Vec::new(),
                 removed_before_added: Vec::new(),
+                spare_buffers: Vec::new(),
             }),
             has_operations: AtomicBool::new(false),
         }
@@ -206,15 +223,31 @@ impl<T> Default for PendingQueue<T> {
 }
 
 impl<T> PendingQueue<T> {
+    /// An empty buffer for a scope to queue into, then hand to
+    /// [`PendingQueue::commit`].
+    pub fn buffer(&self, _token: &Token) -> Box<Vec<PendingOperation<T>>> {
+        self.queue.lock().spare_buffers.pop().unwrap_or_default()
+    }
+
     /// Appends a scope's operations, in order, after those already
-    /// committed. Leaves `operations` empty.
-    pub fn commit(&self, _token: &Token, operations: &mut Vec<PendingOperation<T>>) {
-        if operations.is_empty() {
-            return;
-        }
+    /// committed, and keeps the emptied buffer for another scope.
+    pub fn commit(&self, _token: &Token, mut operations: Box<Vec<PendingOperation<T>>>) {
         let mut queue = self.queue.lock();
-        queue.operations.append(operations);
-        self.has_operations.store(true, Ordering::Release);
+        if !operations.is_empty() {
+            if queue.operations.is_empty() {
+                // Moves them without copying; the scope's buffer gets the
+                // queue's empty one, capacity included.
+                std::mem::swap(&mut queue.operations, &mut *operations);
+            } else {
+                queue.operations.append(&mut operations);
+            }
+            self.has_operations.store(true, Ordering::Release);
+        }
+        if queue.spare_buffers.len() < MAX_SPARE_BUFFERS
+            && operations.capacity() <= MAX_KEPT_CAPACITY
+        {
+            queue.spare_buffers.push(operations);
+        }
     }
 
     /// Whether no operation is waiting.
@@ -235,6 +268,7 @@ impl<T> PendingQueue<T> {
         let Queue {
             operations,
             removed_before_added,
+            ..
         } = &mut *queue;
 
         let mut removed = Vec::new();
@@ -262,6 +296,7 @@ impl<T> PendingQueue<T> {
                 }
             }
         }
+        operations.shrink_to(MAX_KEPT_CAPACITY);
         removed
     }
 }
@@ -269,6 +304,109 @@ impl<T> PendingQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An object container of `u32` objects, without locks.
+    #[derive(Default)]
+    struct Stored {
+        positions: ObjectPositions,
+        values: Vec<u32>,
+    }
+
+    impl LockedObjects<u32> for Stored {
+        fn positions(&mut self) -> &mut ObjectPositions {
+            &mut self.positions
+        }
+
+        fn push_components(&mut self, _token: &Token, object: u32) {
+            self.values.push(object);
+        }
+
+        fn swap_remove_components(&mut self, _token: &Token, position: usize) -> u32 {
+            self.values.swap_remove(position)
+        }
+    }
+
+    /// Commits one scope adding `values`.
+    fn commit_adds(queue: &PendingQueue<u32>, indices: &ObjectIndices, values: &[u32]) {
+        let token = &Token::new();
+        let mut buffer = queue.buffer(token);
+        for &value in values {
+            buffer.push(PendingOperation::Add(indices.reserve(token), value));
+        }
+        queue.commit(token, buffer);
+    }
+
+    fn kept_capacities(queue: &PendingQueue<u32>) -> Vec<usize> {
+        let queue = queue.queue.lock();
+        std::iter::once(queue.operations.capacity())
+            .chain(queue.spare_buffers.iter().map(|buffer| buffer.capacity()))
+            .collect()
+    }
+
+    #[test]
+    fn scopes_reuse_buffers() {
+        let token = &Token::new();
+        let (queue, indices, mut stored) = (
+            PendingQueue::default(),
+            ObjectIndices::default(),
+            Stored::default(),
+        );
+        for round in 0..3 {
+            commit_adds(&queue, &indices, &[round, round + 10]);
+            assert!(!queue.is_empty());
+            assert!(queue.apply(token, &indices, &mut stored).is_empty());
+            assert!(queue.is_empty());
+        }
+        assert_eq!(stored.values, [0, 10, 1, 11, 2, 12]);
+        assert!(
+            queue.buffer(token).capacity() >= 2,
+            "a used buffer is reused"
+        );
+    }
+
+    #[test]
+    fn scopes_committed_before_applying_keep_their_order() {
+        let token = &Token::new();
+        let (queue, indices, mut stored) = (
+            PendingQueue::default(),
+            ObjectIndices::default(),
+            Stored::default(),
+        );
+        // The first is moved into the empty queue, the others appended.
+        commit_adds(&queue, &indices, &[1, 2]);
+        commit_adds(&queue, &indices, &[3]);
+        commit_adds(&queue, &indices, &[4, 5]);
+        queue.apply(token, &indices, &mut stored);
+        assert_eq!(stored.values, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn large_buffers_do_not_keep_their_memory() {
+        let token = &Token::new();
+        let (queue, indices, mut stored) = (
+            PendingQueue::default(),
+            ObjectIndices::default(),
+            Stored::default(),
+        );
+        let large: Vec<u32> = (0..10 * MAX_KEPT_CAPACITY as u32).collect();
+
+        // Moved into the empty queue, which applying shrinks.
+        commit_adds(&queue, &indices, &large);
+        queue.apply(token, &indices, &mut stored);
+        // Appended to a waiting operation; the large buffer is dropped.
+        commit_adds(&queue, &indices, &[1]);
+        commit_adds(&queue, &indices, &large);
+        queue.apply(token, &indices, &mut stored);
+
+        assert_eq!(stored.values.len(), 2 * large.len() + 1);
+        let capacities = kept_capacities(&queue);
+        assert!(
+            capacities
+                .iter()
+                .all(|&capacity| capacity <= MAX_KEPT_CAPACITY),
+            "kept capacities: {capacities:?}"
+        );
+    }
 
     #[test]
     fn released_indices_are_reused_with_a_new_version() {

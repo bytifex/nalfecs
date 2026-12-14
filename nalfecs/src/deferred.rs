@@ -1,9 +1,12 @@
-use std::any::Any;
+use std::{
+    any::Any,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
 
 use parking_lot::Mutex;
 
 use crate::{
-    __private::{PendingOperation, Token},
+    __private::{LockMode, PendingOperation, Token},
     Container, Object, ObjectContainerFor, ObjectIndex,
 };
 
@@ -19,23 +22,69 @@ use crate::{
 /// its future is dropped.
 pub struct Deferred<'c> {
     container: &'c Container,
-    /// The operations queued in this scope, by object container position.
-    local: Mutex<Vec<Option<LocalOperations>>>,
+    /// The operations queued in this scope.
+    local: Mutex<Local>,
+}
+
+/// The operations of a scope, one entry per object container it changes.
+/// Most scopes change one, which is kept inline: that scope allocates
+/// nothing.
+#[derive(Default)]
+struct Local {
+    first: Option<LocalOperations>,
+    others: Vec<LocalOperations>,
+}
+
+impl Local {
+    /// The entry of the object container at `position`, made with `new` if
+    /// there is none yet.
+    fn entry(
+        &mut self,
+        position: usize,
+        new: impl FnOnce() -> LocalOperations,
+    ) -> &mut LocalOperations {
+        let Some(first) = &self.first else {
+            return self.first.insert(new());
+        };
+        if first.position == position {
+            return self.first.as_mut().expect("checked above");
+        }
+        match self
+            .others
+            .iter()
+            .position(|local| local.position == position)
+        {
+            Some(found) => &mut self.others[found],
+            None => {
+                self.others.push(new());
+                self.others.last_mut().expect("just pushed")
+            }
+        }
+    }
+
+    /// Takes every entry, in the order they were made.
+    fn take_all(&mut self) -> impl Iterator<Item = LocalOperations> + '_ {
+        self.first.take().into_iter().chain(self.others.drain(..))
+    }
 }
 
 /// The operations a scope queued for one object container.
 struct LocalOperations {
-    /// A `Vec<PendingOperation<T>>`, for the object type `T` of the container.
+    /// The object container's position in the `Container`.
+    position: usize,
+    /// A `Vec<PendingOperation<T>>`, for the object type `T` of the
+    /// container, borrowed from its queue.
     operations: Box<dyn Any + Send>,
-    /// Appends them to the container's queue: [`commit::<T>`].
-    commit: fn(&Container, Box<dyn Any + Send>),
+    /// Appends them to the queue of the object container at a position:
+    /// [`commit::<T>`].
+    commit: fn(&Container, usize, Box<dyn Any + Send>),
 }
 
 impl<'c> Deferred<'c> {
     pub(crate) fn new(container: &'c Container) -> Self {
         Self {
             container,
-            local: Mutex::new(Vec::new()),
+            local: Mutex::new(Local::default()),
         }
     }
 
@@ -55,6 +104,7 @@ impl<'c> Deferred<'c> {
             .indices(&Token::new())
             .reserve(&Token::new());
         self.queue(
+            object_container,
             object_container_index.position,
             PendingOperation::Add(index, object),
         );
@@ -81,24 +131,29 @@ impl<'c> Deferred<'c> {
             return false;
         }
         self.queue(
+            object_container,
             index.object_container_index.position,
             PendingOperation::<T>::Remove(index_in_object_container),
         );
         true
     }
 
-    fn queue<T>(&self, position: usize, operation: PendingOperation<T>)
-    where
+    fn queue<T>(
+        &self,
+        object_container: &T::Container,
+        position: usize,
+        operation: PendingOperation<T>,
+    ) where
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let mut local = self.local.lock();
-        if local.len() <= position {
-            local.resize_with(position + 1, || None);
-        }
-        local[position]
-            .get_or_insert_with(|| LocalOperations {
-                operations: Box::new(Vec::<PendingOperation<T>>::new()),
+        self.local
+            .lock()
+            .entry(position, || LocalOperations {
+                position,
+                operations: object_container
+                    .pending(&Token::new())
+                    .buffer(&Token::new()),
                 commit: commit::<T>,
             })
             .operations
@@ -108,29 +163,58 @@ impl<'c> Deferred<'c> {
     }
 }
 
-/// Commits the scope's operations, so the next access applies them. Only
-/// appends to the object containers' queues, which never waits for a
-/// component lock and cannot panic.
-impl Drop for Deferred<'_> {
-    fn drop(&mut self) {
-        for local in self.local.get_mut().drain(..).flatten() {
-            (local.commit)(self.container, local.operations);
+impl Deferred<'_> {
+    /// Ends the scope: commits its operations, and tries to apply them in
+    /// every object container it changed, without waiting.
+    ///
+    /// # Panics
+    ///
+    /// If the destructor of a removed component panics. Everything is still
+    /// committed, and the other object containers are still tried first.
+    #[track_caller]
+    pub(crate) fn end(mut self) {
+        let container = self.container;
+        let mut first_panic = None;
+        for local in self.local.get_mut().take_all() {
+            (local.commit)(container, local.position, local.operations);
+            let try_apply = || {
+                container
+                    .object_container_at(local.position)
+                    .apply_pending(&Token::new(), LockMode::Try)
+            };
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(try_apply)) {
+                first_panic.get_or_insert(panic);
+            }
+        }
+        if let Some(panic) = first_panic {
+            resume_unwind(panic);
         }
     }
 }
 
-fn commit<T>(container: &Container, operations: Box<dyn Any + Send>)
+/// Commits what the scope has not committed yet, so the next access applies
+/// it: everything if the scope panicked or its future was dropped. Only
+/// appends to the object containers' queues, which never waits for a
+/// component lock and cannot panic.
+impl Drop for Deferred<'_> {
+    fn drop(&mut self) {
+        let container = self.container;
+        for local in self.local.get_mut().take_all() {
+            (local.commit)(container, local.position, local.operations);
+        }
+    }
+}
+
+fn commit<T>(container: &Container, position: usize, operations: Box<dyn Any + Send>)
 where
     T: Object + 'static,
     T::Container: ObjectContainerFor<T>,
 {
-    let mut operations = operations
+    let operations = operations
         .downcast::<Vec<PendingOperation<T>>>()
         .expect("queued for this object type");
-    let (_, object_container) = container
-        .object_container_for::<T>()
-        .expect("queued for an object container of this container");
-    object_container
+    container
+        .object_container_at_for::<T>(position)
         .pending(&Token::new())
-        .commit(&Token::new(), &mut operations);
+        .commit(&Token::new(), operations);
 }

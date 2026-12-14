@@ -49,6 +49,10 @@ fn pos_count(container: &nalfecs::Container) -> usize {
     container.component_iter::<Pos, _>(|iter| iter.count())
 }
 
+fn tag_count(container: &nalfecs::Container) -> usize {
+    container.component_iter::<Tag, _>(|iter| iter.count())
+}
+
 fn get_box(container: &nalfecs::Container, index: nalfecs::ObjectIndex) -> Option<(u64, u64)> {
     let view_desc = container.view_descriptor(&[
         ComponentAccess::immutable::<Pos>(),
@@ -232,6 +236,79 @@ fn operations_of_a_panicking_scope_are_still_committed() {
     assert!(result.is_err());
     // Applied by this access.
     assert_eq!(pos_count(&container), 1);
+}
+
+/// The second object type of a scope is kept apart from the first; both
+/// are committed even if the scope panics.
+#[test]
+fn panicking_scope_commits_every_object_type() {
+    let container = container();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        container.deferred(|deferred| {
+            let _ = deferred.add(bx(1)).unwrap();
+            let _ = deferred.add(ball(2)).unwrap();
+            let _ = deferred.add(bx(3)).unwrap();
+            panic!("the scope failed");
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(pos_count(&container), 3);
+    assert_eq!(tag_count(&container), 1);
+}
+
+/// While a view holds both object types, scopes commit on top of each other;
+/// once it is dropped, they are applied in the order they ended.
+#[test]
+fn scopes_committed_while_a_view_is_held_are_applied_in_order() {
+    let container = container();
+    let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+    let view = container.lock_view(&view_desc);
+
+    let first = container.deferred(|deferred| {
+        let _ = deferred.add(ball(10)).unwrap();
+        deferred.add(bx(1)).unwrap()
+    });
+    let second = container.deferred(|deferred| deferred.add(bx(2)).unwrap());
+    container.deferred(|deferred| {
+        assert!(deferred.remove::<Bx>(first));
+        let _ = deferred.add(ball(11)).unwrap();
+    });
+    assert!(matches!(container.try_apply_pending(), Err(WouldBlock)));
+    drop(view);
+
+    assert_eq!(get_box(&container, first), None);
+    assert_eq!(get_box(&container, second), Some((2, 2)));
+    assert_eq!(pos_count(&container), 3);
+    assert_eq!(tag_count(&container), 2);
+}
+
+/// Many scopes over two object types reuse the same buffers; none of their
+/// operations may be lost or applied twice.
+#[test]
+fn reused_buffers_lose_nothing() {
+    let container = container();
+    let mut boxes = Vec::new();
+    for round in 0..50u64 {
+        let added = container.deferred(|deferred| {
+            if let Some(index) = boxes.pop() {
+                assert!(deferred.remove::<Bx>(index));
+            }
+            let _ = deferred.add(ball(round)).unwrap();
+            [
+                deferred.add(bx(round)).unwrap(),
+                deferred.add(bx(round + 1000)).unwrap(),
+            ]
+        });
+        boxes.extend(added);
+    }
+
+    assert_eq!(tag_count(&container), 50);
+    assert_eq!(pos_count(&container), 50 + boxes.len());
+    assert_eq!(boxes.len(), 51);
+    for index in boxes {
+        let (pos, vel) = get_box(&container, index).expect("a box that was not removed");
+        assert_eq!(pos, vel);
+    }
 }
 
 #[test]

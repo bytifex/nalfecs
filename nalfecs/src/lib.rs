@@ -69,8 +69,8 @@
 //!
 //! Committed operations are applied in order, as soon as their object type
 //! is free: by the end of the scope, or, if a view holds the object type
-//! then, by the next access that finds it free (locking a view, ending a
-//! scope, [`Container::try_apply_pending`]). Applying never waits, except in
+//! then, by the next access that finds it free (locking a view of it,
+//! ending another scope that changes it, [`Container::try_apply_pending`]). Applying never waits, except in
 //! [`Container::apply_pending`], so ending a scope never blocks, in async
 //! code and on the web too.
 //!
