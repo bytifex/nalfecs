@@ -12,11 +12,11 @@ fn main() {
     let _ = nalfecs::type_descriptors!(<track Pos>);
 }
 
-fn get(view: &mut nalfecs::ComponentView<'_>, index: nalfecs::ObjectIndex) {
+fn get(view: &mut nalfecs::ComponentView<'_, nalfecs::component_list!(<Pos>)>, index: nalfecs::ObjectIndex) {
     let _ = nalfecs::container_get!(<changed Pos>, view, index);
 }
 
-fn added(view: &mut nalfecs::ComponentView<'_>, index: nalfecs::ObjectIndex) {
+fn added(view: &mut nalfecs::ComponentView<'_, nalfecs::component_list!(<Pos>)>, index: nalfecs::ObjectIndex) {
     let _ = nalfecs::container_get!(<added, Pos>, view, index);
     let _ = nalfecs::type_descriptors!(<added, Pos, added>);
 }

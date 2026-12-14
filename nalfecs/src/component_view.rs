@@ -1,26 +1,30 @@
+use std::marker::PhantomData;
+
 use crate::{
     __private::ChangeTicks, ChangeTick, ObjectContainerIndex, ObjectContainerView,
     change_tick::ViewTick,
 };
 
 /// Holds the component container locks of every object container matching a
-/// [`ComponentViewDescriptor`](crate::ComponentViewDescriptor).
+/// [`ComponentViewDescriptor`](crate::ComponentViewDescriptor). `L` is its
+/// component list (see [`ComponentList`](crate::ComponentList)).
 ///
 /// Created by [`Container::lock_view`](crate::Container::lock_view). The locks
 /// are released when this value is dropped, and every reference obtained
 /// through it borrows from it, so references can never outlive the locks.
-pub struct ComponentView<'a> {
-    object_container_views: Vec<ObjectContainerView<'a>>,
+pub struct ComponentView<'a, L> {
+    object_container_views: Vec<ObjectContainerView<'a, L>>,
     number_of_components: usize,
     change_tick: ViewTick<'a>,
     since: ChangeTick,
+    _list: PhantomData<fn() -> L>,
 }
 
-impl<'a> ComponentView<'a> {
+impl<'a, L> ComponentView<'a, L> {
     /// `change_tick` is the tick taken when the view was locked, if it
     /// writes a tracked component; otherwise it is taken when asked for.
     pub(crate) fn new(
-        mut object_container_views: Vec<ObjectContainerView<'a>>,
+        mut object_container_views: Vec<ObjectContainerView<'a, L>>,
         number_of_components: usize,
         change_tick: Option<ChangeTick>,
         change_ticks: &'a ChangeTicks,
@@ -34,6 +38,7 @@ impl<'a> ComponentView<'a> {
             number_of_components,
             change_tick,
             since: ChangeTick::START,
+            _list: PhantomData,
         }
     }
 
@@ -83,7 +88,7 @@ impl<'a> ComponentView<'a> {
     /// The view's part in each object type that has all its components.
     pub fn object_container_views_mut(
         &mut self,
-    ) -> std::slice::IterMut<'_, ObjectContainerView<'a>> {
+    ) -> std::slice::IterMut<'_, ObjectContainerView<'a, L>> {
         self.object_container_views.iter_mut()
     }
 
@@ -91,7 +96,7 @@ impl<'a> ComponentView<'a> {
     pub fn object_container_view_mut(
         &mut self,
         object_container_index: ObjectContainerIndex,
-    ) -> Option<&mut ObjectContainerView<'a>> {
+    ) -> Option<&mut ObjectContainerView<'a, L>> {
         self.object_container_views
             .iter_mut()
             .find(|view| view.object_container_index() == object_container_index)

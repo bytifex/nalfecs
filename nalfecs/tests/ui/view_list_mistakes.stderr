@@ -1,0 +1,30 @@
+error: this component type is already listed: a view locks each component once
+  --> tests/ui/view_list_mistakes.rs:15:50
+   |
+15 |     let _ = nalfecs::type_descriptors!(<mut Pos, Pos>);
+   |                                                  ^^^
+
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/view_list_mistakes.rs:18:45
+   |
+18 |     let _ = container.subscribe_to_removals(&writes);
+   |                       --------------------- ^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |                       |
+   |                       required by a bound introduced by this call
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+note: required by a bound in `Container::subscribe_to_removals`
+  --> src/container.rs
+   |
+   | impl Container {
+...
+   |     pub fn subscribe_to_removals<L: ReadOnlyAccessList>(
+   |                                     ^^^^^^^^^^^^^^^^^^ required by this bound in `Container::subscribe_to_removals`

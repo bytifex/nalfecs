@@ -134,8 +134,8 @@
 //! # Reading and writing components
 //!
 //! - [`Container::view_descriptor`] describes which components a view
-//!   needs, and how: a list of [`ComponentAccess`], most easily written
-//!   with [`type_descriptors!`]. Make it once and reuse it.
+//!   needs, and how: a component list written with [`type_descriptors!`].
+//!   Make it once and reuse it.
 //! - [`Container::lock_view`] locks them in every object type that has all
 //!   of them, until the returned [`ComponentView`] is dropped.
 //!   [`Container::lock_view_for_object`] only locks the object type of one
@@ -148,7 +148,10 @@
 //!   iterate a single component type.
 //!
 //! The borrow checker ties every component reference to its view, so
-//! references cannot outlive the locks.
+//! references cannot outlive the locks. The component list is part of the
+//! types of the view descriptor and its views ([`ComponentList`]), so the
+//! macros' lists are checked against it when they are compiled: a list that
+//! does not match the view's is a compile error.
 //!
 //! ```
 //! # use nalfecs::{Container, ObjectContainer};
@@ -192,8 +195,8 @@
 //! ## Optional components
 //!
 //! A view covers the object types that have all its components. Mark a
-//! component optional with `?` (or [`ComponentAccess::optional`]) and the
-//! view also covers object types without it; the macros yield an `Option`
+//! component optional with `?` (see [`OptionalRead`]) and the view also
+//! covers object types without it; the macros yield an `Option`
 //! for it, `None` for those objects:
 //!
 //! ```
@@ -322,7 +325,8 @@
 //!
 //! ## Removed objects
 //!
-//! [`Container::subscribe_to_removals`] takes a read-only view descriptor and
+//! [`Container::subscribe_to_removals`] takes a read-only view descriptor
+//! (one that writes does not compile) and
 //! returns a [`RemovalReceiver`], which receives every object removed from
 //! the object types the descriptor covers, as a [`RemovedObject`]: its
 //! former index, and read-only access to its components
@@ -486,6 +490,7 @@ mod component_access;
 mod component_access_type;
 mod component_container;
 mod component_iter;
+mod component_list;
 mod component_view;
 mod component_view_descriptor;
 mod component_view_descriptor_for_object_container;
@@ -506,9 +511,12 @@ mod sync;
 mod would_block;
 
 pub use change_tick::{ChangeTick, Mut, TrackedComponents, TrackedIterMut};
-pub use component_access::*;
 pub use component_container::*;
 pub use component_iter::*;
+pub use component_list::{
+    Access, AccessList, AccessListTail, ComponentList, OptionalRead, OptionalWrite, Read,
+    ReadAccess, ReadOnlyAccessList, ReadOnlyAccessListTail, Write,
+};
 pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
@@ -568,16 +576,21 @@ pub use nalfecs_macros::object;
 pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject, RemovedObjects};
 
 /// The components a view needs, and how, for
-/// [`Container::view_descriptor`]: a shorter way to write the
-/// [`ComponentAccess`] list.
+/// [`Container::view_descriptor`]: its component list.
 ///
 /// `type_descriptors!(<A, mut B, ?C, ?mut D>)` reads `A`, writes `B`, and
-/// optionally reads `C` and writes `D` (see
-/// [`ComponentAccess::optional`]). It expands to
-/// `&[ComponentAccess::immutable::<A>(), ComponentAccess::mutable::<B>(),
-/// ComponentAccess::immutable::<C>().optional(),
-/// ComponentAccess::mutable::<D>().optional()]`. It accepts the same lists
-/// as the other macros: `changed A` reads `A`, `track mut A` writes it.
+/// optionally reads `C` and writes `D` (see [`OptionalRead`]). It is a
+/// [`ComponentList`] of [`component_list!`]`(<A, mut B, ?C, ?mut D>)`, the
+/// type the view descriptor and its views carry. It accepts the same lists
+/// as the other macros: `changed A` reads `A`, `track mut A` writes it, and
+/// `added` is not part of it. Lists can be of any length.
+///
+/// # Compile errors
+///
+/// - An empty list.
+/// - A component type listed twice under the same name (twice under
+///   different names, like a type alias, makes
+///   [`Container::view_descriptor`] panic).
 ///
 /// ```
 /// # pub struct Position(pub f32);
@@ -599,12 +612,46 @@ pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject, RemovedObjects};
 /// ```
 pub use nalfecs_macros::type_descriptors;
 
+/// The type of a view's component list, to name the types that carry it:
+/// [`ComponentView`], [`ObjectContainerView`], [`ComponentViewDescriptor`]
+/// and [`ComponentList`].
+///
+/// `component_list!(<A, mut B, ?C>)` is `(Read<A>, (Write<B>,
+/// (OptionalRead<C>, ())))`: nested, so that a list can be of any length. It
+/// accepts the same lists as [`type_descriptors!`].
+///
+/// Name it with a `type` alias: written out in a signature, the nested type
+/// is complex enough for clippy's `type_complexity` lint, which does not
+/// check aliases.
+///
+/// ```
+/// # use nalfecs::{Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// type Movement = nalfecs::component_list!(<mut Position, Velocity>);
+///
+/// fn movement(view: &mut nalfecs::ComponentView<'_, Movement>) {
+///     for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, view) {
+///         position.0 += velocity.0;
+///     }
+/// }
+///
+/// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+/// movement(&mut container.lock_view(&view_desc));
+/// ```
+pub use nalfecs_macros::component_list;
+
 /// Iterates every object of a [`ComponentView`], with its index.
 ///
 /// `container_iter!(<A, mut B>, &mut view)` yields `(ObjectIndex, &A, &mut
-/// B)`. List the components in the order of the view descriptor, with `mut`
-/// where it asked for mutable access, and `?` where it asked for an optional
-/// one: `?C` yields `Option<&C>`, `?mut D` yields `Option<&mut D>`.
+/// B)`. List the components like the view descriptor's
+/// [`type_descriptors!`], in the same order: with `mut` where it writes, and
+/// `?` where it asked for an optional one: `?C` yields `Option<&C>`, `?mut
+/// D` yields `Option<&mut D>`. Another list is a compile error (a mismatched
+/// [`ComponentView`] type).
 ///
 /// For [change detection](crate#change-detection): `changed A` yields `&A`,
 /// only for the objects whose `A` changed after the view's
@@ -615,7 +662,7 @@ pub use nalfecs_macros::type_descriptors;
 /// the change.
 ///
 /// ```
-/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # use nalfecs::{Container, ObjectContainer};
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
 /// # #[nalfecs::object(container_name = "BallContainer")]
@@ -624,10 +671,7 @@ pub use nalfecs_macros::type_descriptors;
 /// # container.deferred(|deferred| {
 /// #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
 /// # });
-/// let view_desc = container.view_descriptor(&[
-///     ComponentAccess::mutable::<Position>(),
-///     ComponentAccess::immutable::<Velocity>(),
-/// ]);
+/// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 /// let mut view = container.lock_view(&view_desc);
 /// for (index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
 ///     position.0 += velocity.0;
@@ -636,7 +680,6 @@ pub use nalfecs_macros::type_descriptors;
 ///
 /// # Panics
 ///
-/// - If the components do not match the view descriptor.
 /// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
 ///   use `track mut A`.
 /// - If `changed A` names a component that is not marked
@@ -653,7 +696,7 @@ pub use nalfecs_macros::container_iter;
 /// objects to iterate.
 ///
 /// ```
-/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # use nalfecs::{Container, ObjectContainer};
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
 /// # #[nalfecs::object(container_name = "BallContainer")]
@@ -663,7 +706,7 @@ pub use nalfecs_macros::container_iter;
 ///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(0.0) }).unwrap()
 /// });
 ///
-/// let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Position>()]);
+/// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
 /// // Only locks the object type of `ball`.
 /// let mut view = container.lock_view_for_object(&view_desc, ball);
 /// let (position,) = nalfecs::container_get!(<Position>, &mut view, ball).unwrap();
@@ -672,7 +715,6 @@ pub use nalfecs_macros::container_iter;
 ///
 /// # Panics
 ///
-/// - If the components do not match the view descriptor.
 /// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
 ///   use `track mut A`.
 pub use nalfecs_macros::container_get;
@@ -688,12 +730,12 @@ pub use nalfecs_macros::container_get;
 /// view's [`ObjectContainerView::since`] tick.
 ///
 /// ```
-/// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
+/// # use nalfecs::{Container, ObjectContainer};
 /// # pub struct Position(pub f32);
 /// # #[nalfecs::object(container_name = "BallContainer")]
 /// # pub struct Ball { position: Position }
 /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
-/// let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Position>()]);
+/// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
 /// let mut view = container.lock_view(&view_desc);
 /// for object_container_view in view.object_container_views_mut() {
 ///     for (position,) in nalfecs::object_container_iter!(<mut Position>, object_container_view) {
@@ -704,7 +746,6 @@ pub use nalfecs_macros::container_get;
 ///
 /// # Panics
 ///
-/// - If the components do not match the view descriptor.
 /// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
 ///   use `track mut A`.
 /// - If `changed A` names a component that is not marked

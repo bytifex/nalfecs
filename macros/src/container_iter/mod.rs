@@ -1,4 +1,4 @@
-//! `type_descriptors!`, `container_iter!`, `container_get!`,
+//! `type_descriptors!`, `component_list!`, `container_iter!`, `container_get!`,
 //! `object_container_iter!` and `removed_iter!`.
 //!
 //! Their own local variables are prefixed with `__nalfecs_` and have
@@ -11,7 +11,7 @@ mod access_type;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{
     Expr, Token,
     parse::{Parse, ParseStream},
@@ -20,24 +20,22 @@ use syn::{
 
 use crate::container_iter::access_type::AccessType;
 
-/// `type_descriptors!(<A, mut B, ?C>)`: the component accesses of a view,
-/// for `Container::view_descriptor`.
+/// `component_list!(<A, mut B, ?C>)`: the type of a view's component list,
+/// for naming `ComponentView<'_, L>` and the like.
+pub fn component_list(input: TokenStream) -> TokenStream {
+    let components = syn::parse_macro_input!(input as Components);
+    let krate = crate::crate_path::nalfecs();
+    components.list_type(&krate).into()
+}
+
+/// `type_descriptors!(<A, mut B, ?C>)`: the component list of a view, for
+/// `Container::view_descriptor`.
 pub fn type_descriptors(input: TokenStream) -> TokenStream {
     let components = syn::parse_macro_input!(input as Components);
 
     let krate = crate::crate_path::nalfecs();
-    let accesses = components.entries.iter().map(|access| {
-        let ty = &access.ty;
-        let access_kind = if access.mutable {
-            quote! { mutable }
-        } else {
-            quote! { immutable }
-        };
-        let optional = access.optional.then(|| quote! { .optional() });
-        quote! { #krate::ComponentAccess::#access_kind::<#ty>() #optional }
-    });
-
-    quote! { &[#(#accesses),*] }.into()
+    let list = components.list_type(&krate);
+    quote! { #krate::ComponentList::<#list>::new() }.into()
 }
 
 /// `container_iter!(<A, mut B>, &mut view)`: every object in the view, as
@@ -64,7 +62,7 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         "index",
         "since",
     ]);
-    let check_count = components.check_count(&view);
+    let list = components.list_type(&krate);
     let split = components.split(&object_container_view);
     let names = components.names();
     let items = components.items(
@@ -76,8 +74,8 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
 
     quote! {
         {
-            let #view: &mut #krate::ComponentView<'_> = #view_expr;
-            #check_count
+            // The list must be the view's: a different one does not compile.
+            let #view: &mut #krate::ComponentView<'_, #list> = #view_expr;
             #view.object_container_views_mut().flat_map(|#object_container_view| {
                 let #object_container_index = #object_container_view.object_container_index();
                 let #since = #object_container_view.since();
@@ -131,15 +129,15 @@ pub fn container_get(input: TokenStream) -> TokenStream {
         "containers",
         "position",
     ]);
-    let check_count = components.check_count(&view);
+    let list = components.list_type(&krate);
     let split = components.split(&object_container_view);
     let gets = components.gets(&position);
 
     quote! {
         {
-            let #view: &mut #krate::ComponentView<'_> = #view_expr;
+            // The list must be the view's: a different one does not compile.
+            let #view: &mut #krate::ComponentView<'_, #list> = #view_expr;
             let #object_index: #krate::ObjectIndex = #object_index_expr;
-            #check_count
             #view
                 .object_container_view_mut(#object_index.object_container_index())
                 .and_then(|#object_container_view| {
@@ -165,15 +163,16 @@ pub fn object_container_iter(input: TokenStream) -> TokenStream {
 
     let krate = crate::crate_path::nalfecs();
     let [object_container_view, since] = locals(["object_container_view", "since"]);
-    let check_count = components.check_count(&object_container_view);
+    let list = components.list_type(&krate);
     let split = components.split(&object_container_view);
     let names = components.names();
     let items = components.items(&krate, None, &since, quote! { (#names) });
 
     quote! {
         {
-            let #object_container_view: &mut #krate::ObjectContainerView<'_> = #object_container_view_expr;
-            #check_count
+            // The list must be the view's: a different one does not compile.
+            let #object_container_view: &mut #krate::ObjectContainerView<'_, #list> =
+                #object_container_view_expr;
             let #since = #object_container_view.since();
             #split
             #items
@@ -262,7 +261,7 @@ impl Parse for Input {
 impl Parse for Components {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let open = input.parse::<Token![<]>()?;
-        let mut components = Vec::new();
+        let mut components: Vec<AccessType> = Vec::new();
         let mut added = None;
         while !input.peek(Token![>]) {
             // `added::Type` is a path, not the keyword.
@@ -290,6 +289,20 @@ impl Parse for Components {
                 open.span,
                 "expected at least one component type, like `<A, mut B>`",
             ));
+        }
+        // The same name twice; other names of the same type (aliases) are
+        // only found by `Container::view_descriptor`.
+        for (position, access) in components.iter().enumerate() {
+            let name = access.ty.to_token_stream().to_string();
+            if components[..position]
+                .iter()
+                .any(|earlier| earlier.ty.to_token_stream().to_string() == name)
+            {
+                return Err(syn::Error::new_spanned(
+                    &access.ty,
+                    "this component type is already listed: a view locks each component once",
+                ));
+            }
         }
         Ok(Self {
             entries: components,
@@ -325,15 +338,23 @@ struct Components {
 
 impl Components {
     /// Panics if the view was made for a different number of components.
-    fn check_count(&self, view: &syn::Ident) -> TokenStream2 {
-        let count = self.entries.len();
-        quote! {
-            ::core::assert_eq!(
-                #view.number_of_components(),
-                #count,
-                "number of components do not match with view descriptor",
-            );
-        }
+    /// The component list type, nested so it can be of any length, like
+    /// `(Read<A>, (Write<B>, (OptionalRead<C>, ())))`: `changed A` reads,
+    /// `track mut A` writes, and `added` is not in it.
+    fn list_type(&self, krate: &TokenStream2) -> TokenStream2 {
+        self.entries
+            .iter()
+            .rev()
+            .fold(quote! { () }, |rest, access| {
+                let ty = &access.ty;
+                let access = match (access.optional, access.mutable) {
+                    (false, false) => quote! { Read },
+                    (false, true) => quote! { Write },
+                    (true, false) => quote! { OptionalRead },
+                    (true, true) => quote! { OptionalWrite },
+                };
+                quote! { (#krate::#access<#ty>, #rest) }
+            })
     }
 
     /// Takes the component containers out of `object_container_view`,

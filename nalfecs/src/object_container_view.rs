@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::{any::Any, marker::PhantomData};
 
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
@@ -62,10 +62,11 @@ impl<'a> ComponentContainerGuard<'a> {
 /// from this value, so the locks are held as long as any reference is alive.
 ///
 /// Usually read through [`object_container_iter!`](crate::object_container_iter).
+/// `L` is the view's component list (see [`ComponentList`](crate::ComponentList)).
 ///
 /// The components are stored densely: position `i` of every component
 /// container belongs to the object `object_indices()[i]`.
-pub struct ObjectContainerView<'a> {
+pub struct ObjectContainerView<'a, L> {
     object_container_index: ObjectContainerIndex,
     /// Shared lock on where the objects are stored. Held for the whole view:
     /// applying queued operations needs it exclusively.
@@ -78,9 +79,10 @@ pub struct ObjectContainerView<'a> {
     /// what changed, or was added, after it.
     since: ChangeTick,
     _held_view: HeldView,
+    _list: PhantomData<fn() -> L>,
 }
 
-impl<'a> ObjectContainerView<'a> {
+impl<'a, L> ObjectContainerView<'a, L> {
     pub(crate) fn new(
         object_container_index: ObjectContainerIndex,
         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
@@ -94,6 +96,7 @@ impl<'a> ObjectContainerView<'a> {
             change_tick: ViewTick::new(None, change_ticks),
             since: ChangeTick::START,
             _held_view: HeldView::new(),
+            _list: PhantomData,
         }
     }
 

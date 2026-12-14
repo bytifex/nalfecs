@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use nalfecs::{ComponentAccess, WouldBlock};
+use nalfecs::{AccessList, ComponentList, WouldBlock};
 
 #[derive(Debug, PartialEq)]
 pub struct Pos(pub u64);
@@ -54,10 +54,7 @@ fn tag_count(container: &nalfecs::Container) -> usize {
 }
 
 fn get_box(container: &nalfecs::Container, index: nalfecs::ObjectIndex) -> Option<(u64, u64)> {
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<Pos>(),
-        ComponentAccess::immutable::<Vel>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
     let mut view = container.lock_view_for_object(&view_desc, index);
     nalfecs::container_get!(<Pos, Vel>, &mut view, index).map(|(pos, vel)| (pos.0, vel.0))
 }
@@ -107,10 +104,7 @@ fn queuing_inside_iteration() {
     let indices: Vec<_> =
         container.deferred(|deferred| (0..10).map(|id| deferred.add(bx(id)).unwrap()).collect());
 
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<Pos>(),
-        ComponentAccess::mutable::<Vel>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, mut Vel>));
     container.deferred(|deferred| {
         let mut view = container.lock_view(&view_desc);
         for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
@@ -261,7 +255,7 @@ fn panicking_scope_commits_every_object_type() {
 #[test]
 fn scopes_committed_while_a_view_is_held_are_applied_in_order() {
     let container = container();
-    let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
     let view = container.lock_view(&view_desc);
 
     let first = container.deferred(|deferred| {
@@ -335,7 +329,7 @@ fn try_lock_view_fails_instead_of_waiting() {
         let _ = deferred.add(bx(1)).unwrap();
     });
 
-    let pos_desc = container.view_descriptor(&[ComponentAccess::mutable::<Pos>()]);
+    let pos_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
     let view = container.lock_view(&pos_desc);
     assert!(matches!(
         container.try_lock_view(&pos_desc),
@@ -343,7 +337,7 @@ fn try_lock_view_fails_instead_of_waiting() {
     ));
 
     // A view on other components does not conflict.
-    let vel_desc = container.view_descriptor(&[ComponentAccess::immutable::<Vel>()]);
+    let vel_desc = container.view_descriptor(nalfecs::type_descriptors!(<Vel>));
     assert!(container.try_lock_view(&vel_desc).is_ok());
     drop(view);
 
@@ -412,7 +406,7 @@ fn deferred_async_does_not_block_the_executor() {
         let (container, view_held, release_view) =
             (container.clone(), view_held.clone(), release_view.clone());
         std::thread::spawn(move || {
-            let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Pos>()]);
+            let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
             let view = container.lock_view(&view_desc);
             view_held.wait();
             while !release_view.load(Ordering::Relaxed) {
@@ -484,7 +478,7 @@ mod deadlock_detection {
     #[test]
     fn scope_can_end_while_holding_a_blocking_view() {
         let container = container();
-        let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
         let view = container.lock_view(&view_desc);
         container.deferred(|deferred| {
             let _ = deferred.add(bx(1)).unwrap();
@@ -497,7 +491,7 @@ mod deadlock_detection {
     #[test]
     fn deferred_async_can_end_while_its_thread_holds_a_blocking_view() {
         let container = container();
-        let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Pos>()]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -519,7 +513,7 @@ mod deadlock_detection {
     )]
     fn apply_pending_while_holding_a_view_panics() {
         let container = container();
-        let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Tag>()]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Tag>));
         let _view = container.lock_view(&view_desc);
         container.apply_pending();
     }
@@ -529,7 +523,7 @@ mod deadlock_detection {
         let container = container();
         // `Tag` only exists in the ball container; the add goes to the box
         // container, so applying it is not blocked by the view.
-        let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Tag>()]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Tag>));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -549,8 +543,8 @@ mod deadlock_detection {
     #[should_panic(expected = "locking a component view while this thread holds a component view")]
     fn nested_view_panics() {
         let container = container();
-        let pos_desc = container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
-        let vel_desc = container.view_descriptor(&[ComponentAccess::immutable::<Vel>()]);
+        let pos_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
+        let vel_desc = container.view_descriptor(nalfecs::type_descriptors!(<Vel>));
         let _pos_view = container.lock_view(&pos_desc);
         let _vel_view = container.lock_view(&vel_desc);
     }
@@ -558,7 +552,7 @@ mod deadlock_detection {
     #[test]
     fn views_can_be_taken_again_after_dropping() {
         let container = container();
-        let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Pos>()]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
         drop(container.lock_view(&view_desc));
         drop(container.lock_view(&view_desc));
         container.deferred(|deferred| {
@@ -596,10 +590,7 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
             std::thread::spawn(move || {
                 let mut replaced = std::collections::HashSet::new();
                 let mut next_id = (1 << 20) * THREADS + thread_id;
-                let view_desc = container.view_descriptor(&[
-                    ComponentAccess::immutable::<Pos>(),
-                    ComponentAccess::immutable::<Vel>(),
-                ]);
+                let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
                 barrier.wait();
                 for round in 0..ROUNDS {
                     container.deferred(|deferred| {
@@ -646,10 +637,7 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
     stop.store(true, Ordering::Relaxed);
     churn.join().expect("churning thread panicked");
 
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<Pos>(),
-        ComponentAccess::immutable::<Vel>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
     let mut view = container.lock_view(&view_desc);
     let mut count = 0;
     for (_index, pos, vel) in nalfecs::container_iter!(<Pos, Vel>, &mut view) {
@@ -665,17 +653,18 @@ mod contended_scopes {
 
     use super::*;
 
-    /// Holds a view with `access` on another thread until the returned flag is set.
-    fn hold_view_on_another_thread(
+    /// Holds a view of `components` on another thread until the returned
+    /// flag is set.
+    fn hold_view_on_another_thread<L: AccessList>(
         container: &Arc<nalfecs::Container>,
-        access: fn() -> ComponentAccess,
+        components: ComponentList<L>,
     ) -> (Arc<AtomicBool>, JoinHandle<()>) {
         let release = Arc::new(AtomicBool::new(false));
         let held = Arc::new(Barrier::new(2));
         let thread = {
             let (container, release, held) = (container.clone(), release.clone(), held.clone());
             std::thread::spawn(move || {
-                let view_desc = container.view_descriptor(&[access()]);
+                let view_desc = container.view_descriptor(components);
                 let view = container.lock_view(&view_desc);
                 held.wait();
                 while !release.load(Ordering::Relaxed) {
@@ -692,7 +681,7 @@ mod contended_scopes {
     fn scope_ends_without_waiting_and_the_next_access_applies_it() {
         let container = Arc::new(container());
         let (release, holder) =
-            hold_view_on_another_thread(&container, ComponentAccess::mutable::<Pos>);
+            hold_view_on_another_thread(&container, nalfecs::type_descriptors!(<mut Pos>));
 
         let index = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
         let mut scope = std::pin::pin!(container.deferred_async(async |deferred| {
@@ -724,8 +713,7 @@ mod contended_scopes {
             .map(|_| {
                 let (container, stop, holders) = (container.clone(), stop.clone(), holders.clone());
                 std::thread::spawn(move || {
-                    let view_desc =
-                        container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+                    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
                     while !stop.load(Ordering::Relaxed) {
                         let view = container.lock_view(&view_desc);
                         holders.fetch_add(1, Ordering::SeqCst);
@@ -803,7 +791,7 @@ mod contended_scopes {
         let index = container.deferred(|deferred| deferred.add(Mine { fuse: Fuse }).unwrap());
 
         let (release, holder) =
-            hold_view_on_another_thread(&container, ComponentAccess::immutable::<Fuse>);
+            hold_view_on_another_thread(&container, nalfecs::type_descriptors!(<Fuse>));
         container.deferred(|deferred| assert!(deferred.remove::<Mine>(index)));
         release.store(true, Ordering::Relaxed);
         holder.join().unwrap();
@@ -858,7 +846,7 @@ mod separate_containers {
 
         assert_eq!(get_box(&b, in_a), None);
 
-        let view_desc = b.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let view_desc = b.view_descriptor(nalfecs::type_descriptors!(<Pos>));
         let mut view = b.lock_view(&view_desc);
         assert!(nalfecs::container_get!(<Pos>, &mut view, in_a).is_none());
     }
@@ -873,20 +861,46 @@ mod separate_containers {
         assert_eq!(pos_count(&a), 0);
     }
 
+    /// A view descriptor made by another container works too: here one
+    /// whose object types are in another order, so the positions differ.
     #[test]
-    #[should_panic(expected = "the view descriptor was made by another `Container`")]
-    fn locking_with_a_view_descriptor_of_another_container_panics() {
-        let (a, _in_a, b, _in_b) = two_worlds();
-        let view_desc = a.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
-        let _view = b.lock_view(&view_desc);
-    }
+    fn a_view_descriptor_of_another_container_works() {
+        let a = container();
+        let reversed = nalfecs::Container::new([
+            Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+            Box::new(BoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
+        ]);
+        let (in_reversed, _box) = reversed
+            .deferred(|deferred| (deferred.add(ball(7)).unwrap(), deferred.add(bx(8)).unwrap()));
+        let balls = a.view_descriptor(nalfecs::type_descriptors!(<Pos, mut Tag>));
+        let removals =
+            reversed.subscribe_to_removals(&a.view_descriptor(nalfecs::type_descriptors!(<Tag>)));
 
-    #[test]
-    #[should_panic(expected = "the view descriptor was made by another `Container`")]
-    fn try_locking_with_a_view_descriptor_of_another_container_panics() {
-        let (a, _in_a, b, _in_b) = two_worlds();
-        let view_desc = a.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
-        let _view = b.try_lock_view(&view_desc);
+        let mut view = reversed.lock_view(&balls);
+        let found: Vec<_> = nalfecs::container_iter!(<Pos, mut Tag>, &mut view)
+            .map(|(index, pos, tag)| (index, pos.0, tag.0))
+            .collect();
+        assert_eq!(found, [(in_reversed, 7, 7)]);
+        drop(view);
+
+        let mut view = reversed.try_lock_view(&balls).unwrap();
+        assert_eq!(
+            nalfecs::container_iter!(<Pos, mut Tag>, &mut view).count(),
+            1
+        );
+        drop(view);
+        let mut view = reversed.lock_view_for_object(&balls, in_reversed);
+        assert!(nalfecs::container_get!(<Pos, mut Tag>, &mut view, in_reversed).is_some());
+        drop(view);
+
+        reversed.deferred(|deferred| assert!(deferred.remove::<Ball>(in_reversed)));
+        assert_eq!(
+            removals
+                .drain()
+                .map(|removed| removed.index())
+                .collect::<Vec<_>>(),
+            [in_reversed]
+        );
     }
 }
 
@@ -911,10 +925,7 @@ fn indices_follow_objects_moved_by_removals() {
     }
     assert_eq!(get_box(&container, reused), Some((100, 100)));
 
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<Pos>(),
-        ComponentAccess::immutable::<Vel>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
     let mut view = container.lock_view(&view_desc);
     let mut seen: Vec<_> = nalfecs::container_iter!(<Pos, Vel>, &mut view)
         .map(|(index, pos, vel)| {
@@ -987,7 +998,7 @@ fn pending_operations_are_counted_per_object_type() {
     assert_eq!(container.pending_operations::<Bx>(), Some(0));
     assert_eq!(container.pending_operations::<Unstored>(), None);
 
-    let boxes = container.view_descriptor(&[ComponentAccess::immutable::<Vel>()]);
+    let boxes = container.view_descriptor(nalfecs::type_descriptors!(<Vel>));
     let view = container.lock_view(&boxes);
     let added = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
     container.deferred(|deferred| {

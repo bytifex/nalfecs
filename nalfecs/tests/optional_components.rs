@@ -1,8 +1,11 @@
-//! Optional components (`?A` in the macros, `ComponentAccess::optional`):
+//! Optional components (`?A` in the macros, `OptionalRead` in the types):
 //! the view also covers object types without them, and yields `None` for
 //! their objects.
 
-use nalfecs::{ComponentAccess, Container, ObjectContainer, ObjectIndex, type_descriptors};
+use nalfecs::{
+    ComponentList, Container, ObjectContainer, ObjectIndex, OptionalRead, OptionalWrite, Read,
+    type_descriptors,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct Pos(pub i32);
@@ -48,21 +51,9 @@ fn container() -> (Container, ObjectIndex, ObjectIndex) {
 }
 
 #[test]
-fn macro_and_written_out_accesses_are_the_same() {
-    assert_eq!(
-        type_descriptors!(<Pos, ?Vel, ?mut Health>),
-        &[
-            ComponentAccess::immutable::<Pos>(),
-            ComponentAccess::immutable::<Vel>().optional(),
-            ComponentAccess::mutable::<Health>().optional(),
-        ]
-    );
-    assert!(
-        ComponentAccess::mutable::<Health>()
-            .optional()
-            .is_optional()
-    );
-    assert!(!ComponentAccess::mutable::<Health>().is_optional());
+fn optional_components_are_part_of_the_list_type() {
+    type Spelled = (Read<Pos>, (OptionalRead<Vel>, (OptionalWrite<Health>, ())));
+    let _: ComponentList<Spelled> = type_descriptors!(<Pos, ?Vel, ?mut Health>);
 }
 
 #[test]
@@ -163,15 +154,4 @@ fn an_optional_component_does_not_lock_object_types_without_it() {
     let vel_desc = container.view_descriptor(type_descriptors!(<mut Vel>));
     let _health_view = container.lock_view(&health_desc);
     assert!(container.try_lock_view(&vel_desc).is_ok());
-}
-
-#[test]
-#[should_panic(expected = "is optional in the view, and this object type does not have it")]
-fn requesting_a_missing_optional_component_as_required_panics() {
-    let (container, _ball, _wall) = container();
-
-    let view_desc = container.view_descriptor(type_descriptors!(<Pos, ?Vel>));
-    let mut view = container.lock_view(&view_desc);
-    // `Vel` without `?`: walls do not have it.
-    for _ in nalfecs::container_iter!(<Pos, Vel>, &mut view) {}
 }

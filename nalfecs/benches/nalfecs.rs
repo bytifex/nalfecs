@@ -20,7 +20,7 @@ use std::{
 };
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use nalfecs::{ComponentAccess, Container};
+use nalfecs::Container;
 
 pub struct C0(pub u64);
 pub struct C1(pub u64);
@@ -95,11 +95,7 @@ fn single_thread(c: &mut Criterion) {
 
     for bodies in [1_000u64, 100_000] {
         let (container, indices) = populated(bodies);
-        let view_desc = container.view_descriptor(&[
-            ComponentAccess::immutable::<C0>(),
-            ComponentAccess::mutable::<C1>(),
-            ComponentAccess::mutable::<C2>(),
-        ]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C1, mut C2>));
 
         group.throughput(Throughput::Elements(indices.len() as u64));
         group.bench_with_input(
@@ -149,11 +145,7 @@ fn single_thread(c: &mut Criterion) {
                 }
             }
         });
-        let view_desc = container.view_descriptor(&[
-            ComponentAccess::immutable::<C0>(),
-            ComponentAccess::mutable::<C1>(),
-            ComponentAccess::mutable::<C2>(),
-        ]);
+        let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C1, mut C2>));
 
         group.throughput(Throughput::Elements(10_000));
         group.bench_function(
@@ -174,10 +166,7 @@ fn single_thread(c: &mut Criterion) {
 
     let (container, indices) = populated(10_000);
     let lookups: Vec<_> = indices.iter().copied().step_by(7).take(1_000).collect();
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<C0>(),
-        ComponentAccess::mutable::<C3>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C3>));
 
     group.throughput(Throughput::Elements(lookups.len() as u64));
     group.bench_function("container_get_one_view_for_all", |b| {

@@ -9,7 +9,7 @@ pub struct Ball {
     pos: Pos,
 }
 
-fn write(view: &mut nalfecs::ComponentView<'_>) {
+fn write(view: &mut nalfecs::ComponentView<'_, nalfecs::component_list!(<track mut Pos>)>) {
     for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, view) {
         pos.0 += 1;
         *pos = Pos(0);

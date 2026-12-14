@@ -60,10 +60,8 @@ mod shadowed {
                 .unwrap()
         });
 
-        let view_desc = container.view_descriptor(&[
-            ::nalfecs::ComponentAccess::immutable::<super::Pos>(),
-            ::nalfecs::ComponentAccess::mutable::<super::Kind>(),
-        ]);
+        let view_desc =
+            container.view_descriptor(::nalfecs::type_descriptors!(<super::Pos, mut super::Kind>));
         let mut view = container.lock_view(&view_desc);
 
         // Variables named like the macros' own locals.

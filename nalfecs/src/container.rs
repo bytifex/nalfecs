@@ -9,9 +9,10 @@ use crate::{
         self, ChangeTicks, ComponentAccessType, ComponentContainerGuard, LockMode,
         RemovalSubscribers, Token,
     },
-    ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
+    ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
     Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
-    ObjectContainerView, ObjectIndex, WouldBlock,
+    ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
+    component_list::{AccessList, ReadOnlyAccessList},
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
@@ -176,19 +177,23 @@ impl Container {
         as_any(&*self.0.object_containers[index.position]).downcast_ref::<T::Container>()
     }
 
-    /// Describes a view of the components in `component_accesses`, in every
-    /// object type that has all of them. Lock it with
-    /// [`Container::lock_view`]; make it once and reuse it.
+    /// Describes a view of the components in `components`, in every object
+    /// type that has all of them (the optional ones aside). Write
+    /// `components` with [`type_descriptors!`](crate::type_descriptors).
+    /// Lock it with [`Container::lock_view`]; make it once and reuse it.
     ///
     /// # Panics
     ///
-    /// If a component type is listed more than once, because locking it
-    /// twice would deadlock.
+    /// If a component type is listed more than once under different names
+    /// (like a type alias), because locking it twice would deadlock. Listing
+    /// the same name twice is a compile error.
     #[track_caller]
-    pub fn view_descriptor(
+    pub fn view_descriptor<L: AccessList>(
         &self,
-        component_accesses: &[ComponentAccess],
-    ) -> ComponentViewDescriptor {
+        components: ComponentList<L>,
+    ) -> ComponentViewDescriptor<L> {
+        let _ = components;
+        let component_accesses = &L::accesses()[..];
         for (position, access) in component_accesses.iter().enumerate() {
             if component_accesses[..position]
                 .iter()
@@ -234,12 +239,14 @@ impl Container {
         )
     }
 
-    #[track_caller]
-    fn assert_own_view_descriptor(&self, view_desc: &ComponentViewDescriptor) {
-        assert!(
-            view_desc.container_id() == self.0.id,
-            "nalfecs: the view descriptor was made by another `Container`"
-        );
+    /// `view_desc` again, for this container, if another one made it: it
+    /// lists the object containers of the one that made it.
+    fn view_descriptor_if_foreign<L: AccessList>(
+        &self,
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> Option<ComponentViewDescriptor<L>> {
+        (view_desc.container_id() != self.0.id)
+            .then(|| self.view_descriptor(ComponentList::<L>::new()))
     }
 
     /// Locks the component containers of every object container matching
@@ -251,12 +258,15 @@ impl Container {
     ///
     /// - If this thread already holds a view (see [`Container`]'s locking
     ///   notes).
-    /// - If `view_desc` was made by another `Container`.
     /// - If the destructor of a component removed by a committed operation
     ///   panics.
     #[track_caller]
-    pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
-        self.assert_own_view_descriptor(view_desc);
+    pub fn lock_view<L: AccessList>(
+        &self,
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> ComponentView<'_, L> {
+        let foreign = self.view_descriptor_if_foreign(view_desc);
+        let view_desc = foreign.as_ref().unwrap_or(view_desc);
         let _acquisition = ViewAcquisition::start();
 
         let views = view_desc
@@ -275,15 +285,15 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// - If `view_desc` was made by another `Container`.
-    /// - If the destructor of a component removed by a committed operation
-    ///   panics.
+    /// If the destructor of a component removed by a committed operation
+    /// panics.
     #[track_caller]
-    pub fn try_lock_view(
+    pub fn try_lock_view<L: AccessList>(
         &self,
-        view_desc: &ComponentViewDescriptor,
-    ) -> Result<ComponentView<'_>, WouldBlock> {
-        self.assert_own_view_descriptor(view_desc);
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> Result<ComponentView<'_, L>, WouldBlock> {
+        let foreign = self.view_descriptor_if_foreign(view_desc);
+        let view_desc = foreign.as_ref().unwrap_or(view_desc);
 
         let views = view_desc
             .view_descriptors
@@ -304,12 +314,13 @@ impl Container {
     ///
     /// Like [`Container::lock_view`].
     #[track_caller]
-    pub fn lock_view_for_object(
+    pub fn lock_view_for_object<L: AccessList>(
         &self,
-        view_desc: &ComponentViewDescriptor,
+        view_desc: &ComponentViewDescriptor<L>,
         object_index: ObjectIndex,
-    ) -> ComponentView<'_> {
-        self.assert_own_view_descriptor(view_desc);
+    ) -> ComponentView<'_, L> {
+        let foreign = self.view_descriptor_if_foreign(view_desc);
+        let view_desc = foreign.as_ref().unwrap_or(view_desc);
         let _acquisition = ViewAcquisition::start();
 
         let views = view_desc
@@ -328,11 +339,11 @@ impl Container {
     /// writes a tracked component takes its tick now, so that its writes
     /// are stamped in lock order; any other view takes it lazily, when it is
     /// first asked for (see [`ChangeTick`](crate::ChangeTick)).
-    fn view<'a>(
+    fn view<'a, L>(
         &'a self,
-        views: Vec<ObjectContainerView<'a>>,
-        view_desc: &ComponentViewDescriptor,
-    ) -> ComponentView<'a> {
+        views: Vec<ObjectContainerView<'a, L>>,
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> ComponentView<'a, L> {
         // Views that do not write a tracked component only need a tick if
         // asked for it, and then take it lazily: they hold their locks until
         // dropped, which is all the tick's order needs.
@@ -349,12 +360,12 @@ impl Container {
 
     /// Locks the part of a view in one object container. `None` only if
     /// `mode` is [`LockMode::Try`] and a lock is held.
-    fn lock_object_container(
+    fn lock_object_container<L>(
         &self,
         index: ObjectContainerIndex,
         desc: &ComponentViewDescriptorForObjectContainer,
         mode: LockMode,
-    ) -> Option<ObjectContainerView<'_>> {
+    ) -> Option<ObjectContainerView<'_, L>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
@@ -393,7 +404,7 @@ impl Container {
     /// If this thread already holds a view, like [`Container::lock_view`].
     #[track_caller]
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
-        let view_desc = self.view_descriptor(&[ComponentAccess::immutable::<T>()]);
+        let view_desc = self.view_descriptor(ComponentList::<(Read<T>, ())>::new());
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&[T]> = view
             .object_container_views_mut()
@@ -413,7 +424,7 @@ impl Container {
         &self,
         f: impl FnOnce(ComponentIterMut<'_, T>) -> R,
     ) -> R {
-        let view_desc = self.view_descriptor(&[ComponentAccess::mutable::<T>()]);
+        let view_desc = self.view_descriptor(ComponentList::<(Write<T>, ())>::new());
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
@@ -434,17 +445,12 @@ impl Container {
     /// # let container = nalfecs::Container::new([
     /// #     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
     /// # ]);
-    /// use nalfecs::ComponentAccess;
-    ///
     /// container.deferred(|deferred| {
     ///     let _ = deferred.add(Ball { pos: Pos(-1.0), vel: Vel(0.0) });
     ///     let _ = deferred.add(Ball { pos: Pos(1.0), vel: Vel(0.0) });
     /// });
     ///
-    /// let view_desc = container.view_descriptor(&[
-    ///     ComponentAccess::immutable::<Pos>(),
-    ///     ComponentAccess::mutable::<Vel>(),
-    /// ]);
+    /// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, mut Vel>));
     /// container.deferred(|deferred| {
     ///     let mut view = container.lock_view(&view_desc);
     ///     for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
@@ -640,18 +646,14 @@ impl Container {
     /// }
     /// ```
     ///
-    /// # Panics
-    ///
-    /// - If `view_desc` writes a component: removed objects can only be
-    ///   read.
-    /// - If `view_desc` was made by another `Container`.
-    #[track_caller]
-    pub fn subscribe_to_removals(&self, view_desc: &ComponentViewDescriptor) -> RemovalReceiver {
-        self.assert_own_view_descriptor(view_desc);
-        assert!(
-            view_desc.is_read_only(),
-            "nalfecs: subscriptions to removals take a read-only view descriptor"
-        );
+    /// `view_desc` must only read its components (removed objects can only
+    /// be read): one that writes is a compile error.
+    pub fn subscribe_to_removals<L: ReadOnlyAccessList>(
+        &self,
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> RemovalReceiver {
+        let foreign = self.view_descriptor_if_foreign(view_desc);
+        let view_desc = foreign.as_ref().unwrap_or(view_desc);
 
         let queue = Queue::new();
         for (index, _) in &view_desc.view_descriptors {

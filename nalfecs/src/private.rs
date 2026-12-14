@@ -17,6 +17,7 @@ use crate::{
 
 pub use crate::{
     change_tick::ChangeTicks,
+    component_access::ComponentAccess,
     component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
     object_container_view::ComponentContainerGuard,

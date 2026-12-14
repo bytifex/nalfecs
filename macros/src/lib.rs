@@ -15,6 +15,11 @@ pub fn type_descriptors(input: TokenStream) -> TokenStream {
 }
 
 #[proc_macro]
+pub fn component_list(input: TokenStream) -> TokenStream {
+    container_iter::component_list(input)
+}
+
+#[proc_macro]
 pub fn container_iter(input: TokenStream) -> TokenStream {
     container_iter::container_iter(input)
 }

@@ -44,11 +44,7 @@ fn compilation() {
         }
     });
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-        nalfecs::ComponentAccess::mutable::<component::Appearance>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody, mut component::Appearance>));
 
     let mut view = container.lock_view(&view_desc);
     let iter = nalfecs::container_iter!(
@@ -102,12 +98,7 @@ fn add_remove_through_container() {
             .expect("expected matching archetype container")
     });
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<String>(),
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::immutable::<component::RigidBody>(),
-        nalfecs::ComponentAccess::immutable::<component::Appearance>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<String, component::Transform, component::RigidBody, component::Appearance>));
     {
         let mut view = container.lock_view_for_object(&view_desc, index);
         let (label, transform, rigid_body, appearance) = nalfecs::container_get!(
@@ -199,10 +190,9 @@ fn object_container_iterates_components() {
             .expect("expected matching object container");
     });
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-    ]);
+    let view_desc = container.view_descriptor(
+        nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
+    );
     let mut view = container.lock_view(&view_desc);
     let object_container_view = view
         .object_container_views_mut()
@@ -256,11 +246,7 @@ fn container_get_by_object_index() {
             .expect("expected matching archetype container")
     });
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-        nalfecs::ComponentAccess::mutable::<component::Appearance>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody, mut component::Appearance>));
 
     let mut view = container.lock_view_for_object(&view_desc, object_index);
     let (transform, rigid_body, appearance) = nalfecs::container_get!(
@@ -413,11 +399,9 @@ async fn parallel_add_remove_through_container() {
     assert_eq!(modifier_one_count, TOTAL_ITEMS);
     assert_eq!(modifier_two_count, TOTAL_ITEMS);
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<String>(),
-        nalfecs::ComponentAccess::immutable::<component::RigidBody>(),
-        nalfecs::ComponentAccess::immutable::<component::Appearance>(),
-    ]);
+    let view_desc = container.view_descriptor(
+        nalfecs::type_descriptors!(<String, component::RigidBody, component::Appearance>),
+    );
     {
         let mut view = container.lock_view(&view_desc);
         let mut checked = 0;
@@ -476,10 +460,9 @@ async fn modify_some_components(
 ) -> usize {
     match component_to_modify {
         ComponentToModify::RigidBody => {
-            let view_desc = container.view_descriptor(&[
-                nalfecs::ComponentAccess::immutable::<component::Transform>(),
-                nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-            ]);
+            let view_desc = container.view_descriptor(
+                nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
+            );
 
             let mut view = container.lock_view(&view_desc);
             let iter = nalfecs::container_iter!(
@@ -496,10 +479,9 @@ async fn modify_some_components(
             modified_count
         }
         ComponentToModify::Appearance => {
-            let view_desc = container.view_descriptor(&[
-                nalfecs::ComponentAccess::immutable::<component::Transform>(),
-                nalfecs::ComponentAccess::mutable::<component::Appearance>(),
-            ]);
+            let view_desc = container.view_descriptor(
+                nalfecs::type_descriptors!(<component::Transform, mut component::Appearance>),
+            );
 
             let mut view = container.lock_view(&view_desc);
             let iter = nalfecs::container_iter!(
@@ -518,6 +500,9 @@ async fn modify_some_components(
     }
 }
 
+/// The same component type twice under different names: the macro cannot
+/// tell (the same name twice is a compile error), so the view descriptor
+/// panics instead of deadlocking.
 #[test]
 #[should_panic(expected = "already part of the view")]
 fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
@@ -525,15 +510,14 @@ fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
     struct RigidBox {
         transform: component::Transform,
     }
+    type SameTransform = component::Transform;
 
     let container = nalfecs::Container::new([
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    let _ = container.view_descriptor(&[
-        nalfecs::ComponentAccess::mutable::<component::Transform>(),
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-    ]);
+    let _ = container
+        .view_descriptor(nalfecs::type_descriptors!(<mut component::Transform, SameTransform>));
 }
 
 #[test]
@@ -632,10 +616,9 @@ fn iterating_component_set_exposes_object_index() {
         }
     });
 
-    let view_desc = container.view_descriptor(&[
-        nalfecs::ComponentAccess::immutable::<component::Transform>(),
-        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
-    ]);
+    let view_desc = container.view_descriptor(
+        nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
+    );
 
     let mut view = container.lock_view(&view_desc);
     let iter = nalfecs::container_iter!(

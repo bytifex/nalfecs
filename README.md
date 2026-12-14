@@ -23,7 +23,9 @@ same ones) at the same time.
   next access. Neither queuing nor ending a scope ever waits, so changes can be
   queued while iterating.
 - **Compile-time safety.** Component references cannot outlive their locks or
-  alias each other: the borrow checker rejects it.
+  alias each other: the borrow checker rejects it. A view's component list is
+  part of its type, so a macro whose list does not match the view's does not
+  compile.
 - **No silent deadlocks.** Locks are taken in a fixed order, so threads cannot
   deadlock each other, and a thread that would deadlock itself panics instead.
 - **Async and web support.** Scopes end without waiting for locks or spawning

@@ -1,15 +1,20 @@
+use std::marker::PhantomData;
+
 use crate::{
     ObjectContainerIndex,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     object_container_index::ContainerId,
 };
 
-/// Which components a view locks, and how, in which object types.
+/// Which components a view locks, and how, in which object types. `L` is its
+/// component list (see [`ComponentList`](crate::ComponentList)), which the
+/// views of it share.
 ///
-/// Made by [`Container::view_descriptor`](crate::Container::view_descriptor),
-/// and only usable with that container (and its clones). Make it once and
-/// reuse it.
-pub struct ComponentViewDescriptor {
+/// Made by [`Container::view_descriptor`](crate::Container::view_descriptor)
+/// for that container (and its clones). Make it once and reuse it: another
+/// `Container` can use it too, but has to work out which of its object types
+/// it covers each time.
+pub struct ComponentViewDescriptor<L> {
     container_id: ContainerId,
     /// Whether no component is written.
     read_only: bool,
@@ -21,9 +26,10 @@ pub struct ComponentViewDescriptor {
         ComponentViewDescriptorForObjectContainer,
     )>,
     number_of_components: usize,
+    _list: PhantomData<fn() -> L>,
 }
 
-impl ComponentViewDescriptor {
+impl<L> ComponentViewDescriptor<L> {
     pub(crate) fn new(
         container_id: ContainerId,
         read_only: bool,
@@ -40,6 +46,7 @@ impl ComponentViewDescriptor {
             writes_tracked,
             view_descriptors,
             number_of_components,
+            _list: PhantomData,
         }
     }
 

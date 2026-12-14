@@ -1,4 +1,4 @@
-use crate::{__private::ComponentAccessType, ComponentAccess};
+use crate::{__private::ComponentAccessType, component_access::ComponentAccess};
 
 /// A component of an object type, by its position in the struct's fields.
 pub type ComponentContainerId = u16;

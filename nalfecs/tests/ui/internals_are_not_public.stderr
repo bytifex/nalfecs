@@ -9,7 +9,7 @@ error[E0432]: unresolved import `nalfecs::ComponentAccessType`
 help: a similar name exists in the module
   |
 1 - use nalfecs::ComponentAccessType;
-1 + use nalfecs::ComponentAccess;
+1 + use nalfecs::component_access_type;
   |
 
 error[E0432]: unresolved import `nalfecs::ComponentContainerGuard`

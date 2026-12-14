@@ -8,7 +8,9 @@
 //!   `internals_are_not_public`),
 //! - bad `#[nalfecs::object]` input is a compile error (`duplicate_*`,
 //!   `invalid_container_name`, `object_with_lifetime`,
-//!   `container_is_as_private_as_the_object`).
+//!   `container_is_as_private_as_the_object`),
+//! - a macro's component list must match its view's, and removal
+//!   subscriptions only read (`view_list*`, `removed_objects_are_read_only`).
 //!
 //! The recorded errors depend on the compiler's wording, so CI runs this test
 //! with one pinned Rust version. After changing it, or a message, regenerate

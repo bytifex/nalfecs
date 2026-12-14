@@ -312,12 +312,16 @@ fn change_and_set_record_the_change() {
     assert_eq!(changed_positions(&container, last).0, [100, 101]);
 }
 
+/// The component lists of the views below.
+type ReadPos = nalfecs::component_list!(<changed Pos>);
+type WritePos = nalfecs::component_list!(<track mut Pos>);
+
 /// Lists the `Pos` of the balls whose `Pos` changed after `since`, through
 /// `read` (a `<changed Pos>` view descriptor), sorted, and returns the tick
 /// to pass next time.
 fn list_changed(
     container: &Container,
-    read: &nalfecs::ComponentViewDescriptor,
+    read: &nalfecs::ComponentViewDescriptor<ReadPos>,
     since: ChangeTick,
 ) -> (Vec<i32>, ChangeTick) {
     let mut view = container.lock_view(read).with_since(since);
@@ -332,7 +336,7 @@ fn list_changed(
 /// `<track mut Pos>` view descriptor).
 fn set_position(
     container: &Container,
-    write: &nalfecs::ComponentViewDescriptor,
+    write: &nalfecs::ComponentViewDescriptor<WritePos>,
     index: ObjectIndex,
     value: i32,
 ) {

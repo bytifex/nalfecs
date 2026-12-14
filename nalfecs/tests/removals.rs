@@ -193,17 +193,6 @@ fn objects_removed_before_their_add_was_applied_are_not_received() {
 }
 
 #[test]
-#[should_panic(expected = "subscriptions to removals take a read-only view descriptor")]
-fn a_view_descriptor_that_writes_panics() {
-    let world = World::new();
-    let _ = world.container.subscribe_to_removals(
-        &world
-            .container
-            .view_descriptor(type_descriptors!(<mut Pos>)),
-    );
-}
-
-#[test]
 fn recv_waits_for_the_next_removal() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

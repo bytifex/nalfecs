@@ -1,8 +1,6 @@
 //! Objects with generic parameters: every instantiation is its own object
 //! type, with its own object container.
 
-use nalfecs::ComponentAccess;
-
 #[derive(Debug, PartialEq)]
 pub struct Pos<T>(pub T);
 
@@ -72,10 +70,7 @@ fn each_instantiation_has_its_own_objects() {
     // `u8` is a component of both.
     assert_eq!(container.component_iter::<u8, _>(|iter| iter.count()), 3);
 
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<Pos<f32>>(),
-        ComponentAccess::mutable::<u8>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos<f32>, mut u8>));
     {
         let mut view = container.lock_view(&view_desc);
         let floats: Vec<_> = nalfecs::container_iter!(<Pos<f32>, mut u8>, &mut view)
@@ -111,10 +106,7 @@ fn bounds_where_clauses_and_const_parameters() {
             .unwrap()
     });
 
-    let view_desc = container.view_descriptor(&[
-        ComponentAccess::immutable::<String>(),
-        ComponentAccess::immutable::<[u8; 3]>(),
-    ]);
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<String, [u8; 3]>));
     let mut view = container.lock_view_for_object(&view_desc, index);
     let found = nalfecs::container_get!(<String, [u8; 3]>, &mut view, index)
         .map(|(a, cells)| (a.clone(), *cells));
