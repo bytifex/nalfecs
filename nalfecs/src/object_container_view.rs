@@ -4,7 +4,8 @@ use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
 use crate::{
     __private::{self, ComponentAccessType, LockMode, ObjectPositions},
-    ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer,
+    ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
+    ObjectIndexInObjectContainer, TrackedComponents,
     lock_tracking::HeldView,
 };
 
@@ -70,6 +71,11 @@ pub struct ObjectContainerView<'a> {
     objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
     /// `None` for an optional component this object type does not have.
     component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
+    /// The tick of the view: changes made through it are recorded with it.
+    change_tick: ChangeTick,
+    /// The tick `changed` and `added` entries compare against: they select
+    /// what changed, or was added, after it.
+    since: ChangeTick,
     _held_view: HeldView,
 }
 
@@ -83,8 +89,31 @@ impl<'a> ObjectContainerView<'a> {
             object_container_index,
             objects,
             component_containers,
+            change_tick: ChangeTick::START,
+            since: ChangeTick::START,
             _held_view: HeldView::new(),
         }
+    }
+
+    pub(crate) fn set_change_tick(&mut self, change_tick: ChangeTick) {
+        self.change_tick = change_tick;
+    }
+
+    pub(crate) fn set_since(&mut self, since: ChangeTick) {
+        self.since = since;
+    }
+
+    /// The tick of the view, see
+    /// [`ComponentView::change_tick`](crate::ComponentView::change_tick).
+    pub fn change_tick(&self) -> ChangeTick {
+        self.change_tick
+    }
+
+    /// The tick `changed` and `added` entries compare against: they select
+    /// what changed, or was added, after it.
+    /// See [`ComponentView::with_since`](crate::ComponentView::with_since).
+    pub fn since(&self) -> ChangeTick {
+        self.since
     }
 
     /// The object type (object container) this part of the view is in.
@@ -110,6 +139,12 @@ impl<'a> ObjectContainerView<'a> {
     /// The object at each position of the component containers.
     pub fn object_indices(&self) -> &[ObjectIndexInObjectContainer] {
         self.objects.indices()
+    }
+
+    /// For each position of the component containers, whether its object was
+    /// added after `since` (see [`ChangeTick`]).
+    pub fn added_since(&self, since: ChangeTick) -> impl Iterator<Item = bool> + '_ {
+        self.objects.added_since(since)
     }
 
     /// The position of the object at `index` in the component containers, if
@@ -154,14 +189,23 @@ impl<'a> ObjectContainerView<'a> {
     /// it is a `T` locked for writing. `None` also for an optional component
     /// this object type does not have. Only one at a time; use
     /// [`ObjectContainerView::split`] for several.
+    ///
+    /// # Panics
+    ///
+    /// If the component is change-tracked: it can only be written through
+    /// the accessors of [`Mut`](crate::Mut).
+    #[track_caller]
     pub fn component_container_mut<T: 'static>(
         &mut self,
         index: usize,
     ) -> Option<&mut ComponentContainer<T>> {
-        self.component_containers
+        let container = self
+            .component_containers
             .get_mut(index)?
             .as_mut()?
-            .as_mutable()
+            .as_mutable::<T>()?;
+        assert_not_tracked(container);
+        Some(container)
     }
 
     /// Like [`ObjectContainerView::component_container_mut`], but panics
@@ -182,6 +226,7 @@ impl<'a> ObjectContainerView<'a> {
         ComponentContainerSplitter {
             objects: &self.objects,
             guards: self.component_containers.iter_mut().enumerate(),
+            change_tick: self.change_tick,
         }
     }
 }
@@ -191,6 +236,8 @@ impl<'a> ObjectContainerView<'a> {
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
     guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
+    /// The tick of the view.
+    change_tick: ChangeTick,
 }
 
 impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
@@ -202,6 +249,12 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
     /// See [`ObjectContainerView::position_of`].
     pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
         self.objects.position_of(index)
+    }
+
+    /// See [`ObjectContainerView::added_since`]. Borrows the view, not the
+    /// splitter.
+    pub fn added_since(&self, since: ChangeTick) -> impl Iterator<Item = bool> + use<'b> {
+        self.objects.added_since(since)
     }
 
     /// The next component of the view, which must be a `T` locked for
@@ -230,10 +283,32 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
     /// # Panics
     ///
     /// If it is not, if it is an optional component this object type does
-    /// not have (use [`Self::next_optional_mutable`]), or if there are no
-    /// more components.
+    /// not have (use [`Self::next_optional_mutable`]), if it is change-tracked
+    /// (use [`Self::next_tracked_mutable`]), or if there are no more
+    /// components.
     #[track_caller]
     pub fn next_mutable<T: 'static>(&mut self) -> &'b mut ComponentContainer<T> {
+        let (index, guard) = self.next_guard();
+        let Some(guard) = guard else {
+            missing_component::<T>(index)
+        };
+        let container = guard
+            .as_mutable()
+            .unwrap_or_else(|| wrong_component_type::<T>(index, true));
+        assert_not_tracked(container);
+        container
+    }
+
+    /// The next component of the view, which must be a `T` locked for
+    /// writing, through [`Mut`](crate::Mut)s: the only way to write a
+    /// change-tracked component, and they record the changes. For components
+    /// that are not change-tracked, they just write.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Self::next_mutable`].
+    #[track_caller]
+    pub fn next_tracked_mutable<T: 'static>(&mut self) -> TrackedComponents<'b, T> {
         let (index, guard) = self.next_guard();
         let Some(guard) = guard else {
             missing_component::<T>(index)
@@ -241,6 +316,27 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
         guard
             .as_mutable()
             .unwrap_or_else(|| wrong_component_type::<T>(index, true))
+            .tracked_mut(self.change_tick)
+    }
+
+    /// Like [`Self::next_tracked_mutable`], or `None` if it is an optional
+    /// component this object type does not have.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Self::next_optional_mutable`].
+    #[track_caller]
+    pub fn next_optional_tracked_mutable<T: 'static>(
+        &mut self,
+    ) -> Option<TrackedComponents<'b, T>> {
+        let (index, guard) = self.next_guard();
+        let guard = guard.as_mut()?;
+        Some(
+            guard
+                .as_mutable()
+                .unwrap_or_else(|| wrong_component_type::<T>(index, true))
+                .tracked_mut(self.change_tick),
+        )
     }
 
     /// The next component of the view, which must be a `T` locked for
@@ -269,17 +365,18 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
     ///
     /// # Panics
     ///
-    /// If it is not a `T` locked for writing, or if there are no more
+    /// If it is not a `T` locked for writing, if it is change-tracked (use
+    /// [`Self::next_optional_tracked_mutable`]), or if there are no more
     /// components.
     #[track_caller]
     pub fn next_optional_mutable<T: 'static>(&mut self) -> Option<&'b mut ComponentContainer<T>> {
         let (index, guard) = self.next_guard();
         let guard = guard.as_mut()?;
-        Some(
-            guard
-                .as_mutable()
-                .unwrap_or_else(|| wrong_component_type::<T>(index, true)),
-        )
+        let container = guard
+            .as_mutable()
+            .unwrap_or_else(|| wrong_component_type::<T>(index, true));
+        assert_not_tracked(container);
+        Some(container)
     }
 
     #[track_caller]
@@ -288,6 +385,18 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
             .next()
             .unwrap_or_else(|| panic!("the view has fewer components than requested"))
     }
+}
+
+/// Tracked components can only be written through `Mut`, which records the
+/// changes: a plain `&mut` would let writes go unrecorded.
+#[track_caller]
+fn assert_not_tracked<T>(container: &ComponentContainer<T>) {
+    assert!(
+        !container.is_tracked(),
+        "nalfecs: `{}` is change-tracked in this object type, so it can only be written through \
+         `Mut::change` and `Mut::set`: request it as `track mut`",
+        std::any::type_name::<T>()
+    );
 }
 
 #[track_caller]

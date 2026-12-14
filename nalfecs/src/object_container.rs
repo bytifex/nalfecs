@@ -4,7 +4,7 @@ use parking_lot::RwLock;
 
 use crate::{
     __private::{
-        ComponentAccessType, ComponentContainerGuard, ComponentContainerId, LockMode,
+        ChangeTicks, ComponentAccessType, ComponentContainerGuard, ComponentContainerId, LockMode,
         ObjectIndices, ObjectPositions, PendingQueue, Token,
     },
     Object, WouldBlock,
@@ -54,7 +54,12 @@ pub trait ObjectContainer: Any + Send + Sync {
     /// is [`LockMode::Try`] and a lock is held; the operations then stay
     /// queued.
     #[doc(hidden)]
-    fn apply_pending(&self, token: &Token, mode: LockMode) -> Result<(), WouldBlock>;
+    fn apply_pending(
+        &self,
+        token: &Token,
+        mode: LockMode,
+        change_ticks: &ChangeTicks,
+    ) -> Result<(), WouldBlock>;
 }
 
 /// Implemented by the container generated for the object `T`. Used as a

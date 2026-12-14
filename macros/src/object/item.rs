@@ -2,12 +2,19 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 /// The struct `#[nalfecs::object]` is applied to. Each field is a component.
-pub struct Item(syn::ItemStruct);
+pub struct Item {
+    /// Without the `#[track_changes]` attributes, which are only for this
+    /// macro.
+    item: syn::ItemStruct,
+    /// For each field, whether it is marked `#[track_changes]`.
+    tracked: Vec<bool>,
+}
 
 impl syn::parse::Parse for Item {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         let span = input.span();
-        let item_struct: syn::ItemStruct = input.parse()?;
+        let mut item_struct: syn::ItemStruct = input.parse()?;
+        let tracked = take_track_changes_attributes(&mut item_struct)?;
 
         if let Some(lifetime) = item_struct.generics.lifetimes().next() {
             return Err(syn::Error::new_spanned(
@@ -21,7 +28,10 @@ impl syn::parse::Parse for Item {
                 span,
                 "expected at least one field (component)",
             )),
-            syn::Fields::Named(_) => Ok(Item(item_struct)),
+            syn::Fields::Named(_) => Ok(Item {
+                item: item_struct,
+                tracked,
+            }),
             _ => Err(syn::Error::new(span, "expected struct with named fields")),
         }
     }
@@ -31,7 +41,7 @@ impl Item {
     /// The struct itself, its object container, and the trait implementations
     /// connecting them to nalfecs.
     pub fn to_tokens(&self, krate: &TokenStream, container_name: &syn::Ident) -> TokenStream {
-        let item = &self.0;
+        let item = &self.item;
         let item_name = &item.ident;
         // The container is as visible as the objects it stores.
         let vis = &item.vis;
@@ -49,6 +59,15 @@ impl Item {
             .map(|field| format_ident!("{}_container", field))
             .collect();
         let types: Vec<&syn::Type> = item.fields.iter().map(|field| &field.ty).collect();
+        let empty_containers = self.tracked.iter().map(|&tracked| {
+            if tracked {
+                quote! { #krate::__private::Sealed::new(
+                    #krate::__private::parking_lot::RwLock::new(#krate::ComponentContainer::tracked()),
+                ) }
+            } else {
+                quote! { ::core::default::Default::default() }
+            }
+        });
         let ids = 0..fields.len() as u16;
 
         // The container has the generic parameters of the object:
@@ -91,6 +110,8 @@ impl Item {
             locked,
             id,
             access,
+            tick,
+            change_ticks,
         ] = [
             "container",
             "token",
@@ -101,6 +122,8 @@ impl Item {
             "locked",
             "id",
             "access",
+            "tick",
+            "change_ticks",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -162,7 +185,7 @@ impl Item {
                         objects: #default::default(),
                         indices: #default::default(),
                         pending: #default::default(),
-                        #(#containers: #default::default(),)*
+                        #(#containers: #empty_containers,)*
                     }
                 }
             }
@@ -207,8 +230,13 @@ impl Item {
                         &mut self.objects
                     }
 
-                    fn push_components(&mut self, #token: &#private::Token, #object: #item_type) {
-                        #(self.#containers.__push(#token, #object.#fields);)*
+                    fn push_components(
+                        &mut self,
+                        #token: &#private::Token,
+                        #object: #item_type,
+                        #tick: #krate::ChangeTick,
+                    ) {
+                        #(self.#containers.__push(#token, #object.#fields, #tick);)*
                     }
 
                     fn swap_remove_components(&mut self, #token: &#private::Token, #position: usize) -> #item_type {
@@ -244,12 +272,15 @@ impl Item {
                         &self,
                         #token: &#private::Token,
                         #mode: #private::LockMode,
+                        #change_ticks: &#private::ChangeTicks,
                     ) -> #result<(), #krate::WouldBlock> {
                         if self.pending.is_empty() {
                             return #result::Ok(());
                         }
                         let mut #locked = __NalfecsLocked::lock(self, #token, #mode).ok_or(#krate::WouldBlock)?;
-                        let #removed = self.pending.apply(#token, &self.indices, &mut #locked);
+                        // Taken once every lock is held (see `ChangeTick`).
+                        let #tick = #change_ticks.next(#token);
+                        let #removed = self.pending.apply(#token, &self.indices, &mut #locked, #tick);
                         // Their destructors run without holding the locks.
                         ::core::mem::drop(#locked);
                         ::core::mem::drop(#removed);
@@ -269,4 +300,33 @@ impl Item {
             };
         }
     }
+}
+
+/// Removes the `#[track_changes]` attributes from the fields of `item`, and
+/// returns which fields had one.
+fn take_track_changes_attributes(item: &mut syn::ItemStruct) -> syn::Result<Vec<bool>> {
+    item.fields
+        .iter_mut()
+        .map(|field| {
+            let mut tracked = false;
+            let mut error = None;
+            field.attrs.retain(|attribute| {
+                if !attribute.path().is_ident("track_changes") {
+                    return true;
+                }
+                if attribute.meta.require_path_only().is_err() {
+                    error.get_or_insert(syn::Error::new_spanned(
+                        attribute,
+                        "`#[track_changes]` takes no arguments",
+                    ));
+                }
+                tracked = true;
+                false
+            });
+            match error {
+                Some(error) => Err(error),
+                None => Ok(tracked),
+            }
+        })
+        .collect()
 }

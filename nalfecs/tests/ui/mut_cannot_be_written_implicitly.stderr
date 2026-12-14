@@ -1,0 +1,23 @@
+error[E0594]: cannot assign to data in dereference of `Mut<'_, Pos>`
+  --> tests/ui/mut_cannot_be_written_implicitly.rs:14:9
+   |
+14 |         pos.0 += 1;
+   |         ^^^^^^^^^^ cannot assign
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Mut<'_, Pos>`
+
+error[E0594]: cannot assign to data in dereference of `Mut<'_, Pos>`
+  --> tests/ui/mut_cannot_be_written_implicitly.rs:15:9
+   |
+15 |         *pos = Pos(0);
+   |         ^^^^^^^^^^^^^ cannot assign
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Mut<'_, Pos>`
+
+error[E0596]: cannot borrow data in dereference of `Mut<'_, Pos>` as mutable
+  --> tests/ui/mut_cannot_be_written_implicitly.rs:16:27
+   |
+16 |         let _: &mut Pos = &mut pos;
+   |                           ^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Mut<'_, Pos>`

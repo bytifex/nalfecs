@@ -13,5 +13,6 @@ fn main() {
         object_container,
         &token,
         nalfecs::__private::LockMode::Wait,
+        &nalfecs::__private::ChangeTicks::default(),
     );
 }

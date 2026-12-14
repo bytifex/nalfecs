@@ -26,7 +26,7 @@ pub fn type_descriptors(input: TokenStream) -> TokenStream {
     let components = syn::parse_macro_input!(input as Components);
 
     let krate = crate::crate_path::nalfecs();
-    let accesses = components.0.iter().map(|access| {
+    let accesses = components.entries.iter().map(|access| {
         let ty = &access.ty;
         let access_kind = if access.mutable {
             quote! { mutable }
@@ -51,16 +51,28 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
     let components = &input.components;
 
     let krate = crate::crate_path::nalfecs();
-    let [view, object_container_view, object_container_index, index] = locals([
+    let [
+        view,
+        object_container_view,
+        object_container_index,
+        index,
+        since,
+    ] = locals([
         "view",
         "object_container_view",
         "object_container_index",
         "index",
+        "since",
     ]);
     let check_count = components.check_count(&view);
     let split = components.split(&object_container_view);
-    let (zipped, pattern) = components.zip(&krate, Some(&index));
     let names = components.names();
+    let items = components.items(
+        &krate,
+        Some(&index),
+        &since,
+        quote! { (#krate::ObjectIndex::new(#object_container_index, *#index), #names) },
+    );
 
     quote! {
         {
@@ -68,10 +80,9 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
             #check_count
             #view.object_container_views_mut().flat_map(|#object_container_view| {
                 let #object_container_index = #object_container_view.object_container_index();
+                let #since = #object_container_view.since();
                 #split
-                #zipped.map(move |#pattern| {
-                    (#krate::ObjectIndex::new(#object_container_index, *#index), #names)
-                })
+                #items
             })
         }
     }
@@ -88,6 +99,23 @@ pub fn container_get(input: TokenStream) -> TokenStream {
             Err(error) => return error.into_compile_error().into(),
         };
     let components = &input.components;
+    let selecting = components
+        .entries
+        .iter()
+        .find_map(|access| access.changed)
+        .map(|span| (span, "changed"))
+        .or(components.added.map(|span| (span, "added")));
+    if let Some((span, keyword)) = selecting {
+        return syn::Error::new(
+            span,
+            format!(
+                "`{keyword}` selects which objects to iterate: use it in `container_iter!` or \
+                 `object_container_iter!`"
+            ),
+        )
+        .into_compile_error()
+        .into();
+    }
 
     let krate = crate::crate_path::nalfecs();
     let [
@@ -136,18 +164,19 @@ pub fn object_container_iter(input: TokenStream) -> TokenStream {
     let components = &input.components;
 
     let krate = crate::crate_path::nalfecs();
-    let [object_container_view] = locals(["object_container_view"]);
+    let [object_container_view, since] = locals(["object_container_view", "since"]);
     let check_count = components.check_count(&object_container_view);
     let split = components.split(&object_container_view);
-    let (zipped, pattern) = components.zip(&krate, None);
     let names = components.names();
+    let items = components.items(&krate, None, &since, quote! { (#names) });
 
     quote! {
         {
             let #object_container_view: &mut #krate::ObjectContainerView<'_> = #object_container_view_expr;
             #check_count
+            let #since = #object_container_view.since();
             #split
-            #zipped.map(move |#pattern| (#names))
+            #items
         }
     }
     .into()
@@ -172,13 +201,23 @@ impl Parse for Input {
     }
 }
 
-/// `<A, mut B>`, with an optional trailing comma.
+/// `<A, mut B>`, with an optional trailing comma, and optionally `added`
+/// among the entries.
 impl Parse for Components {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let open = input.parse::<Token![<]>()?;
         let mut components = Vec::new();
+        let mut added = None;
         while !input.peek(Token![>]) {
-            components.push(input.parse()?);
+            // `added::Type` is a path, not the keyword.
+            if input.peek(keyword::added) && !input.peek2(Token![::]) {
+                let keyword = input.parse::<keyword::added>()?;
+                if added.replace(keyword.span).is_some() {
+                    return Err(syn::Error::new(keyword.span, "`added` is listed twice"));
+                }
+            } else {
+                components.push(input.parse()?);
+            }
 
             // After a type: another one, or the end of the list.
             let lookahead = input.lookahead1();
@@ -196,8 +235,15 @@ impl Parse for Components {
                 "expected at least one component type, like `<A, mut B>`",
             ));
         }
-        Ok(Self(components))
+        Ok(Self {
+            entries: components,
+            added,
+        })
     }
+}
+
+mod keyword {
+    syn::custom_keyword!(added);
 }
 
 impl Input {
@@ -210,15 +256,21 @@ impl Input {
     }
 }
 
-/// The component types of a macro call, like `<A, mut B>`, and the code
+/// The entries of a macro call, like `<added, A, mut B>`, and the code
 /// handling them. Component `i` is taken from the local `container_i` and
 /// bound to the local `component_i`.
-struct Components(Vec<AccessType>);
+struct Components {
+    /// The components, in view descriptor order.
+    entries: Vec<AccessType>,
+    /// `added`: only objects added after the view's `since` tick.
+    /// Where it was written, for errors. It is not a component.
+    added: Option<proc_macro2::Span>,
+}
 
 impl Components {
     /// Panics if the view was made for a different number of components.
     fn check_count(&self, view: &syn::Ident) -> TokenStream2 {
-        let count = self.0.len();
+        let count = self.entries.len();
         quote! {
             ::core::assert_eq!(
                 #view.number_of_components(),
@@ -238,14 +290,16 @@ impl Components {
     /// ```
     fn split(&self, object_container_view: &syn::Ident) -> TokenStream2 {
         let [containers] = locals(["containers"]);
-        let takes = self.0.iter().enumerate().map(|(i, access)| {
+        let takes = self.entries.iter().enumerate().map(|(i, access)| {
             let container = indexed_local("container", i);
             let ty = &access.ty;
-            let next = match (access.optional, access.mutable) {
-                (false, false) => quote! { next_immutable },
-                (false, true) => quote! { next_mutable },
-                (true, false) => quote! { next_optional_immutable },
-                (true, true) => quote! { next_optional_mutable },
+            let next = match (access.optional, access.mutable, access.tracked) {
+                (false, false, _) => quote! { next_immutable },
+                (false, true, false) => quote! { next_mutable },
+                (false, true, true) => quote! { next_tracked_mutable },
+                (true, false, _) => quote! { next_optional_immutable },
+                (true, true, false) => quote! { next_optional_mutable },
+                (true, true, true) => quote! { next_optional_tracked_mutable },
             };
             quote! { let #container = #containers.#next::<#ty>(); }
         });
@@ -255,52 +309,76 @@ impl Components {
         }
     }
 
-    /// Zips the components, optionally preceded by the object indices.
-    /// Returns the iterator and the pattern of its items:
+    /// The iterator over the objects: zips the components, optionally
+    /// preceded by the object indices, and maps every object to `item`.
+    /// `changed` components, and `added`, also zip whether they changed (or
+    /// the object was added) after the local `since`, and only objects where
+    /// all of them did are kept:
     ///
     /// ```text
-    /// containers.object_indices().iter().zip(container_0.iter().zip(container_1.iter_mut()))
-    /// (index, (component_0, component_1))
+    /// containers.object_indices().iter()
+    ///     .zip(container_0.iter().zip(container_1.iter_mut()))
+    ///     .map(move |(index, (component_0, component_1))| item)
     /// ```
-    fn zip(
+    fn items(
         &self,
         krate: &TokenStream2,
         index: Option<&syn::Ident>,
-    ) -> (TokenStream2, TokenStream2) {
-        let [containers] = locals(["containers"]);
-        let indices = index.map(|index| {
-            (
+        since: &syn::Ident,
+        item: TokenStream2,
+    ) -> TokenStream2 {
+        let [containers, present] = locals(["containers", "present"]);
+        let mut parts: Vec<(TokenStream2, syn::Ident)> = Vec::new();
+        let mut changed_flags = Vec::new();
+        if self.added.is_some() {
+            let [added] = locals(["added"]);
+            parts.push((quote! { #containers.added_since(#since) }, added.clone()));
+            changed_flags.push(added);
+        }
+        if let Some(index) = index {
+            parts.push((
                 quote! { #containers.object_indices().iter() },
-                quote! { #index },
-            )
-        });
-        let components = self.0.iter().enumerate().map(|(i, access)| {
+                index.clone(),
+            ));
+        }
+        for (i, access) in self.entries.iter().enumerate() {
             let container = indexed_local("container", i);
-            let component = indexed_local("component", i);
-            let iter = if access.mutable {
-                quote! { iter_mut }
-            } else {
-                quote! { iter }
-            };
-            let iterator = if access.optional {
+            let iterator = match (access.optional, access.tracked, access.mutable) {
+                // `Mut`s, which record the writes.
+                (false, true, _) => quote! { ::core::iter::IntoIterator::into_iter(#container) },
+                (false, false, true) => quote! { #container.iter_mut() },
+                (false, false, false) => quote! { #container.iter() },
                 // `Option<&A>` for every object, `None` if the object type
                 // does not have the component.
-                let [present] = locals(["present"]);
-                quote! {
-                    #krate::__private::OptionalComponents::new(
-                        #container.map(|#present| #present.#iter()),
-                        #containers.object_indices().len(),
-                    )
+                (true, tracked, mutable) => {
+                    let iterate = match (tracked, mutable) {
+                        (true, _) => quote! { ::core::iter::IntoIterator::into_iter },
+                        (false, true) => quote! { |#present| #present.iter_mut() },
+                        (false, false) => quote! { |#present| #present.iter() },
+                    };
+                    quote! {
+                        #krate::__private::OptionalComponents::new(
+                            #container.map(#iterate),
+                            #containers.object_indices().len(),
+                        )
+                    }
                 }
-            } else {
-                quote! { #container.#iter() }
             };
-            (iterator, quote! { #component })
-        });
+            parts.push((iterator, indexed_local("component", i)));
 
-        indices
+            if access.changed.is_some() {
+                let flag = indexed_local("changed", i);
+                parts.push((
+                    quote! { #krate::__private::changed_flags(#container, #since) },
+                    flag.clone(),
+                ));
+                changed_flags.push(flag);
+            }
+        }
+
+        let (zipped, pattern) = parts
             .into_iter()
-            .chain(components)
+            .map(|(iterator, name)| (iterator, quote! { #name }))
             .rev()
             .reduce(|(zipped, pattern), (iterator, name)| {
                 (
@@ -308,20 +386,34 @@ impl Components {
                     quote! { (#name, #pattern) },
                 )
             })
-            .expect("there is at least one component")
+            .expect("there is at least one component");
+
+        if changed_flags.is_empty() {
+            quote! { #zipped.map(move |#pattern| #item) }
+        } else {
+            quote! {
+                #zipped.filter_map(move |#pattern| {
+                    if #(#changed_flags)&&* {
+                        ::core::option::Option::Some(#item)
+                    } else {
+                        ::core::option::Option::None
+                    }
+                })
+            }
+        }
     }
 
     /// `component_0, component_1,`
     fn names(&self) -> TokenStream2 {
-        let names = (0..self.0.len()).map(|i| indexed_local("component", i));
+        let names = (0..self.entries.len()).map(|i| indexed_local("component", i));
         quote! { #(#names,)* }
     }
 
     /// `container_0.get(position)?, container_1.get_mut(position)?,`, and
     /// `container_2.and_then(|present| present.get(position)),` for an
-    /// optional component.
+    /// optional component. A `track mut` component's `get_mut` gives a `Mut`.
     fn gets(&self, position: &syn::Ident) -> TokenStream2 {
-        let gets = self.0.iter().enumerate().map(|(i, access)| {
+        let gets = self.entries.iter().enumerate().map(|(i, access)| {
             let container = indexed_local("container", i);
             let get = if access.mutable {
                 quote! { get_mut }

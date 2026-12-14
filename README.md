@@ -33,6 +33,10 @@ same ones) at the same time.
   finds nothing once it is removed, even if its slot is reused.
 - **Optional components.** `<Position, ?Velocity>` covers every object with a
   position, and yields `Option<&Velocity>`, `None` for those without one.
+- **Change detection.** Mark a component `#[track_changes]`, and
+  `<changed Position>` iterates only the objects whose position changed since
+  your last look, and `<added, Position>` only the objects added since.
+  Untracked components cost nothing extra.
 - **Generic objects.** `Ball<T>` works; each instantiation is its own object
   type.
 

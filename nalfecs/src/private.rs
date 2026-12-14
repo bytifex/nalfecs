@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::ObjectIndexInObjectContainer;
+use crate::{ChangeTick, ComponentContainer, ObjectIndexInObjectContainer};
 
 pub use crate::{
-    component_access_type::ComponentAccessType,
+    change_tick::ChangeTicks, component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
     object_container_view::ComponentContainerGuard, object_positions::ObjectPositions,
 };
@@ -87,6 +87,26 @@ impl<I: Iterator> Iterator for OptionalComponents<I> {
     }
 }
 
+/// For each object, whether its `T` component changed after `since`: for
+/// the `changed` components of `container_iter!` and `object_container_iter!`.
+///
+/// # Panics
+///
+/// If `container` is not tracked.
+#[track_caller]
+pub fn changed_flags<T>(
+    container: &ComponentContainer<T>,
+    since: ChangeTick,
+) -> impl Iterator<Item = bool> + '_ {
+    container.changed_since(since).unwrap_or_else(|| {
+        panic!(
+            "nalfecs: `{}` is not change-tracked in this object type: mark its field \
+             `#[track_changes]` to request it as `changed`",
+            std::any::type_name::<T>()
+        )
+    })
+}
+
 /// Proof that the caller is nalfecs itself. Cannot be created outside the
 /// crate, and is only ever handed out by reference for the duration of a
 /// call, so it cannot be kept either.
@@ -106,6 +126,10 @@ impl Token {
 pub struct Sealed<T>(T);
 
 impl<T> Sealed<T> {
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
     pub fn get(&self, _token: &Token) -> &T {
         &self.0
     }
@@ -167,7 +191,8 @@ pub trait LockedObjects<T> {
     fn positions(&mut self) -> &mut ObjectPositions;
 
     /// Pushes the components of `object` to the end of their containers.
-    fn push_components(&mut self, token: &Token, object: T);
+    /// Tracked components record that they changed at `tick`.
+    fn push_components(&mut self, token: &Token, object: T, tick: ChangeTick);
 
     /// Swap-removes the components at `position` and puts them back together.
     fn swap_remove_components(&mut self, token: &Token, position: usize) -> T;
@@ -255,13 +280,15 @@ impl<T> PendingQueue<T> {
         !self.has_operations.load(Ordering::Acquire)
     }
 
-    /// Applies every committed operation in order. Returns the removed
-    /// objects, to be dropped once the locks are released.
+    /// Applies every committed operation in order; added objects, and their
+    /// tracked components, are stamped with `tick`. Returns the removed objects, to be
+    /// dropped once the locks are released.
     pub fn apply(
         &self,
         token: &Token,
         indices: &ObjectIndices,
         locked: &mut impl LockedObjects<T>,
+        tick: ChangeTick,
     ) -> Vec<T> {
         let mut queue = self.queue.lock();
         self.has_operations.store(false, Ordering::Relaxed);
@@ -281,8 +308,8 @@ impl<T> PendingQueue<T> {
                         removed.push(object);
                     } else {
                         // Every component goes to the same position.
-                        locked.positions().__push(token, index);
-                        locked.push_components(token, object);
+                        locked.positions().__push(token, index, tick);
+                        locked.push_components(token, object, tick);
                     }
                 }
                 PendingOperation::Remove(index) => {
@@ -317,7 +344,7 @@ mod tests {
             &mut self.positions
         }
 
-        fn push_components(&mut self, _token: &Token, object: u32) {
+        fn push_components(&mut self, _token: &Token, object: u32, _tick: ChangeTick) {
             self.values.push(object);
         }
 
@@ -354,7 +381,11 @@ mod tests {
         for round in 0..3 {
             commit_adds(&queue, &indices, &[round, round + 10]);
             assert!(!queue.is_empty());
-            assert!(queue.apply(token, &indices, &mut stored).is_empty());
+            assert!(
+                queue
+                    .apply(token, &indices, &mut stored, ChangeTick::START)
+                    .is_empty()
+            );
             assert!(queue.is_empty());
         }
         assert_eq!(stored.values, [0, 10, 1, 11, 2, 12]);
@@ -376,7 +407,7 @@ mod tests {
         commit_adds(&queue, &indices, &[1, 2]);
         commit_adds(&queue, &indices, &[3]);
         commit_adds(&queue, &indices, &[4, 5]);
-        queue.apply(token, &indices, &mut stored);
+        queue.apply(token, &indices, &mut stored, ChangeTick::START);
         assert_eq!(stored.values, [1, 2, 3, 4, 5]);
     }
 
@@ -392,11 +423,11 @@ mod tests {
 
         // Moved into the empty queue, which applying shrinks.
         commit_adds(&queue, &indices, &large);
-        queue.apply(token, &indices, &mut stored);
+        queue.apply(token, &indices, &mut stored, ChangeTick::START);
         // Appended to a waiting operation; the large buffer is dropped.
         commit_adds(&queue, &indices, &[1]);
         commit_adds(&queue, &indices, &large);
-        queue.apply(token, &indices, &mut stored);
+        queue.apply(token, &indices, &mut stored, ChangeTick::START);
 
         assert_eq!(stored.values.len(), 2 * large.len() + 1);
         let capacities = kept_capacities(&queue);

@@ -1,0 +1,41 @@
+error: `#[track_changes]` takes no arguments
+ --> tests/ui/change_detection_misuse.rs:5:5
+  |
+5 |     #[track_changes(always)]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `changed` components are only read: write `changed A` (other components of the list can be `mut`)
+  --> tests/ui/change_detection_misuse.rs:10:49
+   |
+10 |     let _ = nalfecs::type_descriptors!(<changed mut Pos>);
+   |                                                 ^^^
+
+error: a `changed` component cannot be optional
+  --> tests/ui/change_detection_misuse.rs:11:42
+   |
+11 |     let _ = nalfecs::type_descriptors!(<?changed Pos>);
+   |                                          ^^^^^^^
+
+error: `track` is for written components: write `track mut A`
+  --> tests/ui/change_detection_misuse.rs:12:41
+   |
+12 |     let _ = nalfecs::type_descriptors!(<track Pos>);
+   |                                         ^^^^^
+
+error: `changed` selects which objects to iterate: use it in `container_iter!` or `object_container_iter!`
+  --> tests/ui/change_detection_misuse.rs:16:38
+   |
+16 |     let _ = nalfecs::container_get!(<changed Pos>, view, index);
+   |                                      ^^^^^^^
+
+error: `added` selects which objects to iterate: use it in `container_iter!` or `object_container_iter!`
+  --> tests/ui/change_detection_misuse.rs:20:38
+   |
+20 |     let _ = nalfecs::container_get!(<added, Pos>, view, index);
+   |                                      ^^^^^
+
+error: `added` is listed twice
+  --> tests/ui/change_detection_misuse.rs:21:53
+   |
+21 |     let _ = nalfecs::type_descriptors!(<added, Pos, added>);
+   |                                                     ^^^^^

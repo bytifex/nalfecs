@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    __private::{self, ComponentContainerGuard, LockMode, Token},
+    __private::{self, ChangeTicks, ComponentContainerGuard, LockMode, Token},
     ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
     Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
     ObjectContainerView, ObjectIndex, WouldBlock,
@@ -44,6 +44,8 @@ struct Inner {
     object_containers: Vec<Box<dyn ObjectContainer>>,
     /// The component types of each object container, in field order.
     component_type_ids: Vec<Vec<TypeId>>,
+    /// Hands out the ticks of change detection.
+    change_ticks: ChangeTicks,
 }
 
 impl Container {
@@ -94,6 +96,7 @@ impl Container {
             id: ContainerId::unique(),
             object_containers,
             component_type_ids,
+            change_ticks: ChangeTicks::default(),
         }))
     }
 
@@ -118,6 +121,10 @@ impl Container {
                 let container = as_any(&**container).downcast_ref::<T::Container>()?;
                 Some((self.index(position), container))
             })
+    }
+
+    pub(crate) fn change_ticks(&self) -> &ChangeTicks {
+        &self.0.change_ticks
     }
 
     /// The object container at `position`.
@@ -224,7 +231,7 @@ impl Container {
                     .expect("waiting for locks always gets them")
             })
             .collect();
-        ComponentView::new(views, view_desc.number_of_components())
+        self.view(views, view_desc)
     }
 
     /// Like [`Container::lock_view`], but fails instead of waiting if a lock
@@ -250,7 +257,7 @@ impl Container {
                     .ok_or(WouldBlock)
             })
             .collect::<Result<_, _>>()?;
-        Ok(ComponentView::new(views, view_desc.number_of_components()))
+        Ok(self.view(views, view_desc))
     }
 
     /// Like [`Container::lock_view`], but only locks the object container
@@ -278,7 +285,18 @@ impl Container {
                     .expect("waiting for locks always gets them")
             })
             .collect();
-        ComponentView::new(views, view_desc.number_of_components())
+        self.view(views, view_desc)
+    }
+
+    /// A view of `views`. Its tick is taken now that it holds all its locks
+    /// (see [`ChangeTick`](crate::ChangeTick)).
+    fn view<'a>(
+        &'a self,
+        views: Vec<ObjectContainerView<'a>>,
+        view_desc: &ComponentViewDescriptor,
+    ) -> ComponentView<'a> {
+        let tick = self.0.change_ticks.next(&Token::new());
+        ComponentView::new(views, view_desc.number_of_components(), tick)
     }
 
     /// Locks the part of a view in one object container. `None` only if
@@ -294,7 +312,7 @@ impl Container {
 
         // If the locks are busy, the view sees the objects without the
         // committed operations; a later access applies them.
-        let _ = container.apply_pending(token, LockMode::Try);
+        let _ = container.apply_pending(token, LockMode::Try, &self.0.change_ticks);
 
         // Shared, so views do not block each other; held by the view, so the
         // objects stay where they are.
@@ -484,7 +502,7 @@ impl Container {
         let token = &Token::new();
         self.for_each_object_container(|object_container| {
             object_container
-                .apply_pending(token, LockMode::Wait)
+                .apply_pending(token, LockMode::Wait, &self.0.change_ticks)
                 .expect("waiting for locks always gets them");
         });
     }
@@ -501,7 +519,7 @@ impl Container {
         let mut result = Ok(());
         self.for_each_object_container(|object_container| {
             if object_container
-                .apply_pending(token, LockMode::Try)
+                .apply_pending(token, LockMode::Try, &self.0.change_ticks)
                 .is_err()
             {
                 result = Err(WouldBlock);
