@@ -10,8 +10,8 @@ use crate::{
         RemovalSubscribers, Token,
     },
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
-    Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
-    ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
+    Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
+    ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
     component_list::{AccessList, ReadOnlyAccessList},
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
@@ -582,8 +582,7 @@ impl Container {
     }
 
     /// How many operations committed by deferred scopes wait to be applied
-    /// to the `T` objects: each add and each remove counts as one. `None` if
-    /// the container does not store `T` objects.
+    /// to the `T` objects: each add and each remove counts as one.
     ///
     /// They wait while a view holds the object type (see
     /// [Concurrency](crate#concurrency)). A count that keeps growing means a
@@ -601,19 +600,26 @@ impl Container {
     ///     let _ = deferred.add(Ball { position: Position(0.0) });
     /// });
     /// // The view holds the balls, so the add waits.
-    /// assert_eq!(container.pending_operations::<Ball>(), Some(1));
+    /// assert_eq!(container.pending_operations::<Ball>().unwrap(), 1);
     ///
     /// drop(view);
     /// container.apply_pending();
-    /// assert_eq!(container.pending_operations::<Ball>(), Some(0));
+    /// assert_eq!(container.pending_operations::<Ball>().unwrap(), 0);
     /// ```
-    pub fn pending_operations<T>(&self) -> Option<usize>
+    ///
+    /// # Errors
+    ///
+    /// [`MissingContainerForObjectType`] if the container has no object
+    /// container for `T`.
+    pub fn pending_operations<T>(&self) -> Result<usize, MissingContainerForObjectType<T>>
     where
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let (_, container) = self.object_container_for::<T>()?;
-        Some(container.pending(&Token::new()).len(&Token::new()))
+        let (_, container) = self
+            .object_container_for::<T>()
+            .ok_or_else(MissingContainerForObjectType::new)?;
+        Ok(container.pending(&Token::new()).len(&Token::new()))
     }
 
     /// Subscribes to the objects removed from the object types `view_desc`

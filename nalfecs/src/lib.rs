@@ -499,6 +499,7 @@ mod deferred;
 mod lock_tracking;
 #[cfg(all(test, nalfecs_loom))]
 mod loom_tests;
+mod missing_container_for_object_type;
 mod object;
 mod object_container;
 mod object_container_index;
@@ -521,6 +522,7 @@ pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
 pub use deferred::*;
+pub use missing_container_for_object_type::{MissingContainerForObjectType, ObjectNotAdded};
 /// Makes a struct an object: each of its named fields is a component.
 ///
 /// Generates, next to the struct:

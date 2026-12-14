@@ -130,7 +130,7 @@ fn add_remove_through_container() {
 }
 
 #[test]
-fn adding_an_object_without_its_container_returns_none() {
+fn adding_an_object_without_its_container_returns_an_error() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
     struct RigidBox {
         transform: component::Transform,
@@ -152,14 +152,14 @@ fn adding_an_object_without_its_container_returns_none() {
                 .add(RigidBox {
                     transform: transform()
                 })
-                .is_some()
+                .is_ok()
         );
         assert!(
             deferred
                 .add(RigidSphere {
                     transform: transform()
                 })
-                .is_none()
+                .is_err()
         );
     });
 }

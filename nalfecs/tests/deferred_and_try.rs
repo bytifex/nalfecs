@@ -174,6 +174,44 @@ fn remove_of_unknown_index_returns_false() {
     assert_eq!(pos_count(&container), 1);
 }
 
+/// Adding an object whose type the container does not store fails, and
+/// gives the object back.
+#[test]
+fn adding_an_object_type_the_container_does_not_store_fails() {
+    #[derive(Debug, PartialEq)]
+    pub struct Label(pub &'static str);
+
+    #[nalfecs::object(container_name = "SignContainer")]
+    pub struct Sign {
+        label: Label,
+    }
+
+    let container = container();
+    let error = container
+        .deferred(|deferred| {
+            deferred.add(Sign {
+                label: Label("exit"),
+            })
+        })
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Sign"),
+        "names the type: {error}"
+    );
+    assert!(format!("{error:?}").contains("Sign"));
+    // The cause, which is also the error's source.
+    let cause = error.cause();
+    assert!(cause.to_string().contains("no object container"));
+    let source = std::error::Error::source(&error).expect("has a source");
+    assert_eq!(source.to_string(), cause.to_string());
+    assert_eq!(error.object().label, Label("exit"));
+    assert_eq!(error.into_object().label, Label("exit"));
+    assert_eq!(container.pending_operations::<Bx>().unwrap(), 0);
+
+    // Counting its pending operations fails with the same cause.
+    assert_eq!(container.pending_operations::<Sign>(), Err(cause));
+}
+
 #[test]
 fn several_object_types_in_one_scope() {
     let container = container();
@@ -995,8 +1033,8 @@ fn pending_operations_are_counted_per_object_type() {
     }
 
     let container = container();
-    assert_eq!(container.pending_operations::<Bx>(), Some(0));
-    assert_eq!(container.pending_operations::<Unstored>(), None);
+    assert_eq!(container.pending_operations::<Bx>().unwrap(), 0);
+    assert!(container.pending_operations::<Unstored>().is_err());
 
     let boxes = container.view_descriptor(nalfecs::type_descriptors!(<Vel>));
     let view = container.lock_view(&boxes);
@@ -1007,11 +1045,11 @@ fn pending_operations_are_counted_per_object_type() {
         let _ = deferred.add(ball(3));
     });
     // The view holds the boxes, not the balls: their add was applied.
-    assert_eq!(container.pending_operations::<Bx>(), Some(3));
-    assert_eq!(container.pending_operations::<Ball>(), Some(0));
+    assert_eq!(container.pending_operations::<Bx>().unwrap(), 3);
+    assert_eq!(container.pending_operations::<Ball>().unwrap(), 0);
 
     drop(view);
     container.apply_pending();
-    assert_eq!(container.pending_operations::<Bx>(), Some(0));
+    assert_eq!(container.pending_operations::<Bx>().unwrap(), 0);
     assert_eq!(pos_count(&container), 2);
 }

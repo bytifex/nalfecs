@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use crate::{
     __private::{LockMode, PendingOperation, Token},
-    Container, Object, ObjectContainerFor, ObjectIndex,
+    Container, Object, ObjectContainerFor, ObjectIndex, ObjectNotAdded,
 };
 
 /// Queues adds and removes inside a [`Container::deferred`] or
@@ -90,16 +90,22 @@ impl<'c> Deferred<'c> {
 
     /// Queues `object` to be added and returns its index right away. The
     /// object becomes visible to views once the scope has ended and its
-    /// operations are applied. Returns `None` (dropping the object) if the
-    /// container has no object container for `T`.
-    #[must_use]
-    pub fn add<T>(&self, object: T) -> Option<ObjectIndex>
+    /// operations are applied.
+    ///
+    /// # Errors
+    ///
+    /// [`ObjectNotAdded`], which gives the object back, if the container has
+    /// no object container for `T`.
+    pub fn add<T>(&self, object: T) -> Result<ObjectIndex, ObjectNotAdded<T>>
     where
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let (object_container_index, object_container) =
-            self.container.object_container_for::<T>()?;
+        let Some((object_container_index, object_container)) =
+            self.container.object_container_for::<T>()
+        else {
+            return Err(ObjectNotAdded::new(object));
+        };
         let index = object_container
             .indices(&Token::new())
             .reserve(&Token::new());
@@ -108,7 +114,7 @@ impl<'c> Deferred<'c> {
             object_container_index.position,
             PendingOperation::Add(index, object),
         );
-        Some(ObjectIndex::new(object_container_index, index))
+        Ok(ObjectIndex::new(object_container_index, index))
     }
 
     /// Queues the removal of the object at `index`, which may also be an
