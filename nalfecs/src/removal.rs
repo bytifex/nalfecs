@@ -18,7 +18,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::{__private::Token, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
 
@@ -91,38 +91,65 @@ impl RemovalSubscribers {
         self.has_subscribers.store(true, Ordering::Release);
     }
 
+    /// Starts publishing a batch of applied removals, if there is any and
+    /// anyone to publish it to: called while the object container's locks
+    /// are still held. Until [`Publishing::publish`], the next batch cannot
+    /// be published, so batches arrive in the order they were applied, and
+    /// nobody can subscribe, so subscribers only receive the batches applied
+    /// after they subscribed.
+    pub fn start_publishing(&self, _token: &Token, any_removed: bool) -> Option<Publishing<'_>> {
+        // Without subscribers now, the batch is not published: a
+        // subscription made later comes after the batch was applied.
+        if !any_removed || !self.has_subscribers.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut subscribers = self.subscribers.lock();
+        subscribers.retain(|subscriber| subscriber.strong_count() > 0);
+        self.has_subscribers
+            .store(!subscribers.is_empty(), Ordering::Release);
+        Some(Publishing {
+            object_container_index: self.object_container_index,
+            subscribers,
+        })
+    }
+}
+
+/// A batch of removals being published: see
+/// [`RemovalSubscribers::start_publishing`].
+pub struct Publishing<'a> {
+    object_container_index: ObjectContainerIndex,
+    subscribers: MutexGuard<'a, Vec<Weak<Queue>>>,
+}
+
+impl Publishing<'_> {
     /// Hands the removed objects to every subscriber, or drops them if there
     /// is none. Called once the object container's locks are released, so
     /// subscribers and destructors never hold them up.
     pub fn publish<T: ObjectComponents>(
-        &self,
+        self,
         _token: &Token,
         removed: Vec<(ObjectIndexInObjectContainer, T)>,
     ) {
-        // A subscription made concurrently may miss this batch, as if it
-        // came after it.
-        if removed.is_empty() || !self.has_subscribers.load(Ordering::Acquire) {
-            return;
-        }
-        let queues: Vec<Arc<Queue>> = {
-            let mut subscribers = self.subscribers.lock();
-            subscribers.retain(|subscriber| subscriber.strong_count() > 0);
-            self.has_subscribers
-                .store(!subscribers.is_empty(), Ordering::Release);
-            subscribers.iter().filter_map(Weak::upgrade).collect()
-        };
-        if queues.is_empty() {
-            return;
-        }
-
-        for (index, object) in removed {
-            let removed_object = RemovedObject {
-                index: ObjectIndex::new(self.object_container_index, index),
-                object: Arc::new(object),
-            };
-            for queue in &queues {
-                queue.push(removed_object.clone());
+        let queues: Vec<Arc<Queue>> = self.subscribers.iter().filter_map(Weak::upgrade).collect();
+        let mut wakers = Vec::new();
+        if !queues.is_empty() {
+            for (index, object) in removed {
+                let removed_object = RemovedObject {
+                    index: ObjectIndex::new(self.object_container_index, index),
+                    object: Arc::new(object),
+                };
+                for queue in &queues {
+                    wakers.extend(queue.push(removed_object.clone()));
+                }
             }
+        }
+        // Destructors (of the objects if nobody received them, or of a queue
+        // whose receiver was just dropped) and wakers run without the lock,
+        // so they can subscribe.
+        drop(self);
+        drop(queues);
+        for waker in wakers {
+            waker.wake();
         }
     }
 }
@@ -154,18 +181,14 @@ impl Queue {
         Arc::new(Self(Mutex::new(QueueState::default())))
     }
 
-    fn push(&self, removed: RemovedObject) {
-        let waker = {
-            let mut state = self.0.lock();
-            state.removed.push_back(removed);
-            state.waker.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+    /// Returns the waker to wake.
+    fn push(&self, removed: RemovedObject) -> Option<Waker> {
+        let mut state = self.0.lock();
+        state.removed.push_back(removed);
+        state.waker.take()
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         let waker = {
             let mut state = self.0.lock();
             state.closed = true;
@@ -248,5 +271,48 @@ mod tests {
             drop(queue);
         }
         assert_eq!(subscribers.subscribers.lock().len(), 1);
+    }
+
+    /// Publishing holds off subscriptions, so a subscriber never receives a
+    /// batch applied before it subscribed.
+    #[test]
+    fn subscribing_waits_for_the_batch_being_published() {
+        let subscribers = RemovalSubscribers::new(ObjectContainerIndex {
+            container_id: ContainerId::unique(),
+            position: 0,
+        });
+        let first = Queue::new();
+        subscribers.subscribe(&first);
+        let late = Queue::new();
+
+        let publishing = subscribers
+            .start_publishing(&Token::new(), true)
+            .expect("there is a subscriber");
+        std::thread::scope(|scope| {
+            let subscribing = scope.spawn(|| subscribers.subscribe(&late));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!subscribing.is_finished(), "subscribing waits");
+            publishing.publish(
+                &Token::new(),
+                vec![(
+                    ObjectIndexInObjectContainer {
+                        slot: 0,
+                        version: 0,
+                    },
+                    Item,
+                )],
+            );
+        });
+
+        assert_eq!(first.0.lock().removed.len(), 1);
+        assert!(late.0.lock().removed.is_empty());
+    }
+
+    struct Item;
+
+    impl ObjectComponents for Item {
+        fn component(&self, _: TypeId) -> Option<&dyn Any> {
+            None
+        }
     }
 }

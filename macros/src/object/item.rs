@@ -114,6 +114,7 @@ impl Item {
             tick,
             change_ticks,
             removals,
+            publishing,
             requested,
         ] = [
             "container",
@@ -128,6 +129,7 @@ impl Item {
             "tick",
             "change_ticks",
             "removals",
+            "publishing",
             "requested",
         ]
         .map(|name| {
@@ -291,12 +293,18 @@ impl Item {
                         // Taken once every lock is held (see `ChangeTick`).
                         let #tick = #change_ticks.next(#token);
                         let #removed = self.pending.apply(#token, &self.indices, &mut #locked, #tick);
+                        // Started under the locks, so that batches are
+                        // published in the order they were applied.
+                        let #publishing = #removals.start_publishing(#token, !#removed.stored.is_empty());
                         // The subscribers and the destructors run without
                         // holding the locks.
+                        ::core::mem::drop(#locked);
                         // Published first: a panicking destructor must not
                         // keep the subscribers from receiving the batch.
-                        ::core::mem::drop(#locked);
-                        #removals.publish(#token, #removed.stored);
+                        match #publishing {
+                            #option::Some(#publishing) => #publishing.publish(#token, #removed.stored),
+                            #option::None => ::core::mem::drop(#removed.stored),
+                        }
                         ::core::mem::drop(#removed.never_stored);
                         #result::Ok(())
                     }

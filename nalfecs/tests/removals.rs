@@ -339,3 +339,20 @@ fn a_panicking_destructor_does_not_keep_subscribers_from_the_batch() {
     let removed: Vec<_> = removals.drain().map(|removed| removed.index()).collect();
     assert_eq!(removed, [defused]);
 }
+
+/// A subscription covering no object type can never receive anything, so
+/// `recv` does not wait.
+#[test]
+fn recv_ends_at_once_without_covered_object_types() {
+    pub struct Unused;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let world = World::new();
+    let mut removals = world
+        .container
+        .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Unused>)));
+    runtime.block_on(async {
+        assert!(removals.recv().await.is_none());
+    });
+}

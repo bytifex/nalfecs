@@ -622,6 +622,11 @@ impl Container {
         for (index, _) in &view_desc.view_descriptors {
             self.0.removal_subscribers[index.position].subscribe(&queue);
         }
+        if view_desc.view_descriptors.is_empty() {
+            // It covers no object type, and the object types are fixed:
+            // nothing will ever come.
+            queue.close();
+        }
         RemovalReceiver::new(queue)
     }
 
