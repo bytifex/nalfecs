@@ -9,13 +9,12 @@
 //! tick: a reader that keeps the tick of its last view sees every change made
 //! after that view.
 
-use std::{
-    cell::Cell,
-    ops::Deref,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{cell::Cell, ops::Deref};
 
-use crate::__private::Token;
+use crate::{
+    __private::Token,
+    sync::{AtomicU64, Ordering},
+};
 
 /// A point in a [`Container`](crate::Container)'s history: when a tracked
 /// component changed, or a point during a view, while it held its locks.

@@ -11,6 +11,8 @@ edition = "2024"
 # The oldest Rust that builds the crates and runs their tests (CI checks
 # it). parking_lot 0.13 needs 1.95.
 rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/bytifex/nalfecs"
 
 [workspace.dependencies]
 quote = "1.0.47"
@@ -22,3 +24,4 @@ tokio = "1.54.2"
 rand = "0.10.5"
 trybuild = "1.0.127"
 criterion = "0.8.2"
+loom = "0.7.3"

@@ -3,15 +3,17 @@ name = "nalfecs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-description = "The crate provides tools to create structure of arrays for game objects."
+license.workspace = true
+repository.workspace = true
+description = "Structure-of-arrays storage for game objects, with fine-grained locking, change detection and removal events."
 readme = "../README.md"
-keywords = ["soa", "structure-of-arrays", "game"]
+keywords = ["soa", "structure-of-arrays", "gamedev", "concurrency"]
+categories = ["game-development", "data-structures", "concurrency"]
 
 [dependencies]
 parking_lot.workspace = true
 
-macros = { path = "../macros" }
+nalfecs-macros = { path = "../macros", version = "=0.1.0" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
@@ -22,3 +24,11 @@ criterion.workspace = true
 [[bench]]
 name = "nalfecs"
 harness = false
+
+# The model checker of the concurrency tests: `RUSTFLAGS="--cfg nalfecs_loom"
+# cargo test -p nalfecs --lib --release loom`.
+[target.'cfg(nalfecs_loom)'.dependencies]
+loom.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(nalfecs_loom)"] }

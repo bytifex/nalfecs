@@ -58,6 +58,20 @@ jobs:
       # Optimizations change the timing of the concurrency tests.
       - run: cargo test --workspace --release -- --skip compile_fail
 
+  loom:
+    name: Concurrency model checks (loom)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Checks every interleaving of the lock-free protocols (see
+      # `nalfecs/src/loom_tests.rs`). The cfg is nalfecs's own, so that
+      # dependencies with loom support (tokio) build as usual.
+      - run: cargo test -p nalfecs --lib --release loom
+        env:
+          RUSTFLAGS: --cfg nalfecs_loom
+
   wasm:
     name: WebAssembly build
     runs-on: ubuntu-latest

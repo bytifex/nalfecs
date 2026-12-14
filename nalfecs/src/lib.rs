@@ -491,6 +491,8 @@ mod component_view_descriptor_for_object_container;
 mod container;
 mod deferred;
 mod lock_tracking;
+#[cfg(all(test, nalfecs_loom))]
+mod loom_tests;
 mod object;
 mod object_container;
 mod object_container_index;
@@ -499,6 +501,7 @@ mod object_index;
 mod object_index_in_object_container;
 mod object_positions;
 mod removal;
+mod sync;
 mod would_block;
 
 pub use change_tick::{ChangeTick, Mut, TrackedComponents, TrackedIterMut};
@@ -560,7 +563,7 @@ pub use deferred::*;
 /// - Two components of the same type. For generic objects, where it depends
 ///   on the parameters (`a: A, b: B`), [`Container::new`] panics instead.
 /// - `#[track_changes]` with arguments: it takes none.
-pub use macros::object;
+pub use nalfecs_macros::object;
 pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject};
 
 /// The components a view needs, and how, for
@@ -593,7 +596,7 @@ pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject};
 ///     position.0 += velocity.0;
 /// }
 /// ```
-pub use macros::type_descriptors;
+pub use nalfecs_macros::type_descriptors;
 
 /// Iterates every object of a [`ComponentView`], with its index.
 ///
@@ -637,7 +640,7 @@ pub use macros::type_descriptors;
 ///   use `track mut A`.
 /// - If `changed A` names a component that is not marked
 ///   `#[track_changes]`.
-pub use macros::container_iter;
+pub use nalfecs_macros::container_iter;
 
 /// Gets the components of one object from a [`ComponentView`].
 ///
@@ -671,7 +674,7 @@ pub use macros::container_iter;
 /// - If the components do not match the view descriptor.
 /// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
 ///   use `track mut A`.
-pub use macros::container_get;
+pub use nalfecs_macros::container_get;
 
 /// Iterates the objects of one object type in a view: an
 /// [`ObjectContainerView`], as yielded by
@@ -705,13 +708,13 @@ pub use macros::container_get;
 ///   use `track mut A`.
 /// - If `changed A` names a component that is not marked
 ///   `#[track_changes]`.
-pub use macros::object_container_iter;
+pub use nalfecs_macros::object_container_iter;
 
 /// Like [`container_iter!`], and prints the generated code while compiling.
-pub use macros::container_iter_debug;
+pub use nalfecs_macros::container_iter_debug;
 
 /// Like [`container_get!`], and prints the generated code while compiling.
-pub use macros::container_get_debug;
+pub use nalfecs_macros::container_get_debug;
 pub use object::*;
 pub use object_container::{ObjectContainer, ObjectContainerFor};
 pub use object_container_index::*;

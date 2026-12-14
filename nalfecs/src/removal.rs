@@ -11,16 +11,15 @@ use std::{
     collections::VecDeque,
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Weak},
     task::{Context, Poll, Waker},
 };
 
-use parking_lot::{Mutex, MutexGuard};
-
-use crate::{__private::Token, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
+use crate::{
+    __private::Token,
+    ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer,
+    sync::{AtomicBool, Mutex, MutexGuard, Ordering},
+};
 
 /// An object whose components can be read by type: implemented for the
 /// structs marked `#[nalfecs::object]`.

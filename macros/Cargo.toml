@@ -1,8 +1,11 @@
 [package]
-name = "macros"
+name = "nalfecs-macros"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The procedural macros of nalfecs. Use them through the nalfecs crate."
 
 [dependencies]
 quote.workspace = true

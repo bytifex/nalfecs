@@ -8,11 +8,12 @@
 //! which only nalfecs can create, so generated containers can implement those
 //! operations but user code cannot call them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
-
-use crate::{ChangeTick, ComponentContainer, ObjectIndexInObjectContainer};
+use crate::{
+    ChangeTick, ComponentContainer, ObjectIndexInObjectContainer,
+    sync::{AtomicBool, Mutex, Ordering},
+};
 
 pub use crate::{
     change_tick::ChangeTicks,
