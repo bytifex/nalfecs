@@ -6,6 +6,8 @@ members = [
 default-members = ["nalfecs"]
 
 [workspace.package]
+# Also change the version of `nalfecs-macros` below: nalfecs requires
+# exactly its own version.
 version = "0.1.0"
 edition = "2024"
 # The oldest Rust that builds the crates and runs their tests (CI checks
@@ -15,6 +17,10 @@ license = "MIT"
 repository = "https://github.com/bytifex/nalfecs"
 
 [workspace.dependencies]
+# Exactly the workspace version: the code the macros generate uses
+# nalfecs's internals, so the two are only released together. `path` is
+# used here; crates.io gets the version.
+nalfecs-macros = { path = "nalfecs-macros", version = "=0.1.0" }
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
 proc-macro-crate = "3.5.0"

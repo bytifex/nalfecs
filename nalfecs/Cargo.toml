@@ -13,7 +13,7 @@ categories = ["game-development", "data-structures", "concurrency"]
 [dependencies]
 parking_lot.workspace = true
 
-nalfecs-macros = { path = "../nalfecs-macros", version = "=0.1.0" }
+nalfecs-macros.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
