@@ -11,6 +11,11 @@ use crate::{
 /// reuse it.
 pub struct ComponentViewDescriptor {
     container_id: ContainerId,
+    /// Whether no component is written.
+    read_only: bool,
+    /// Whether a change-tracked component is written: then its views take
+    /// their tick when locked.
+    writes_tracked: bool,
     pub(crate) view_descriptors: Vec<(
         ObjectContainerIndex,
         ComponentViewDescriptorForObjectContainer,
@@ -21,6 +26,8 @@ pub struct ComponentViewDescriptor {
 impl ComponentViewDescriptor {
     pub(crate) fn new(
         container_id: ContainerId,
+        read_only: bool,
+        writes_tracked: bool,
         view_descriptors: Vec<(
             ObjectContainerIndex,
             ComponentViewDescriptorForObjectContainer,
@@ -29,9 +36,20 @@ impl ComponentViewDescriptor {
     ) -> Self {
         Self {
             container_id,
+            read_only,
+            writes_tracked,
             view_descriptors,
             number_of_components,
         }
+    }
+
+    /// Whether the view only reads its components.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub(crate) fn writes_tracked(&self) -> bool {
+        self.writes_tracked
     }
 
     pub(crate) fn container_id(&self) -> ContainerId {

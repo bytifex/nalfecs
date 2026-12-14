@@ -65,20 +65,48 @@
 //! `BoxContainer<f32>` can both be in a [`Container`]. Lifetime parameters
 //! are not, because components must be `'static`.
 //!
+//! ```
+//! use nalfecs::{Container, ObjectContainer};
+//!
+//! pub struct Position(pub f32);
+//!
+//! // `Label<String>` and `Label<u32>` are two object types.
+//! #[nalfecs::object(container_name = "LabelContainer")]
+//! pub struct Label<T> {
+//!     position: Position,
+//!     text: T,
+//! }
+//!
+//! let container = Container::new([
+//!     Box::new(LabelContainer::<String>::new()) as Box<dyn ObjectContainer>,
+//!     Box::new(LabelContainer::<u32>::new()) as Box<dyn ObjectContainer>,
+//! ]);
+//! container.deferred(|deferred| {
+//!     let _ = deferred.add(Label { position: Position(0.0), text: "start".to_owned() });
+//!     let _ = deferred.add(Label { position: Position(1.0), text: 42u32 });
+//! });
+//!
+//! // Both object types have a `Position`; only one has `u32` components.
+//! assert_eq!(container.component_iter::<Position, _>(|positions| positions.count()), 2);
+//! assert_eq!(container.component_iter::<u32, _>(|numbers| numbers.copied().sum::<u32>()), 42);
+//! ```
+//!
 //! # Adding and removing objects
+//!
+//! Objects are added and removed only through the [`Deferred`] handle of a
+//! [`Container::deferred`] or [`Container::deferred_async`] scope. Adds and
+//! removes are queued, and committed when the scope ends, so they cannot be
+//! forgotten. An added object's [`ObjectIndex`] is returned right away.
 //!
 //! Committed operations are applied in order, as soon as their object type
 //! is free: by the end of the scope, or, if a view holds the object type
 //! then, by the next access that finds it free (locking a view of it,
-//! ending another scope that changes it, [`Container::try_apply_pending`]). Applying never waits, except in
-//! [`Container::apply_pending`], so ending a scope never blocks, in async
-//! code and on the web too.
+//! ending another scope that changes it, [`Container::try_apply_pending`]).
+//! Applying never waits, except in [`Container::apply_pending`], so ending a
+//! scope never blocks, in async code and on the web too.
 //!
-//! Only through the [`Deferred`] handle of a [`Container::deferred`] or
-//! [`Container::deferred_async`] scope. Adds and removes are queued, and
-//! committed when the scope ends, so they cannot be forgotten. An added
-//! object's [`ObjectIndex`] is returned right away. Queuing never waits for
-//! a lock, so it can be done while iterating a view:
+//! Queuing never waits for a lock either, so it can be done while iterating
+//! a view:
 //!
 //! ```
 //! # use nalfecs::{Container, ObjectContainer};
@@ -121,6 +149,45 @@
 //!
 //! The borrow checker ties every component reference to its view, so
 //! references cannot outlive the locks.
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer};
+//! # pub struct Position(pub f32);
+//! # pub struct Velocity(pub f32);
+//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # pub struct Ball { position: Position, velocity: Velocity }
+//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! let ball = container.deferred(|deferred| {
+//!     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap()
+//! });
+//!
+//! // One component type, without a view descriptor.
+//! container.component_iter_mut::<Velocity, _>(|velocities| {
+//!     velocities.for_each(|velocity| velocity.0 *= 2.0)
+//! });
+//!
+//! // One object: only its object type is locked.
+//! let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+//! let mut view = container.lock_view_for_object(&movement, ball);
+//! if let Some((position, velocity)) =
+//!     nalfecs::container_get!(<mut Position, Velocity>, &mut view, ball)
+//! {
+//!     position.0 += velocity.0;
+//! }
+//! drop(view);
+//!
+//! // Without waiting: fails if a lock the view needs is held by another view.
+//! match container.try_lock_view(&movement) {
+//!     Ok(mut view) => {
+//!         for (_index, position, _velocity) in
+//!             nalfecs::container_iter!(<mut Position, Velocity>, &mut view)
+//!         {
+//!             assert_eq!(position.0, 2.0);
+//!         }
+//!     }
+//!     Err(nalfecs::WouldBlock) => { /* try again later */ }
+//! }
+//! ```
 //!
 //! ## Optional components
 //!
@@ -194,6 +261,8 @@
 //! for (_index, mut position) in nalfecs::container_iter!(<track mut Position>, &mut view) {
 //!     if position.0 < 10.0 {
 //!         position.change().0 += 1.0;
+//!     } else {
+//!         position.set(Position(0.0));
 //!     }
 //! }
 //! drop(view);
@@ -214,6 +283,30 @@
 //!   type, tracked components or not: each object records when it was
 //!   added. `added` and `changed` entries must all hold for an object to be
 //!   yielded.
+//!
+//!   ```
+//!   # use nalfecs::{ChangeTick, Container, ObjectContainer};
+//!   # pub struct Position(pub f32);
+//!   # #[nalfecs::object(container_name = "BallContainer")]
+//!   # pub struct Ball { position: Position }
+//!   # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//!   // Sets up each new ball once: `added` selects the balls added since the
+//!   // last look.
+//!   let new_balls = container.view_descriptor(nalfecs::type_descriptors!(<added, Position>));
+//!   let mut last_look = ChangeTick::START;
+//!
+//!   container.deferred(|deferred| {
+//!       let _ = deferred.add(Ball { position: Position(0.0) });
+//!   });
+//!   let mut view = container.lock_view(&new_balls).with_since(last_look);
+//!   assert_eq!(nalfecs::container_iter!(<added, Position>, &mut view).count(), 1);
+//!   last_look = view.change_tick();
+//!   drop(view);
+//!
+//!   // Nothing was added since.
+//!   let mut view = container.lock_view(&new_balls).with_since(last_look);
+//!   assert_eq!(nalfecs::container_iter!(<added, Position>, &mut view).count(), 0);
+//!   ```
 //! - A tracked component is written only through the [`Mut`] that
 //!   `track mut A` yields: [`Mut::change`] gives a mutable reference and
 //!   [`Mut::set`] replaces the value, both recording the change. Reading
@@ -223,7 +316,55 @@
 //!   panics, saying to mark it `#[track_changes]`.
 //! - The ticks follow the order in which the views held the locks, so a
 //!   reader that keeps its last tick never misses a change, even from other
-//!   threads. Removed objects are not reported.
+//!   threads.
+//! - `changed` and `added` cannot report removed objects; subscribe to
+//!   removals for those (see [Removed objects](#removed-objects)).
+//!
+//! ## Removed objects
+//!
+//! [`Container::subscribe_to_removals`] takes a read-only view descriptor and
+//! returns a [`RemovalReceiver`], which receives every object removed from
+//! the object types the descriptor covers, as a [`RemovedObject`]: its
+//! former index, and read-only access to its components
+//! ([`RemovedObject::component`]). Every subscriber receives every such
+//! object, shared; it is dropped once the last of them drops it. Without
+//! subscribers, nothing changes: it is dropped when its removal is applied.
+//!
+//! Read with [`RemovalReceiver::drain`], without waiting, or
+//! [`RemovalReceiver::recv`] in async code. The queue is unbounded, so
+//! reading it regularly is the subscriber's responsibility; dropping the
+//! receiver ends the subscription.
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer};
+//! # pub struct Position(pub f32);
+//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # pub struct Ball { position: Position }
+//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+//! let mut removals = container.subscribe_to_removals(&positions);
+//!
+//! let remove_a_ball = |at: f32| {
+//!     let ball = container.deferred(|deferred| deferred.add(Ball { position: Position(at) }).unwrap());
+//!     container.deferred(|deferred| {
+//!         deferred.remove::<Ball>(ball);
+//!     });
+//! };
+//!
+//! // Every frame, without waiting.
+//! remove_a_ball(1.0);
+//! for removed in removals.drain() {
+//!     let position = removed.component::<Position>().unwrap();
+//!     println!("{:?} was removed at {}", removed.index(), position.0);
+//! }
+//!
+//! // In async code, waiting for the next one.
+//! # tokio::runtime::Runtime::new().unwrap().block_on(async {
+//! remove_a_ball(2.0);
+//! let removed = removals.recv().await.unwrap();
+//! assert_eq!(removed.component::<Position>().unwrap().0, 2.0);
+//! # });
+//! ```
 //!
 //! # Indices
 //!
@@ -232,6 +373,37 @@
 //! removed, its index finds nothing, even if a new object reuses the slot.
 //! Indices only work with the [`Container`] (and its clones) that made
 //! them.
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer};
+//! # pub struct Position(pub f32);
+//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # pub struct Ball { position: Position }
+//! let new_container = || Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! let container = new_container();
+//! let add = |at: f32| container.deferred(|deferred| deferred.add(Ball { position: Position(at) }).unwrap());
+//!
+//! let first = add(1.0);
+//! let second = add(2.0);
+//! container.deferred(|deferred| {
+//!     deferred.remove::<Ball>(first);
+//! });
+//! // May reuse the slot of `first`.
+//! let _third = add(3.0);
+//!
+//! let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+//! let mut view = container.lock_view(&positions);
+//! // The removed object is gone for good.
+//! assert!(nalfecs::container_get!(<Position>, &mut view, first).is_none());
+//! // `second` was moved when `first` was removed, and is still found.
+//! let (position,) = nalfecs::container_get!(<Position>, &mut view, second).unwrap();
+//! assert_eq!(position.0, 2.0);
+//! drop(view);
+//!
+//! // Another `Container` does not take it.
+//! let other = new_container();
+//! assert!(!other.deferred(|deferred| deferred.remove::<Ball>(second)));
+//! ```
 //!
 //! # Concurrency
 //!
@@ -249,6 +421,55 @@
 //!
 //! In async code, [`Container::deferred_async`] ends its scope the same way,
 //! without blocking the executor.
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer};
+//! # pub struct Position(pub f32);
+//! # pub struct Velocity(pub f32);
+//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # pub struct Ball { position: Position, velocity: Velocity }
+//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! let ball = || Ball { position: Position(0.0), velocity: Velocity(1.0) };
+//! let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+//!
+//! // Threads share the container: one moves the balls while another adds
+//! // some. Adds that a view keeps pending are applied by a later access.
+//! std::thread::scope(|scope| {
+//!     scope.spawn(|| {
+//!         let mut view = container.lock_view(&movement);
+//!         for (_index, position, velocity) in
+//!             nalfecs::container_iter!(<mut Position, Velocity>, &mut view)
+//!         {
+//!             position.0 += velocity.0;
+//!         }
+//!     });
+//!     scope.spawn(|| {
+//!         container.deferred(|deferred| {
+//!             let _ = deferred.add(ball());
+//!         });
+//!     });
+//! });
+//!
+//! // Async tasks too; a clone shares the same objects.
+//! # tokio::runtime::Runtime::new().unwrap().block_on(async {
+//! let task = tokio::spawn({
+//!     let container = container.clone();
+//!     async move {
+//!         container
+//!             .deferred_async(async |deferred| {
+//!                 let _ = deferred.add(ball());
+//!                 tokio::task::yield_now().await;
+//!             })
+//!             .await;
+//!     }
+//! });
+//! task.await.unwrap();
+//! # });
+//!
+//! // Waits in line until everything committed is applied.
+//! container.apply_pending();
+//! assert_eq!(container.component_iter::<Position, _>(|positions| positions.count()), 2);
+//! ```
 
 #![warn(missing_docs)]
 
@@ -273,6 +494,7 @@ mod object_container_view;
 mod object_index;
 mod object_index_in_object_container;
 mod object_positions;
+mod removal;
 mod would_block;
 
 pub use change_tick::{ChangeTick, Mut, TrackedComponents, TrackedIterMut};
@@ -333,7 +555,9 @@ pub use deferred::*;
 /// - Components that are not `Send` and `Sync`.
 /// - Two components of the same type. For generic objects, where it depends
 ///   on the parameters (`a: A, b: B`), [`Container::new`] panics instead.
+/// - `#[track_changes]` with arguments: it takes none.
 pub use macros::object;
+pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject};
 
 /// The components a view needs, and how, for
 /// [`Container::view_descriptor`]: a shorter way to write the
@@ -376,11 +600,11 @@ pub use macros::type_descriptors;
 ///
 /// For [change detection](crate#change-detection): `changed A` yields `&A`,
 /// only for the objects whose `A` changed after the view's
-/// [`ComponentView::with_since`] tick; `added` (without a type,
-/// and without a place in the tuple) keeps only the objects added after it; `track mut A` (or `?track mut A`)
-/// yields a [`Mut<A>`](Mut), which reads like `&A` and writes through
-/// [`Mut::change`] and [`Mut::set`], recording the change. Plain `mut A` on a
-/// change-tracked component panics.
+/// [`ComponentView::with_since`] tick; `added` (without a type, and
+/// without a place in the tuple) keeps only the objects added after it;
+/// `track mut A` (or `?track mut A`) yields a [`Mut<A>`](Mut), which reads
+/// like `&A` and writes through [`Mut::change`] and [`Mut::set`], recording
+/// the change.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
@@ -404,7 +628,11 @@ pub use macros::type_descriptors;
 ///
 /// # Panics
 ///
-/// If the components do not match the view descriptor.
+/// - If the components do not match the view descriptor.
+/// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
+///   use `track mut A`.
+/// - If `changed A` names a component that is not marked
+///   `#[track_changes]`.
 pub use macros::container_iter;
 
 /// Gets the components of one object from a [`ComponentView`].
@@ -413,8 +641,8 @@ pub use macros::container_iter;
 /// `Option<(&A, &mut B)>`: `None` if the object does not exist (anymore), or
 /// is not in the view. List the components like for [`container_iter!`]; an
 /// optional component `?C` is an `Option<&C>` in the tuple, and `track mut
-/// A` a [`Mut<A>`](Mut). `changed` is not allowed: it selects objects to
-/// iterate.
+/// A` a [`Mut<A>`](Mut). `changed` and `added` are not allowed: they select
+/// objects to iterate.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
@@ -436,7 +664,9 @@ pub use macros::container_iter;
 ///
 /// # Panics
 ///
-/// If the components do not match the view descriptor.
+/// - If the components do not match the view descriptor.
+/// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
+///   use `track mut A`.
 pub use macros::container_get;
 
 /// Iterates the objects of one object type in a view: an
@@ -445,7 +675,9 @@ pub use macros::container_get;
 ///
 /// `object_container_iter!(<A, mut B>, object_container_view)` yields
 /// `(&A, &mut B)`, without indices. List the components like for
-/// [`container_iter!`], including optional ones.
+/// [`container_iter!`]: the same entries are accepted, `?`, `changed`,
+/// `added` and `track mut` included. `changed` and `added` compare with the
+/// view's [`ObjectContainerView::since`] tick.
 ///
 /// ```
 /// # use nalfecs::{ComponentAccess, Container, ObjectContainer};
@@ -464,7 +696,11 @@ pub use macros::container_get;
 ///
 /// # Panics
 ///
-/// If the components do not match the view descriptor.
+/// - If the components do not match the view descriptor.
+/// - If `mut A` (or `?mut A`) names a component marked `#[track_changes]`:
+///   use `track mut A`.
+/// - If `changed A` names a component that is not marked
+///   `#[track_changes]`.
 pub use macros::object_container_iter;
 
 /// Like [`container_iter!`], and prints the generated code while compiling.

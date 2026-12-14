@@ -1,13 +1,16 @@
 //! Change detection, for components marked `#[track_changes]`.
 //!
 //! Every tracked component of every object has a [`ChangeTick`]: when it last
-//! changed. Ticks come from one counter per `Container`, which every view
-//! takes from once it holds all its locks. A writer and a reader of a
-//! component cannot hold its lock at the same time, so the one that locked it
-//! later always has the later tick: a reader that keeps the tick of its last
-//! view sees every change made after that view.
+//! changed. Ticks come from one counter per `Container`, which a view takes
+//! from while it holds all its locks: when it is locked if it writes a
+//! tracked component (its writes record the tick), otherwise only when its
+//! tick is asked for. A writer and a reader of a component cannot hold its
+//! lock at the same time, so the one that held it later always has the later
+//! tick: a reader that keeps the tick of its last view sees every change made
+//! after that view.
 
 use std::{
+    cell::Cell,
     ops::Deref,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -15,7 +18,7 @@ use std::{
 use crate::__private::Token;
 
 /// A point in a [`Container`](crate::Container)'s history: when a tracked
-/// component changed, or when a view was locked.
+/// component changed, or a point during a view, while it held its locks.
 ///
 /// Keep the [`ComponentView::change_tick`](crate::ComponentView::change_tick)
 /// of a view, and pass it to
@@ -45,6 +48,36 @@ impl ChangeTicks {
     /// them, the lock orders the two increments.
     pub fn next(&self, _token: &Token) -> ChangeTick {
         ChangeTick(self.0.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
+
+/// The tick of a view: taken when the view is locked if it writes a tracked
+/// component (its writes record it), otherwise only when first asked for.
+/// Either way, the view holds its locks, which is all the tick's order
+/// needs.
+pub(crate) struct ViewTick<'a> {
+    tick: Cell<Option<ChangeTick>>,
+    change_ticks: &'a ChangeTicks,
+}
+
+impl<'a> ViewTick<'a> {
+    pub(crate) fn new(tick: Option<ChangeTick>, change_ticks: &'a ChangeTicks) -> Self {
+        Self {
+            tick: Cell::new(tick),
+            change_ticks,
+        }
+    }
+
+    pub(crate) fn set(&self, tick: Option<ChangeTick>) {
+        self.tick.set(tick);
+    }
+
+    pub(crate) fn get(&self) -> ChangeTick {
+        self.tick.get().unwrap_or_else(|| {
+            let tick = self.change_ticks.next(&Token::new());
+            self.tick.set(Some(tick));
+            tick
+        })
     }
 }
 
@@ -194,3 +227,42 @@ impl<'a, T> Iterator for TrackedIterMut<'a, T> {
 }
 
 impl<T> ExactSizeIterator for TrackedIterMut<'_, T> {}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Container, ObjectContainer, type_descriptors};
+
+    pub struct Pos;
+
+    #[nalfecs::object(container_name = "BallContainer")]
+    pub struct Ball {
+        #[track_changes]
+        pos: Pos,
+    }
+
+    fn container() -> Container {
+        Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>])
+    }
+
+    /// Views that do not write a tracked component take no tick unless asked,
+    /// so they never touch the shared counter.
+    #[test]
+    fn views_take_a_tick_only_when_they_need_one() {
+        let container = container();
+        let read = container.view_descriptor(type_descriptors!(<Pos>));
+
+        let first = container.lock_view(&read).change_tick();
+        for _ in 0..5 {
+            drop(container.lock_view(&read));
+        }
+        let second = container.lock_view(&read).change_tick();
+        assert_eq!(second.0, first.0 + 1, "the views in between took no tick");
+
+        // A view writing a tracked component takes its tick when locked, even
+        // if nobody asks for it.
+        let write = container.view_descriptor(type_descriptors!(<track mut Pos>));
+        drop(container.lock_view(&write));
+        let third = container.lock_view(&read).change_tick();
+        assert_eq!(third.0, second.0 + 2);
+    }
+}

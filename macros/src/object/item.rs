@@ -69,6 +69,7 @@ impl Item {
             }
         });
         let ids = 0..fields.len() as u16;
+        let tracked = &self.tracked;
 
         // The container has the generic parameters of the object:
         // `Bx<T>` is stored in `BoxContainer<T>`.
@@ -112,6 +113,8 @@ impl Item {
             access,
             tick,
             change_ticks,
+            removals,
+            requested,
         ] = [
             "container",
             "token",
@@ -124,6 +127,8 @@ impl Item {
             "access",
             "tick",
             "change_ticks",
+            "removals",
+            "requested",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -251,6 +256,10 @@ impl Item {
                         ::std::vec![#(#type_id::of::<#types>(),)*]
                     }
 
+                    fn tracked_components(&self) -> ::std::vec::Vec<bool> {
+                        ::std::vec![#(#tracked,)*]
+                    }
+
                     fn objects(&self, #token: &#private::Token) -> &#rw_lock<#private::ObjectPositions> {
                         self.objects.get(#token)
                     }
@@ -273,6 +282,7 @@ impl Item {
                         #token: &#private::Token,
                         #mode: #private::LockMode,
                         #change_ticks: &#private::ChangeTicks,
+                        #removals: &#private::RemovalSubscribers,
                     ) -> #result<(), #krate::WouldBlock> {
                         if self.pending.is_empty() {
                             return #result::Ok(());
@@ -281,10 +291,25 @@ impl Item {
                         // Taken once every lock is held (see `ChangeTick`).
                         let #tick = #change_ticks.next(#token);
                         let #removed = self.pending.apply(#token, &self.indices, &mut #locked, #tick);
-                        // Their destructors run without holding the locks.
+                        // The subscribers and the destructors run without
+                        // holding the locks.
+                        // Published first: a panicking destructor must not
+                        // keep the subscribers from receiving the batch.
                         ::core::mem::drop(#locked);
-                        ::core::mem::drop(#removed);
+                        #removals.publish(#token, #removed.stored);
+                        ::core::mem::drop(#removed.never_stored);
                         #result::Ok(())
+                    }
+                }
+
+                impl #bounded_impl_generics #private::ObjectComponents for #item_type #bounded_where_clause {
+                    fn component(&self, #requested: #type_id) -> #option<&dyn ::core::any::Any> {
+                        #(
+                            if #requested == #type_id::of::<#types>() {
+                                return #option::Some(&self.#fields);
+                            }
+                        )*
+                        #option::None
                     }
                 }
 

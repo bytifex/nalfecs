@@ -36,8 +36,8 @@ impl ComponentAccess {
     /// view only covers object types that have the component.
     ///
     /// The component is only locked in the object types that have it, but
-    /// the end of a scope changing any object type the view covers waits for
-    /// the view (see [Concurrency](crate#concurrency)).
+    /// adds and removes of any object type the view covers stay pending
+    /// until the view is dropped (see [Concurrency](crate#concurrency)).
     pub fn optional(self) -> Self {
         Self {
             optional: true,

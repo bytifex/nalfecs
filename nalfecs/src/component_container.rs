@@ -1,6 +1,6 @@
 use crate::{
     __private::Token,
-    change_tick::{ChangeTick, TrackedComponents},
+    change_tick::{ChangeTick, TrackedComponents, ViewTick},
 };
 
 /// Stores one component of every object in an object container, densely:
@@ -103,8 +103,14 @@ impl<T> ComponentContainer<T> {
     }
 
     /// The components with change detection: written through
-    /// [`Mut`](crate::Mut)s, which record the changes at `tick`.
-    pub(crate) fn tracked_mut(&mut self, tick: ChangeTick) -> TrackedComponents<'_, T> {
+    /// [`Mut`](crate::Mut)s, which record the changes with the view's tick.
+    /// The tick is only taken if the components are tracked.
+    pub(crate) fn tracked_mut(&mut self, tick: &ViewTick) -> TrackedComponents<'_, T> {
+        let tick = if self.is_tracked() {
+            tick.get()
+        } else {
+            ChangeTick::START
+        };
         TrackedComponents::new(&mut self.components, self.changed.as_deref_mut(), tick)
     }
 
@@ -187,7 +193,8 @@ mod tests {
         container.__push(token, 2, added);
 
         let write = ticks.next(token);
-        for (position, mut value) in container.tracked_mut(write).into_iter().enumerate() {
+        let view_tick = ViewTick::new(Some(write), &ticks);
+        for (position, mut value) in container.tracked_mut(&view_tick).into_iter().enumerate() {
             if position == 1 {
                 *value.change() += 10;
             } else {

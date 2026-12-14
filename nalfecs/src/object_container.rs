@@ -5,7 +5,7 @@ use parking_lot::RwLock;
 use crate::{
     __private::{
         ChangeTicks, ComponentAccessType, ComponentContainerGuard, ComponentContainerId, LockMode,
-        ObjectIndices, ObjectPositions, PendingQueue, Token,
+        ObjectIndices, ObjectPositions, PendingQueue, RemovalSubscribers, Token,
     },
     Object, WouldBlock,
 };
@@ -34,6 +34,11 @@ pub trait ObjectContainer: Any + Send + Sync {
     #[doc(hidden)]
     fn component_type_ids(&self) -> Vec<TypeId>;
 
+    /// For each component, in field order, whether it is marked
+    /// `#[track_changes]`. Called once, by `Container::new`.
+    #[doc(hidden)]
+    fn tracked_components(&self) -> Vec<bool>;
+
     /// Where each object is stored. Views hold it shared for their whole
     /// life; applying queued operations holds it exclusively.
     #[doc(hidden)]
@@ -59,6 +64,7 @@ pub trait ObjectContainer: Any + Send + Sync {
         token: &Token,
         mode: LockMode,
         change_ticks: &ChangeTicks,
+        removals: &RemovalSubscribers,
     ) -> Result<(), WouldBlock>;
 }
 

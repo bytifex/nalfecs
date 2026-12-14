@@ -1,4 +1,7 @@
-use crate::{ChangeTick, ObjectContainerIndex, ObjectContainerView};
+use crate::{
+    __private::ChangeTicks, ChangeTick, ObjectContainerIndex, ObjectContainerView,
+    change_tick::ViewTick,
+};
 
 /// Holds the component container locks of every object container matching a
 /// [`ComponentViewDescriptor`](crate::ComponentViewDescriptor).
@@ -9,20 +12,23 @@ use crate::{ChangeTick, ObjectContainerIndex, ObjectContainerView};
 pub struct ComponentView<'a> {
     object_container_views: Vec<ObjectContainerView<'a>>,
     number_of_components: usize,
-    change_tick: ChangeTick,
+    change_tick: ViewTick<'a>,
     since: ChangeTick,
 }
 
 impl<'a> ComponentView<'a> {
-    /// `change_tick` is taken once the view holds all its locks.
+    /// `change_tick` is the tick taken when the view was locked, if it
+    /// writes a tracked component; otherwise it is taken when asked for.
     pub(crate) fn new(
         mut object_container_views: Vec<ObjectContainerView<'a>>,
         number_of_components: usize,
-        change_tick: ChangeTick,
+        change_tick: Option<ChangeTick>,
+        change_ticks: &'a ChangeTicks,
     ) -> Self {
         for view in &mut object_container_views {
             view.set_change_tick(change_tick);
         }
+        let change_tick = ViewTick::new(change_tick, change_ticks);
         Self {
             object_container_views,
             number_of_components,
@@ -31,12 +37,18 @@ impl<'a> ComponentView<'a> {
         }
     }
 
-    /// When this view was locked: changes made through it are recorded
-    /// with this tick. Keep it, and pass it to
-    /// [`ComponentView::with_since`] next time to see only the
-    /// changes made after this view.
+    /// A point during this view, while it holds its locks: changes made
+    /// through it are recorded with this tick. Keep it, and pass it to
+    /// [`ComponentView::with_since`] next time to see only the changes made
+    /// after this view.
+    ///
+    /// A view that writes a tracked component takes it when it is locked;
+    /// any other view only when this is first called, which saves the
+    /// counter for views that never ask. So for such a view, this and each
+    /// [`ObjectContainerView::change_tick`](crate::ObjectContainerView::change_tick)
+    /// can be different ticks; each of them is a valid starting point.
     pub fn change_tick(&self) -> ChangeTick {
-        self.change_tick
+        self.change_tick.get()
     }
 
     /// Makes the `changed` components of the macros (like `changed A` in

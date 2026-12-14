@@ -5,13 +5,17 @@ use std::{
 };
 
 use crate::{
-    __private::{self, ChangeTicks, ComponentContainerGuard, LockMode, Token},
+    __private::{
+        self, ChangeTicks, ComponentAccessType, ComponentContainerGuard, LockMode,
+        RemovalSubscribers, Token,
+    },
     ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
     Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
     ObjectContainerView, ObjectIndex, WouldBlock,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
+    removal::{Queue, RemovalReceiver},
 };
 
 /// # Adding and removing objects
@@ -44,8 +48,12 @@ struct Inner {
     object_containers: Vec<Box<dyn ObjectContainer>>,
     /// The component types of each object container, in field order.
     component_type_ids: Vec<Vec<TypeId>>,
+    /// Whether each component of each object container is change-tracked.
+    tracked_components: Vec<Vec<bool>>,
     /// Hands out the ticks of change detection.
     change_ticks: ChangeTicks,
+    /// The subscribers to the removals of each object container.
+    removal_subscribers: Vec<RemovalSubscribers>,
 }
 
 impl Container {
@@ -66,6 +74,10 @@ impl Container {
         let component_type_ids: Vec<Vec<TypeId>> = object_containers
             .iter()
             .map(|container| container.component_type_ids())
+            .collect();
+        let tracked_components = object_containers
+            .iter()
+            .map(|container| container.tracked_components())
             .collect();
 
         for (container, type_ids) in object_containers.iter().zip(&component_type_ids) {
@@ -92,11 +104,22 @@ impl Container {
             }
         }
 
+        let id = ContainerId::unique();
+        let removal_subscribers = (0..object_containers.len())
+            .map(|position| {
+                RemovalSubscribers::new(ObjectContainerIndex {
+                    container_id: id,
+                    position,
+                })
+            })
+            .collect();
         Container(Arc::new(Inner {
-            id: ContainerId::unique(),
+            id,
             object_containers,
             component_type_ids,
+            tracked_components,
             change_ticks: ChangeTicks::default(),
+            removal_subscribers,
         }))
     }
 
@@ -121,10 +144,6 @@ impl Container {
                 let container = as_any(&**container).downcast_ref::<T::Container>()?;
                 Some((self.index(position), container))
             })
-    }
-
-    pub(crate) fn change_ticks(&self) -> &ChangeTicks {
-        &self.0.change_ticks
     }
 
     /// The object container at `position`.
@@ -181,7 +200,7 @@ impl Container {
             }
         }
 
-        let view_descriptors = self
+        let view_descriptors: Vec<_> = self
             .0
             .component_type_ids
             .iter()
@@ -195,7 +214,24 @@ impl Container {
             })
             .collect();
 
-        ComponentViewDescriptor::new(self.0.id, view_descriptors, component_accesses.len())
+        let read_only = component_accesses.iter().all(|access| !access.is_mutable());
+        // Its views need a tick when they are locked: their writes record it.
+        let writes_tracked = view_descriptors.iter().any(|(index, desc)| {
+            let tracked = &self.0.tracked_components[index.position];
+            desc.component_container_accesses()
+                .iter()
+                .flatten()
+                .any(|&(id, access)| {
+                    access == ComponentAccessType::Mutable && tracked[usize::from(id)]
+                })
+        });
+        ComponentViewDescriptor::new(
+            self.0.id,
+            read_only,
+            writes_tracked,
+            view_descriptors,
+            component_accesses.len(),
+        )
     }
 
     #[track_caller]
@@ -288,15 +324,27 @@ impl Container {
         self.view(views, view_desc)
     }
 
-    /// A view of `views`. Its tick is taken now that it holds all its locks
-    /// (see [`ChangeTick`](crate::ChangeTick)).
+    /// A view of `views`, which holds all their locks by now. A view that
+    /// writes a tracked component takes its tick now, so that its writes
+    /// are stamped in lock order; any other view takes it lazily, when it is
+    /// first asked for (see [`ChangeTick`](crate::ChangeTick)).
     fn view<'a>(
         &'a self,
         views: Vec<ObjectContainerView<'a>>,
         view_desc: &ComponentViewDescriptor,
     ) -> ComponentView<'a> {
-        let tick = self.0.change_ticks.next(&Token::new());
-        ComponentView::new(views, view_desc.number_of_components(), tick)
+        // Views that do not write a tracked component only need a tick if
+        // asked for it, and then take it lazily: they hold their locks until
+        // dropped, which is all the tick's order needs.
+        let tick = view_desc
+            .writes_tracked()
+            .then(|| self.0.change_ticks.next(&Token::new()));
+        ComponentView::new(
+            views,
+            view_desc.number_of_components(),
+            tick,
+            &self.0.change_ticks,
+        )
     }
 
     /// Locks the part of a view in one object container. `None` only if
@@ -312,7 +360,7 @@ impl Container {
 
         // If the locks are busy, the view sees the objects without the
         // committed operations; a later access applies them.
-        let _ = container.apply_pending(token, LockMode::Try, &self.0.change_ticks);
+        let _ = self.apply_pending_at(index.position, LockMode::Try);
 
         // Shared, so views do not block each other; held by the view, so the
         // objects stay where they are.
@@ -329,7 +377,12 @@ impl Container {
             guards[position] = Some(container.lock_component(token, id, access, mode)?);
         }
 
-        Some(ObjectContainerView::new(index, objects, guards))
+        Some(ObjectContainerView::new(
+            index,
+            objects,
+            guards,
+            &self.0.change_ticks,
+        ))
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -499,10 +552,8 @@ impl Container {
     #[track_caller]
     pub fn apply_pending(&self) {
         assert_can_block_on_locks("applying the pending operations");
-        let token = &Token::new();
-        self.for_each_object_container(|object_container| {
-            object_container
-                .apply_pending(token, LockMode::Wait, &self.0.change_ticks)
+        self.for_each_object_container(|position| {
+            self.apply_pending_at(position, LockMode::Wait)
                 .expect("waiting for locks always gets them");
         });
     }
@@ -515,27 +566,88 @@ impl Container {
     ///
     /// Like [`Container::apply_pending`], except that holding a view is fine.
     pub fn try_apply_pending(&self) -> Result<(), WouldBlock> {
-        let token = &Token::new();
         let mut result = Ok(());
-        self.for_each_object_container(|object_container| {
-            if object_container
-                .apply_pending(token, LockMode::Try, &self.0.change_ticks)
-                .is_err()
-            {
+        self.for_each_object_container(|position| {
+            if self.apply_pending_at(position, LockMode::Try).is_err() {
                 result = Err(WouldBlock);
             }
         });
         result
     }
 
-    /// Runs `f` for every object container, even if it panics for one (when
-    /// the destructor of a removed component panics): the first panic is
-    /// resumed once all of them are done, so the other object types' queued
-    /// operations are still applied.
-    fn for_each_object_container(&self, mut f: impl FnMut(&dyn ObjectContainer)) {
+    /// Subscribes to the objects removed from the object types `view_desc`
+    /// covers (the ones a view of it would lock). Every removed object is
+    /// handed to every subscriber, read-only, and dropped once the last one
+    /// drops it. Read the returned receiver regularly: its queue is
+    /// unbounded, and keeps the objects alive until then.
+    ///
+    /// Only removals applied after subscribing are received. Objects whose
+    /// removal was applied before their add (so no view ever saw them), and
+    /// the objects left when the `Container` is dropped, are not.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # pub struct Ball { position: Position }
+    /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    /// let removals = container.subscribe_to_removals(&positions);
+    ///
+    /// let ball = container.deferred(|deferred| deferred.add(Ball { position: Position(1.0) }).unwrap());
+    /// container.deferred(|deferred| {
+    ///     deferred.remove::<Ball>(ball);
+    /// });
+    ///
+    /// for removed in removals.drain() {
+    ///     assert_eq!(removed.index(), ball);
+    ///     assert_eq!(removed.component::<Position>().unwrap().0, 1.0);
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// - If `view_desc` writes a component: removed objects can only be
+    ///   read.
+    /// - If `view_desc` was made by another `Container`.
+    #[track_caller]
+    pub fn subscribe_to_removals(&self, view_desc: &ComponentViewDescriptor) -> RemovalReceiver {
+        self.assert_own_view_descriptor(view_desc);
+        assert!(
+            view_desc.is_read_only(),
+            "nalfecs: subscriptions to removals take a read-only view descriptor"
+        );
+
+        let queue = Queue::new();
+        for (index, _) in &view_desc.view_descriptors {
+            self.0.removal_subscribers[index.position].subscribe(&queue);
+        }
+        RemovalReceiver::new(queue)
+    }
+
+    /// Applies the committed operations of the object container at
+    /// `position`, publishing its removed objects to their subscribers.
+    pub(crate) fn apply_pending_at(
+        &self,
+        position: usize,
+        mode: LockMode,
+    ) -> Result<(), WouldBlock> {
+        self.0.object_containers[position].apply_pending(
+            &Token::new(),
+            mode,
+            &self.0.change_ticks,
+            &self.0.removal_subscribers[position],
+        )
+    }
+
+    /// Runs `f` with the position of every object container, even if it
+    /// panics for one (when the destructor of a removed component panics):
+    /// the first panic is resumed once all of them are done, so the other
+    /// object types' queued operations are still applied.
+    fn for_each_object_container(&self, mut f: impl FnMut(usize)) {
         let mut first_panic = None;
-        for object_container in &self.0.object_containers {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| f(&**object_container))) {
+        for position in 0..self.0.object_containers.len() {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| f(position))) {
                 first_panic.get_or_insert(panic);
             }
         }

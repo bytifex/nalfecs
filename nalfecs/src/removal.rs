@@ -1,0 +1,252 @@
+//! Subscriptions to removed objects.
+//!
+//! A subscriber receives every object removed from the object types its
+//! read-only view descriptor covers, as a [`RemovedObject`]. The object is
+//! shared by all the subscribers that received it, and dropped once the
+//! last of them drops it. Without subscribers, it is dropped when its
+//! removal is applied.
+
+use std::{
+    any::{Any, TypeId},
+    collections::VecDeque,
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+
+use parking_lot::Mutex;
+
+use crate::{__private::Token, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
+
+/// An object whose components can be read by type: implemented for the
+/// structs marked `#[nalfecs::object]`.
+pub trait ObjectComponents: Any + Send + Sync {
+    /// The component of type `type_id`, if the object has one.
+    fn component(&self, type_id: TypeId) -> Option<&dyn Any>;
+}
+
+/// An object removed from a [`Container`](crate::Container), received
+/// through a [`RemovalReceiver`]. Its components can only be read. The
+/// object is dropped once every subscriber has dropped its `RemovedObject`:
+/// its destructor runs wherever the last one is dropped, which can be
+/// another thread or an async task.
+#[derive(Clone)]
+pub struct RemovedObject {
+    index: ObjectIndex,
+    object: Arc<dyn ObjectComponents>,
+}
+
+impl RemovedObject {
+    /// The index the object had. It no longer finds anything.
+    pub fn index(&self) -> ObjectIndex {
+        self.index
+    }
+
+    /// The object's `T` component, if its object type has one: any of its
+    /// components, not only the ones of the subscription's view descriptor
+    /// (which only selects the object types).
+    pub fn component<T: 'static>(&self) -> Option<&T> {
+        self.object.component(TypeId::of::<T>())?.downcast_ref()
+    }
+}
+
+impl std::fmt::Debug for RemovedObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemovedObject")
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The subscribers of one object container, which its applied removals are
+/// published to.
+pub struct RemovalSubscribers {
+    object_container_index: ObjectContainerIndex,
+    /// Dropped receivers are cleaned up when subscribing and publishing.
+    subscribers: Mutex<Vec<Weak<Queue>>>,
+    /// Whether `subscribers` is not empty, so publishing without subscribers
+    /// costs no lock. Updated under the lock.
+    has_subscribers: AtomicBool,
+}
+
+impl RemovalSubscribers {
+    pub(crate) fn new(object_container_index: ObjectContainerIndex) -> Self {
+        Self {
+            object_container_index,
+            subscribers: Mutex::new(Vec::new()),
+            has_subscribers: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn subscribe(&self, queue: &Arc<Queue>) {
+        let mut subscribers = self.subscribers.lock();
+        // Also here, not only when publishing: an object type without
+        // removals would otherwise keep every ended subscription.
+        subscribers.retain(|subscriber| subscriber.strong_count() > 0);
+        subscribers.push(Arc::downgrade(queue));
+        self.has_subscribers.store(true, Ordering::Release);
+    }
+
+    /// Hands the removed objects to every subscriber, or drops them if there
+    /// is none. Called once the object container's locks are released, so
+    /// subscribers and destructors never hold them up.
+    pub fn publish<T: ObjectComponents>(
+        &self,
+        _token: &Token,
+        removed: Vec<(ObjectIndexInObjectContainer, T)>,
+    ) {
+        // A subscription made concurrently may miss this batch, as if it
+        // came after it.
+        if removed.is_empty() || !self.has_subscribers.load(Ordering::Acquire) {
+            return;
+        }
+        let queues: Vec<Arc<Queue>> = {
+            let mut subscribers = self.subscribers.lock();
+            subscribers.retain(|subscriber| subscriber.strong_count() > 0);
+            self.has_subscribers
+                .store(!subscribers.is_empty(), Ordering::Release);
+            subscribers.iter().filter_map(Weak::upgrade).collect()
+        };
+        if queues.is_empty() {
+            return;
+        }
+
+        for (index, object) in removed {
+            let removed_object = RemovedObject {
+                index: ObjectIndex::new(self.object_container_index, index),
+                object: Arc::new(object),
+            };
+            for queue in &queues {
+                queue.push(removed_object.clone());
+            }
+        }
+    }
+}
+
+/// Ends the subscriptions: the `Container` is gone, nothing more will be
+/// removed.
+impl Drop for RemovalSubscribers {
+    fn drop(&mut self) {
+        for queue in self.subscribers.get_mut().iter().filter_map(Weak::upgrade) {
+            queue.close();
+        }
+    }
+}
+
+/// The removed objects waiting for one subscriber.
+pub(crate) struct Queue(Mutex<QueueState>);
+
+#[derive(Default)]
+struct QueueState {
+    removed: VecDeque<RemovedObject>,
+    /// The task waiting in [`RemovalReceiver::recv`].
+    waker: Option<Waker>,
+    /// No more objects will come.
+    closed: bool,
+}
+
+impl Queue {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(QueueState::default())))
+    }
+
+    fn push(&self, removed: RemovedObject) {
+        let waker = {
+            let mut state = self.0.lock();
+            state.removed.push_back(removed);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn close(&self) {
+        let waker = {
+            let mut state = self.0.lock();
+            state.closed = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// Receives the objects removed from the object types a read-only view
+/// descriptor covers: see
+/// [`Container::subscribe_to_removals`](crate::Container::subscribe_to_removals).
+///
+/// The queue is unbounded: reading it is the subscriber's responsibility,
+/// as the objects it holds stay alive until then. Dropping the receiver
+/// ends the subscription.
+pub struct RemovalReceiver {
+    queue: Arc<Queue>,
+}
+
+impl RemovalReceiver {
+    pub(crate) fn new(queue: Arc<Queue>) -> Self {
+        Self { queue }
+    }
+
+    /// Takes every removed object received so far, in the order they were
+    /// removed, without waiting.
+    pub fn drain(&self) -> std::collections::vec_deque::IntoIter<RemovedObject> {
+        std::mem::take(&mut self.queue.0.lock().removed).into_iter()
+    }
+
+    /// Waits for the next removed object. `None` once the `Container` is
+    /// gone (every handle to it dropped) and nothing is left to receive.
+    ///
+    /// Takes `&mut self`: one task waits on a receiver at a time. Subscribe
+    /// again for another task.
+    pub fn recv(&mut self) -> RemovalRecv<'_> {
+        RemovalRecv { receiver: self }
+    }
+}
+
+/// The future of [`RemovalReceiver::recv`].
+pub struct RemovalRecv<'a> {
+    receiver: &'a mut RemovalReceiver,
+}
+
+impl Future for RemovalRecv<'_> {
+    type Output = Option<RemovedObject>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.receiver.queue.0.lock();
+        if let Some(removed) = state.removed.pop_front() {
+            Poll::Ready(Some(removed))
+        } else if state.closed {
+            Poll::Ready(None)
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object_container_index::ContainerId;
+
+    #[test]
+    fn ended_subscriptions_are_cleaned_up_when_subscribing() {
+        let subscribers = RemovalSubscribers::new(ObjectContainerIndex {
+            container_id: ContainerId::unique(),
+            position: 0,
+        });
+        // An object type without removals: publishing never cleans up.
+        for _ in 0..100 {
+            let queue = Queue::new();
+            subscribers.subscribe(&queue);
+            drop(queue);
+        }
+        assert_eq!(subscribers.subscribers.lock().len(), 1);
+    }
+}

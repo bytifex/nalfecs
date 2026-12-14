@@ -15,9 +15,12 @@ use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use crate::{ChangeTick, ComponentContainer, ObjectIndexInObjectContainer};
 
 pub use crate::{
-    change_tick::ChangeTicks, component_access_type::ComponentAccessType,
+    change_tick::ChangeTicks,
+    component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
-    object_container_view::ComponentContainerGuard, object_positions::ObjectPositions,
+    object_container_view::ComponentContainerGuard,
+    object_positions::ObjectPositions,
+    removal::{ObjectComponents, RemovalSubscribers},
 };
 pub use parking_lot;
 
@@ -133,6 +136,15 @@ impl<T> Sealed<T> {
     pub fn get(&self, _token: &Token) -> &T {
         &self.0
     }
+}
+
+/// The objects removed by [`PendingQueue::apply`].
+pub struct Removed<T> {
+    /// Objects that were stored, and visible to views, with their indices:
+    /// published to the subscribers of removals.
+    pub stored: Vec<(ObjectIndexInObjectContainer, T)>,
+    /// Objects removed before their add was applied: no view ever saw them.
+    pub never_stored: Vec<T>,
 }
 
 /// An add or remove queued by a deferred scope.
@@ -281,15 +293,15 @@ impl<T> PendingQueue<T> {
     }
 
     /// Applies every committed operation in order; added objects, and their
-    /// tracked components, are stamped with `tick`. Returns the removed objects, to be
-    /// dropped once the locks are released.
+    /// tracked components, are stamped with `tick`. Returns the removed
+    /// objects, to be published or dropped once the locks are released.
     pub fn apply(
         &self,
         token: &Token,
         indices: &ObjectIndices,
         locked: &mut impl LockedObjects<T>,
         tick: ChangeTick,
-    ) -> Vec<T> {
+    ) -> Removed<T> {
         let mut queue = self.queue.lock();
         self.has_operations.store(false, Ordering::Relaxed);
         let Queue {
@@ -298,14 +310,17 @@ impl<T> PendingQueue<T> {
             ..
         } = &mut *queue;
 
-        let mut removed = Vec::new();
+        let mut removed = Removed {
+            stored: Vec::new(),
+            never_stored: Vec::new(),
+        };
         for operation in operations.drain(..) {
             match operation {
                 PendingOperation::Add(index, object) => {
                     if let Some(early) = removed_before_added.iter().position(|&i| i == index) {
                         removed_before_added.swap_remove(early);
                         indices.release(token, index);
-                        removed.push(object);
+                        removed.never_stored.push(object);
                     } else {
                         // Every component goes to the same position.
                         locked.positions().__push(token, index, tick);
@@ -315,7 +330,9 @@ impl<T> PendingQueue<T> {
                 PendingOperation::Remove(index) => {
                     if let Some(position) = locked.positions().__swap_remove(token, index) {
                         indices.release(token, index);
-                        removed.push(locked.swap_remove_components(token, position));
+                        removed
+                            .stored
+                            .push((index, locked.swap_remove_components(token, position)));
                     } else if indices.is_in_use(index) && !removed_before_added.contains(&index) {
                         // Reserved but not stored: its add is still to come.
                         removed_before_added.push(index);
@@ -384,6 +401,7 @@ mod tests {
             assert!(
                 queue
                     .apply(token, &indices, &mut stored, ChangeTick::START)
+                    .stored
                     .is_empty()
             );
             assert!(queue.is_empty());

@@ -3,9 +3,10 @@ use std::any::Any;
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
 use crate::{
-    __private::{self, ComponentAccessType, LockMode, ObjectPositions},
+    __private::{self, ChangeTicks, ComponentAccessType, LockMode, ObjectPositions},
     ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
+    change_tick::ViewTick,
     lock_tracking::HeldView,
 };
 
@@ -72,7 +73,7 @@ pub struct ObjectContainerView<'a> {
     /// `None` for an optional component this object type does not have.
     component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
     /// The tick of the view: changes made through it are recorded with it.
-    change_tick: ChangeTick,
+    change_tick: ViewTick<'a>,
     /// The tick `changed` and `added` entries compare against: they select
     /// what changed, or was added, after it.
     since: ChangeTick,
@@ -84,19 +85,20 @@ impl<'a> ObjectContainerView<'a> {
         object_container_index: ObjectContainerIndex,
         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
         component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
+        change_ticks: &'a ChangeTicks,
     ) -> Self {
         Self {
             object_container_index,
             objects,
             component_containers,
-            change_tick: ChangeTick::START,
+            change_tick: ViewTick::new(None, change_ticks),
             since: ChangeTick::START,
             _held_view: HeldView::new(),
         }
     }
 
-    pub(crate) fn set_change_tick(&mut self, change_tick: ChangeTick) {
-        self.change_tick = change_tick;
+    pub(crate) fn set_change_tick(&mut self, change_tick: Option<ChangeTick>) {
+        self.change_tick.set(change_tick);
     }
 
     pub(crate) fn set_since(&mut self, since: ChangeTick) {
@@ -104,9 +106,11 @@ impl<'a> ObjectContainerView<'a> {
     }
 
     /// The tick of the view, see
-    /// [`ComponentView::change_tick`](crate::ComponentView::change_tick).
+    /// [`ComponentView::change_tick`](crate::ComponentView::change_tick):
+    /// the same tick, if the view writes a tracked component; otherwise this
+    /// part takes its own when first asked, which is just as valid.
     pub fn change_tick(&self) -> ChangeTick {
-        self.change_tick
+        self.change_tick.get()
     }
 
     /// The tick `changed` and `added` entries compare against: they select
@@ -226,7 +230,7 @@ impl<'a> ObjectContainerView<'a> {
         ComponentContainerSplitter {
             objects: &self.objects,
             guards: self.component_containers.iter_mut().enumerate(),
-            change_tick: self.change_tick,
+            change_tick: &self.change_tick,
         }
     }
 }
@@ -237,7 +241,7 @@ pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
     guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
     /// The tick of the view.
-    change_tick: ChangeTick,
+    change_tick: &'b ViewTick<'a>,
 }
 
 impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {

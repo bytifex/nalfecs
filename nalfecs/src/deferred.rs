@@ -177,13 +177,7 @@ impl Deferred<'_> {
         let mut first_panic = None;
         for local in self.local.get_mut().take_all() {
             (local.commit)(container, local.position, local.operations);
-            let try_apply = || {
-                container.object_container_at(local.position).apply_pending(
-                    &Token::new(),
-                    LockMode::Try,
-                    container.change_ticks(),
-                )
-            };
+            let try_apply = || container.apply_pending_at(local.position, LockMode::Try);
             if let Err(panic) = catch_unwind(AssertUnwindSafe(try_apply)) {
                 first_panic.get_or_insert(panic);
             }

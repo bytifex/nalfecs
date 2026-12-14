@@ -37,6 +37,9 @@ same ones) at the same time.
   `<changed Position>` iterates only the objects whose position changed since
   your last look, and `<added, Position>` only the objects added since.
   Untracked components cost nothing extra.
+- **Removal events.** Subscribe with a read-only view descriptor, and receive
+  every removed object it covers, shared between the subscribers and dropped
+  once all of them are done with it; `drain()` or `recv().await`.
 - **Generic objects.** `Ball<T>` works; each instantiation is its own object
   type.
 
@@ -118,7 +121,8 @@ assert_eq!(container.component_iter::<Health, _>(|healths| healths.count()), 1);
 ## Documentation
 
 The API documentation explains every concept with tested examples: objects,
-adding and removing, views, indices, and the locking rules. Build it with:
+adding and removing, views, indices, change detection, removal events, and
+the locking rules. Build it with:
 
 ```sh
 cargo doc --open -p nalfecs

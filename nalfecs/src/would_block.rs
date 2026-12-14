@@ -1,5 +1,6 @@
 /// Returned by [`Container::try_lock_view`](crate::Container::try_lock_view)
-/// when a lock it needs is held by someone else.
+/// and [`Container::try_apply_pending`](crate::Container::try_apply_pending)
+/// when a lock they need is held by someone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WouldBlock;
 
