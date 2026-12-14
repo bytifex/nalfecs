@@ -8,6 +8,8 @@
 //! which only nalfecs can create, so generated containers can implement those
 //! operations but user code cannot call them.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::ObjectIndexInObjectContainer;
@@ -109,7 +111,7 @@ impl<T> Sealed<T> {
     }
 }
 
-/// An add or remove waiting to be applied when a deferred scope ends.
+/// An add or remove queued by a deferred scope.
 pub enum PendingOperation<T> {
     /// The index has already been reserved for the object.
     Add(ObjectIndexInObjectContainer, T),
@@ -158,35 +160,109 @@ impl ObjectIndices {
     }
 }
 
-/// The queued operations of an object container. Never held while waiting
-/// for another lock, so it can be taken anywhere. Applying holds it for the
-/// whole batch (briefly taking [`ObjectIndices`] inside it), which keeps the
-/// buffer's capacity between batches instead of reallocating it every time.
-/// Nothing takes the two in the opposite order: queuing takes them one after
-/// the other.
-pub struct PendingQueue<T>(Mutex<Vec<PendingOperation<T>>>);
+/// The storage of an object container while every one of its locks is held
+/// for writing: what [`PendingQueue::apply`] changes.
+pub trait LockedObjects<T> {
+    /// Where each object is stored.
+    fn positions(&mut self) -> &mut ObjectPositions;
+
+    /// Pushes the components of `object` to the end of their containers.
+    fn push_components(&mut self, token: &Token, object: T);
+
+    /// Swap-removes the components at `position` and puts them back together.
+    fn swap_remove_components(&mut self, token: &Token, position: usize) -> T;
+}
+
+/// The operations committed by the deferred scopes of an object container,
+/// waiting to be applied. Never held while waiting for another lock, so it
+/// can be taken anywhere. Applying holds it for the whole batch (briefly
+/// taking [`ObjectIndices`] inside it), which keeps the buffer's capacity
+/// between batches instead of reallocating it every time. Nothing takes the
+/// two in the opposite order.
+pub struct PendingQueue<T> {
+    queue: Mutex<Queue<T>>,
+    /// Whether `queue` has operations, so checking costs no lock.
+    has_operations: AtomicBool,
+}
+
+struct Queue<T> {
+    operations: Vec<PendingOperation<T>>,
+    /// Objects removed before their add was applied: a scope committed the
+    /// removal of an object whose add another scope had not committed yet.
+    /// The add drops the object instead of storing it.
+    removed_before_added: Vec<ObjectIndexInObjectContainer>,
+}
 
 impl<T> Default for PendingQueue<T> {
     fn default() -> Self {
-        Self(Mutex::new(Vec::new()))
+        Self {
+            queue: Mutex::new(Queue {
+                operations: Vec::new(),
+                removed_before_added: Vec::new(),
+            }),
+            has_operations: AtomicBool::new(false),
+        }
     }
 }
 
 impl<T> PendingQueue<T> {
-    pub fn push(&self, _token: &Token, operation: PendingOperation<T>) {
-        self.0.lock().push(operation);
-    }
-
-    /// Applies every queued operation in order, in place, keeping the
-    /// buffer's capacity.
-    pub fn drain(&self, _token: &Token, mut apply: impl FnMut(PendingOperation<T>)) {
-        for operation in self.0.lock().drain(..) {
-            apply(operation);
+    /// Appends a scope's operations, in order, after those already
+    /// committed. Leaves `operations` empty.
+    pub fn commit(&self, _token: &Token, operations: &mut Vec<PendingOperation<T>>) {
+        if operations.is_empty() {
+            return;
         }
+        let mut queue = self.queue.lock();
+        queue.operations.append(operations);
+        self.has_operations.store(true, Ordering::Release);
     }
 
+    /// Whether no operation is waiting.
     pub fn is_empty(&self) -> bool {
-        self.0.lock().is_empty()
+        !self.has_operations.load(Ordering::Acquire)
+    }
+
+    /// Applies every committed operation in order. Returns the removed
+    /// objects, to be dropped once the locks are released.
+    pub fn apply(
+        &self,
+        token: &Token,
+        indices: &ObjectIndices,
+        locked: &mut impl LockedObjects<T>,
+    ) -> Vec<T> {
+        let mut queue = self.queue.lock();
+        self.has_operations.store(false, Ordering::Relaxed);
+        let Queue {
+            operations,
+            removed_before_added,
+        } = &mut *queue;
+
+        let mut removed = Vec::new();
+        for operation in operations.drain(..) {
+            match operation {
+                PendingOperation::Add(index, object) => {
+                    if let Some(early) = removed_before_added.iter().position(|&i| i == index) {
+                        removed_before_added.swap_remove(early);
+                        indices.release(token, index);
+                        removed.push(object);
+                    } else {
+                        // Every component goes to the same position.
+                        locked.positions().__push(token, index);
+                        locked.push_components(token, object);
+                    }
+                }
+                PendingOperation::Remove(index) => {
+                    if let Some(position) = locked.positions().__swap_remove(token, index) {
+                        indices.release(token, index);
+                        removed.push(locked.swap_remove_components(token, position));
+                    } else if indices.is_in_use(index) && !removed_before_added.contains(&index) {
+                        // Reserved but not stored: its add is still to come.
+                        removed_before_added.push(index);
+                    }
+                }
+            }
+        }
+        removed
     }
 }
 

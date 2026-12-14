@@ -85,28 +85,22 @@ impl Item {
             container,
             token,
             mode,
-            index,
             object,
-            operation,
             position,
             removed,
             locked,
             id,
             access,
-            exists,
         ] = [
             "container",
             "token",
             "mode",
-            "index",
             "object",
-            "operation",
             "position",
             "removed",
             "locked",
             "id",
             "access",
-            "exists",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -154,7 +148,8 @@ impl Item {
                 objects: #private::Sealed<#rw_lock<#private::ObjectPositions>>,
                 /// Reserves an index for each added object.
                 indices: #private::ObjectIndices,
-                /// Adds and removes waiting for the end of their scope.
+                /// Adds and removes committed by deferred scopes, waiting to be
+                /// applied.
                 pending: #private::PendingQueue<#item_type>,
                 #(#containers: #private::Sealed<#rw_lock<#krate::ComponentContainer<#types>>>,)*
             }
@@ -205,32 +200,21 @@ impl Item {
                             #(#containers: #private::write(#container.#containers.get(#token), #mode)?,)*
                         })
                     }
+                }
 
-                    /// Applies the queued operations in order. Returns the
-                    /// removed objects, to be dropped once the locks are
-                    /// released.
-                    fn apply(
-                        &mut self,
-                        #container: &#container_type,
-                        #token: &#private::Token,
-                    ) -> ::std::vec::Vec<#item_type> {
-                        let mut #removed = ::std::vec::Vec::new();
-                        #container.pending.drain(#token, |#operation| match #operation {
-                            #private::PendingOperation::Add(#index, #object) => {
-                                // Every component goes to the same position.
-                                self.objects.__push(#token, #index);
-                                #(self.#containers.__push(#token, #object.#fields);)*
-                            }
-                            #private::PendingOperation::Remove(#index) => {
-                                if let #option::Some(#position) = self.objects.__swap_remove(#token, #index) {
-                                    #container.indices.release(#token, #index);
-                                    #removed.push(#item_name {
-                                        #(#fields: self.#containers.__swap_remove(#token, #position),)*
-                                    });
-                                }
-                            }
-                        });
-                        #removed
+                impl #locked_impl_generics #private::LockedObjects<#item_type> for __NalfecsLocked #locked_type_generics #locked_where_clause {
+                    fn positions(&mut self) -> &mut #private::ObjectPositions {
+                        &mut self.objects
+                    }
+
+                    fn push_components(&mut self, #token: &#private::Token, #object: #item_type) {
+                        #(self.#containers.__push(#token, #object.#fields);)*
+                    }
+
+                    fn swap_remove_components(&mut self, #token: &#private::Token, #position: usize) -> #item_type {
+                        #item_name {
+                            #(#fields: self.#containers.__swap_remove(#token, #position),)*
+                        }
                     }
                 }
 
@@ -265,7 +249,7 @@ impl Item {
                             return #result::Ok(());
                         }
                         let mut #locked = __NalfecsLocked::lock(self, #token, #mode).ok_or(#krate::WouldBlock)?;
-                        let #removed = #locked.apply(self, #token);
+                        let #removed = self.pending.apply(#token, &self.indices, &mut #locked);
                         // Their destructors run without holding the locks.
                         ::core::mem::drop(#locked);
                         ::core::mem::drop(#removed);
@@ -274,26 +258,12 @@ impl Item {
                 }
 
                 impl #bounded_impl_generics #krate::ObjectContainerFor<#item_type> for #container_type #bounded_where_clause {
-                    fn add_object_deferred(
-                        &self,
-                        #token: &#private::Token,
-                        #object: #item_type,
-                    ) -> #krate::ObjectIndexInObjectContainer {
-                        let #index = self.indices.reserve(#token);
-                        self.pending.push(#token, #private::PendingOperation::Add(#index, #object));
-                        #index
+                    fn indices(&self, _: &#private::Token) -> &#private::ObjectIndices {
+                        &self.indices
                     }
 
-                    fn remove_object_deferred(
-                        &self,
-                        #token: &#private::Token,
-                        #index: #krate::ObjectIndexInObjectContainer,
-                    ) -> bool {
-                        let #exists = self.indices.is_in_use(#index);
-                        if #exists {
-                            self.pending.push(#token, #private::PendingOperation::Remove(#index));
-                        }
-                        #exists
+                    fn pending(&self, _: &#private::Token) -> &#private::PendingQueue<#item_type> {
+                        &self.pending
                     }
                 }
             };

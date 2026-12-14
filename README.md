@@ -18,14 +18,17 @@ same ones) at the same time.
   different components run in parallel; views reading the same components
   share them.
 - **No forgotten changes.** Objects are added and removed in deferred scopes,
-  and the changes are applied when the scope ends, so they cannot be forgotten.
-  Queuing a change never waits, so it works while iterating.
+  and the changes are committed when the scope ends, so they cannot be
+  forgotten. They are applied right away, or, if a view is in the way, by the
+  next access. Neither queuing nor ending a scope ever waits, so changes can be
+  queued while iterating.
 - **Compile-time safety.** Component references cannot outlive their locks or
   alias each other: the borrow checker rejects it.
 - **No silent deadlocks.** Locks are taken in a fixed order, so threads cannot
   deadlock each other, and a thread that would deadlock itself panics instead.
-- **Async support.** `Container::deferred_async` ends its scope without blocking
-  the executor.
+- **Async and web support.** Scopes end without waiting for locks or spawning
+  threads, so `Container::deferred_async` never blocks the executor and works
+  in the browser.
 - **Stable indices.** An object's index stays valid while the object exists, and
   finds nothing once it is removed, even if its slot is reused.
 - **Optional components.** `<Position, ?Velocity>` covers every object with a
@@ -78,8 +81,7 @@ container.deferred(|deferred| {
 ```
 
 Objects can also be removed while iterating: the removal is queued, and applied
-when the scope ends. Views must be dropped before that, so lock them inside the
-scope:
+when the scope ends if the view is dropped by then, so lock it inside the scope:
 
 ```rust
 use nalfecs::{Container, ObjectContainer};

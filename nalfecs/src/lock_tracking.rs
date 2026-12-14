@@ -2,11 +2,11 @@
 //!
 //! Every thread keeps count of the component views it holds. While it holds
 //! one, an operation that blocks on component locks (locking another view,
-//! ending a `Container::deferred` scope) can deadlock, either on the thread's
+//! `Container::apply_pending`) can deadlock, either on the thread's
 //! own view or together with other threads. Those operations panic instead of
 //! risking a silent hang, in every build profile: the bookkeeping is a
-//! thread-local counter, negligible next to acquiring the locks. Queuing with
-//! `Deferred` and `try_lock_view` never wait for component locks, so they stay
+//! thread-local counter, negligible next to acquiring the locks. Deferred
+//! scopes and `try_lock_view` never wait for component locks, so they stay
 //! allowed.
 
 use std::cell::Cell;
@@ -68,8 +68,7 @@ pub fn assert_can_block_on_locks(operation: &str) {
     if held > 0 && !acquiring {
         panic!(
             "nalfecs: {operation} while this thread holds a component view can deadlock. \
-             Drop the view first: lock views inside the `Container::deferred` scope, \
-             or use `Container::try_lock_view`."
+             Drop the view first, or use `Container::try_lock_view`."
         );
     }
 }

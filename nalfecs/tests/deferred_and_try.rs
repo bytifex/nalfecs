@@ -187,21 +187,41 @@ fn several_object_types_in_one_scope() {
 }
 
 #[test]
-fn nested_scope_applies_what_is_queued_so_far() {
+fn nested_scopes_commit_their_own_operations() {
     let container = container();
     container.deferred(|outer| {
         let _ = outer.add(bx(1)).unwrap();
         container.deferred(|inner| {
             let _ = inner.add(bx(2)).unwrap();
         });
-        assert_eq!(pos_count(&container), 2);
+        assert_eq!(pos_count(&container), 1);
         let _ = outer.add(bx(3)).unwrap();
     });
     assert_eq!(pos_count(&container), 3);
 }
 
+/// An inner scope removes an object added by the outer one, and ends first:
+/// the removal is applied before the add, which then drops the object.
 #[test]
-fn operations_of_a_panicking_scope_are_applied_by_the_next_scope() {
+fn removal_committed_before_the_add_drops_the_object() {
+    let container = container();
+    let index = container.deferred(|outer| {
+        let index = outer.add(bx(1)).unwrap();
+        container.deferred(|inner| assert!(inner.remove::<Bx>(index)));
+        index
+    });
+
+    assert_eq!(pos_count(&container), 0);
+    assert_eq!(get_box(&container, index), None);
+    assert!(!container.deferred(|deferred| deferred.remove::<Bx>(index)));
+
+    // The slot is free again, and later objects are unaffected.
+    let other = container.deferred(|deferred| deferred.add(bx(2)).unwrap());
+    assert_eq!(get_box(&container, other), Some((2, 2)));
+}
+
+#[test]
+fn operations_of_a_panicking_scope_are_still_committed() {
     let container = container();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         container.deferred(|deferred| {
@@ -210,9 +230,7 @@ fn operations_of_a_panicking_scope_are_applied_by_the_next_scope() {
         })
     }));
     assert!(result.is_err());
-    assert_eq!(pos_count(&container), 0);
-
-    container.deferred(|_deferred| {});
+    // Applied by this access.
     assert_eq!(pos_count(&container), 1);
 }
 
@@ -359,7 +377,7 @@ fn deferred_async_does_not_block_the_executor() {
 }
 
 #[test]
-fn cancelled_deferred_async_is_applied_by_the_next_scope() {
+fn cancelled_deferred_async_still_commits() {
     let container = container();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -376,46 +394,57 @@ fn cancelled_deferred_async_is_applied_by_the_next_scope() {
             _ = tokio::task::yield_now() => {}
         }
     });
-    assert_eq!(pos_count(&container), 0);
-
-    container.deferred(|_deferred| {});
+    // Applied by this access.
     assert_eq!(pos_count(&container), 1);
 }
 
 mod deadlock_detection {
     use super::*;
 
+    /// Ending a scope never waits, so it can end while the thread holds a
+    /// view, even one blocking its operations. They are applied once the view
+    /// is dropped.
     #[test]
-    #[should_panic(
-        expected = "ending a `Container::deferred` scope while this thread holds a component view"
-    )]
-    fn scope_ending_while_holding_a_view_panics() {
+    fn scope_can_end_while_holding_a_blocking_view() {
         let container = container();
-        let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Tag>()]);
-        let _view = container.lock_view(&view_desc);
+        let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Pos>()]);
+        let view = container.lock_view(&view_desc);
         container.deferred(|deferred| {
-            let _ = deferred.add(bx(1));
+            let _ = deferred.add(bx(1)).unwrap();
         });
+        assert!(matches!(container.try_apply_pending(), Err(WouldBlock)));
+        drop(view);
+        assert_eq!(pos_count(&container), 1);
     }
 
     #[test]
-    #[should_panic(
-        expected = "ending a `Container::deferred_async` scope while this thread holds a component view"
-    )]
-    fn deferred_async_blocked_by_its_own_view_panics() {
+    fn deferred_async_can_end_while_its_thread_holds_a_blocking_view() {
         let container = container();
         let view_desc = container.view_descriptor(&[ComponentAccess::mutable::<Pos>()]);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let _view = container.lock_view(&view_desc);
+            let view = container.lock_view(&view_desc);
             container
                 .deferred_async(async |deferred| {
-                    let _ = deferred.add(bx(1));
+                    let _ = deferred.add(bx(1)).unwrap();
                 })
                 .await;
+            drop(view);
         });
+        assert_eq!(pos_count(&container), 1);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "applying the pending operations while this thread holds a component view"
+    )]
+    fn apply_pending_while_holding_a_view_panics() {
+        let container = container();
+        let view_desc = container.view_descriptor(&[ComponentAccess::immutable::<Tag>()]);
+        let _view = container.lock_view(&view_desc);
+        container.apply_pending();
     }
 
     #[test]
@@ -524,7 +553,9 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
             let mut next_id = CHURN_IDS;
             while !stop.load(Ordering::Relaxed) {
                 let index = container.deferred(|deferred| deferred.add(bx(next_id)).unwrap());
-                assert_eq!(get_box(&container, index), Some((next_id, next_id)));
+                // Not applied yet if an iterating thread held the boxes.
+                let found = get_box(&container, index);
+                assert!(found.is_none() || found == Some((next_id, next_id)));
                 container.deferred(|deferred| assert!(deferred.remove::<Bx>(index)));
                 next_id += 1;
             }
@@ -551,16 +582,9 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
     assert_eq!(count, OBJECTS);
 }
 
-/// Ending a `deferred_async` scope while other threads hold the locks.
-mod contended_deferred_async {
-    use std::{
-        future::Future,
-        pin::Pin,
-        sync::mpsc,
-        task::{Context, Poll, Waker},
-        thread::JoinHandle,
-        time::Duration,
-    };
+/// Ending scopes while other threads hold the locks.
+mod contended_scopes {
+    use std::{sync::mpsc, thread::JoinHandle, time::Duration};
 
     use super::*;
 
@@ -587,66 +611,37 @@ mod contended_deferred_async {
         (release, thread)
     }
 
-    fn release_after(release: &Arc<AtomicBool>, delay: Duration) {
-        let release = release.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            release.store(true, Ordering::Relaxed);
-        });
-    }
-
-    fn current_thread_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-    }
-
-    struct CountPolls<F> {
-        inner: Pin<Box<F>>,
-        polls: usize,
-    }
-
-    impl<F: Future> Future for CountPolls<F> {
-        type Output = (F::Output, usize);
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            self.polls += 1;
-            let polls = self.polls;
-            self.inner.as_mut().poll(cx).map(|output| (output, polls))
-        }
-    }
-
     #[test]
-    fn sleeps_instead_of_spinning() {
+    fn scope_ends_without_waiting_and_the_next_access_applies_it() {
         let container = Arc::new(container());
         let (release, holder) =
             hold_view_on_another_thread(&container, ComponentAccess::mutable::<Pos>);
-        release_after(&release, Duration::from_millis(200));
 
-        let ((), polls) = current_thread_runtime().block_on(CountPolls {
-            inner: Box::pin(container.deferred_async(async |deferred| {
-                let _ = deferred.add(bx(1)).unwrap();
-            })),
-            polls: 0,
-        });
+        let index = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
+        let mut scope = std::pin::pin!(container.deferred_async(async |deferred| {
+            let _ = deferred.add(bx(2)).unwrap();
+        }));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(scope.as_mut().poll(&mut cx).is_ready());
+        assert!(matches!(container.try_apply_pending(), Err(WouldBlock)));
+
+        release.store(true, Ordering::Relaxed);
         holder.join().unwrap();
 
-        // Try and yield, retry and hand over, woken once when done. Retrying
-        // in a loop would poll thousands of times in 200 ms.
-        assert!(polls <= 4, "polled {polls} times");
-        assert_eq!(pos_count(&container), 1);
+        assert_eq!(get_box(&container, index), Some((1, 1)));
+        assert_eq!(pos_count(&container), 2);
     }
 
     #[test]
-    fn overlapping_views_cannot_starve_it() {
+    fn apply_pending_cannot_be_starved_by_overlapping_views() {
         let container = Arc::new(container());
         let stop = Arc::new(AtomicBool::new(false));
 
         // Two threads take turns holding a view: one only releases it once
         // the other holds one too, so outside the start there is always a
-        // view held. A scope that only ever tries the locks never gets them.
-        // A reader that cannot get its view (because a flush is waiting in
-        // line) makes the other release after a few milliseconds anyway.
+        // view held, and every try fails. A reader that cannot get its view
+        // (because `apply_pending` is waiting in line) makes the other release
+        // after a few milliseconds anyway.
         let holders = Arc::new(AtomicUsize::new(0));
         let readers: Vec<_> = (0..2)
             .map(|_| {
@@ -685,18 +680,15 @@ mod contended_deferred_async {
         std::thread::sleep(Duration::from_millis(20));
 
         let (done_sender, done) = mpsc::channel();
-        let scope = {
+        let applier = {
             let container = container.clone();
             std::thread::spawn(move || {
-                current_thread_runtime().block_on(async {
-                    for id in 0..20 {
-                        container
-                            .deferred_async(async |deferred| {
-                                let _ = deferred.add(bx(id)).unwrap();
-                            })
-                            .await;
-                    }
-                });
+                for id in 0..20 {
+                    container.deferred(|deferred| {
+                        let _ = deferred.add(bx(id)).unwrap();
+                    });
+                }
+                container.apply_pending();
                 done_sender.send(()).unwrap();
             })
         };
@@ -706,37 +698,9 @@ mod contended_deferred_async {
         for reader in readers {
             reader.join().unwrap();
         }
-        assert!(finished.is_ok(), "the scopes were starved by the views");
-        scope.join().unwrap();
+        assert!(finished.is_ok(), "`apply_pending` was starved by the views");
+        applier.join().unwrap();
         assert_eq!(pos_count(&container), 20);
-    }
-
-    #[test]
-    fn dropped_while_waiting_is_still_applied() {
-        let container = Arc::new(container());
-        let (release, holder) =
-            hold_view_on_another_thread(&container, ComponentAccess::mutable::<Pos>);
-
-        let mut scope = Box::pin(container.deferred_async(async |deferred| {
-            let _ = deferred.add(bx(1)).unwrap();
-        }));
-        let mut cx = Context::from_waker(Waker::noop());
-        // First poll: tries and yields. Second: retries and hands over.
-        assert!(scope.as_mut().poll(&mut cx).is_pending());
-        assert!(scope.as_mut().poll(&mut cx).is_pending());
-        drop(scope);
-
-        release.store(true, Ordering::Relaxed);
-        holder.join().unwrap();
-
-        // No other scope ends; the helper thread applies the add.
-        for _ in 0..1000 {
-            if pos_count(&container) == 1 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("the add was never applied");
     }
 
     pub struct Fuse;
@@ -752,23 +716,30 @@ mod contended_deferred_async {
         fuse: Fuse,
     }
 
+    /// The destructor runs in the access that applies the removal, not in the
+    /// scope that queued it.
     #[test]
-    #[should_panic(
-        expected = "applying the operations of a `Container::deferred_async` scope panicked"
-    )]
-    fn panicking_destructor_is_reported_to_the_task() {
+    fn panicking_destructor_panics_in_the_access_applying_it() {
         let container = Arc::new(nalfecs::Container::new([
             Box::new(MineContainer::new()) as Box<dyn nalfecs::ObjectContainer>
         ]));
         let index = container.deferred(|deferred| deferred.add(Mine { fuse: Fuse }).unwrap());
 
-        let (release, _holder) =
+        let (release, holder) =
             hold_view_on_another_thread(&container, ComponentAccess::immutable::<Fuse>);
-        release_after(&release, Duration::from_millis(50));
+        container.deferred(|deferred| assert!(deferred.remove::<Mine>(index)));
+        release.store(true, Ordering::Relaxed);
+        holder.join().unwrap();
 
-        current_thread_runtime().block_on(container.deferred_async(async |deferred| {
-            assert!(deferred.remove::<Mine>(index));
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            container.try_apply_pending()
         }));
+        let panic = applied.expect_err("the destructor's panic reaches the access");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"fuse blown"));
+        assert_eq!(
+            container.component_iter::<Fuse, _>(|fuses| fuses.count()),
+            0
+        );
     }
 }
 

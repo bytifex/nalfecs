@@ -8,7 +8,7 @@ pub struct Bx {
 fn main() {
     let object_container = &BoxContainer::new();
     let token = nalfecs::__private::Token(());
-    let _ = nalfecs::ObjectContainerFor::<Bx>::add_object_deferred(object_container, &token, Bx { pos: Pos(0) });
+    let _ = nalfecs::ObjectContainerFor::<Bx>::pending(object_container, &token);
     let _ = nalfecs::ObjectContainer::apply_pending(
         object_container,
         &token,

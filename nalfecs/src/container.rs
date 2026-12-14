@@ -1,10 +1,7 @@
 use std::{
     any::{Any, TypeId},
-    future::Future,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
 };
 
 use crate::{
@@ -12,7 +9,6 @@ use crate::{
     ComponentAccess, ComponentIter, ComponentIterMut, ComponentView, ComponentViewDescriptor,
     Deferred, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
     ObjectContainerView, ObjectIndex, WouldBlock,
-    async_flush::FlushThread,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
@@ -22,16 +18,22 @@ use crate::{
 ///
 /// Only inside a [`Container::deferred`] or [`Container::deferred_async`]
 /// scope: the [`Deferred`] handle queues adds and removes, and they are
-/// applied when the scope ends. There is no other way, so queued operations
+/// committed when the scope ends. There is no other way, so queued operations
 /// cannot be forgotten.
+///
+/// Committed operations are applied as soon as their object type is free.
+/// The end of the scope tries right away; if a view holds the object type,
+/// every later access to it (locking a view, ending a scope) tries again,
+/// until one succeeds. Applying never waits for a lock, except in
+/// [`Container::apply_pending`].
 ///
 /// # Locking
 ///
 /// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
-/// the end of a [`Container::deferred`] scope wait for the component locks
-/// they need. Never do either while the same thread holds a view: that can
-/// deadlock, so it panics instead (in every build). Queuing with [`Deferred`] and
-/// [`Container::try_lock_view`] never wait.
+/// [`Container::apply_pending`] wait for the component locks they need. Never
+/// do either while the same thread holds a view: that can deadlock, so it
+/// panics instead (in every build). Ending a scope, queuing with [`Deferred`]
+/// and [`Container::try_lock_view`] never wait.
 ///
 /// Clones share the same objects.
 #[derive(Clone)]
@@ -42,7 +44,6 @@ struct Inner {
     object_containers: Vec<Box<dyn ObjectContainer>>,
     /// The component types of each object container, in field order.
     component_type_ids: Vec<Vec<TypeId>>,
-    flush_thread: FlushThread,
 }
 
 impl Container {
@@ -93,7 +94,6 @@ impl Container {
             id: ContainerId::unique(),
             object_containers,
             component_type_ids,
-            flush_thread: FlushThread::default(),
         }))
     }
 
@@ -185,13 +185,16 @@ impl Container {
 
     /// Locks the component containers of every object container matching
     /// `view_desc`, waiting for them if needed. The locks are held until the
-    /// returned view is dropped.
+    /// returned view is dropped. Operations committed by deferred scopes are
+    /// applied first, if their object containers are free.
     ///
     /// # Panics
     ///
     /// - If this thread already holds a view (see [`Container`]'s locking
     ///   notes).
     /// - If `view_desc` was made by another `Container`.
+    /// - If the destructor of a component removed by a committed operation
+    ///   panics.
     #[track_caller]
     pub fn lock_view(&self, view_desc: &ComponentViewDescriptor) -> ComponentView<'_> {
         self.assert_own_view_descriptor(view_desc);
@@ -213,7 +216,9 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If `view_desc` was made by another `Container`.
+    /// - If `view_desc` was made by another `Container`.
+    /// - If the destructor of a component removed by a committed operation
+    ///   panics.
     #[track_caller]
     pub fn try_lock_view(
         &self,
@@ -271,6 +276,10 @@ impl Container {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
+        // If the locks are busy, the view sees the objects without the
+        // committed operations; a later access applies them.
+        let _ = container.apply_pending(token, LockMode::Try);
+
         // Shared, so views do not block each other; held by the view, so the
         // objects stay where they are.
         let objects = __private::read(container.objects(token), mode)?;
@@ -327,10 +336,8 @@ impl Container {
     }
 
     /// Runs `f` with a [`Deferred`] handle for adding and removing objects,
-    /// then applies everything queued, waiting for the component locks.
-    /// Returns what `f` returns.
-    ///
-    /// Views must be dropped before the scope ends, so lock them inside `f`:
+    /// then commits everything it queued and tries to apply it. Returns what
+    /// `f` returns. Never waits for a component lock.
     ///
     /// ```
     /// # pub struct Pos(pub f32);
@@ -359,42 +366,43 @@ impl Container {
     ///             deferred.remove::<Ball>(index);
     ///         }
     ///     }
-    /// }); // the removal is applied here
+    /// }); // the removal is applied here: the view is dropped
     /// # assert_eq!(container.component_iter::<Pos, _>(|iter| iter.count()), 1);
     /// ```
     ///
-    /// The end of the scope applies every queued operation of the container,
-    /// including those queued by other threads' scopes that are still
-    /// running. Scopes can be nested; the inner one applies what is queued so
-    /// far. If `f` panics, its operations stay queued and are applied when the
-    /// next scope ends.
+    /// When the scope ends, its operations are appended to those committed
+    /// before, and every committed operation whose object type is free is
+    /// applied. If a view (of any thread, this one included) holds an object
+    /// type, its operations stay committed, and the next access to it that
+    /// finds it free applies them: locking a view, ending a scope, or
+    /// [`Container::try_apply_pending`]. A view never sees part of a scope's
+    /// operations on one object type; it sees all of them or none.
+    /// [`Container::apply_pending`] waits until everything is applied.
     ///
-    /// The operations are applied one object type at a time. A view sees all
-    /// of a scope's changes to an object type or none of them, but a view
+    /// The operations are applied one object type at a time, so a view
     /// spanning several object types can see the changes to one type before
     /// those to another (for example an object replaced by an object of
     /// another type briefly appearing twice, or not at all).
     ///
+    /// Scopes can be nested; each commits its own operations when it ends.
+    /// Scopes on different threads commit in the order they end. If `f`
+    /// panics, its operations are still committed.
+    ///
     /// # Panics
     ///
-    /// - If this thread still holds a view when the scope ends.
-    /// - If the destructor of a removed component panics. The operations of
-    ///   the other object types are still applied first.
+    /// If the destructor of a removed component panics. The operations of the
+    /// other object types are still applied first.
     #[track_caller]
     pub fn deferred<R>(&self, f: impl FnOnce(&Deferred<'_>) -> R) -> R {
-        let result = f(&Deferred::new(self));
-        self.end_scope();
+        let deferred = Deferred::new(self);
+        let result = f(&deferred);
+        drop(deferred);
+        let _ = self.try_apply_pending();
         result
     }
 
-    /// Like [`Container::deferred`], for async code. Applying the queued
-    /// operations never blocks the executor. If the locks are free, they are
-    /// applied right away. If someone else holds them, the task yields once
-    /// and tries again; if they are still busy, a helper thread waits for the
-    /// locks and applies the operations while the task sleeps. So a contended
-    /// scope neither keeps a core busy nor can be starved by views that keep
-    /// overlapping: the helper waits in line like [`Container::deferred`].
-    /// The helper thread only runs while there is such a scope.
+    /// Like [`Container::deferred`], for async code. Ending the scope never
+    /// waits for a lock, so it never blocks the executor.
     ///
     /// ```
     /// # use nalfecs::{Container, ObjectContainer};
@@ -432,52 +440,32 @@ impl Container {
     /// views between `await`s.
     ///
     /// If the returned future is dropped before it completes (for example a
-    /// cancelled task), its operations stay queued and are applied when the
-    /// next scope ends, or by the helper thread if it was already asked to.
+    /// cancelled task), the operations queued so far are still committed. If
+    /// it is leaked instead (with `std::mem::forget`), they are lost.
     ///
     /// # Panics
     ///
-    /// - If applying the operations is blocked while this thread holds a
-    ///   view, which could make it wait forever. For example a view held
-    ///   across the end of the scope on a single-threaded runtime. The check
-    ///   cannot tell which task holds the view: it also panics when another
-    ///   task on this thread holds one (even of other components) while
-    ///   someone else blocks the operations, although that other task would
-    ///   release it eventually.
-    /// - If the destructor of a removed component panics. The operations of
-    ///   the other object types are still applied first.
+    /// Like [`Container::deferred`].
     pub async fn deferred_async<R>(&self, f: impl AsyncFnOnce(&Deferred<'_>) -> R) -> R {
-        let result = f(&Deferred::new(self)).await;
-        self.end_async_scope().await;
+        let deferred = Deferred::new(self);
+        let result = f(&deferred).await;
+        drop(deferred);
+        let _ = self.try_apply_pending();
         result
     }
 
+    /// Applies every operation committed by deferred scopes, waiting for the
+    /// locks. Waiting in line, it cannot be starved by views that keep
+    /// overlapping, unlike the tries of the other accesses.
+    ///
+    /// # Panics
+    ///
+    /// - If this thread holds a view (see [`Container`]'s locking notes).
+    /// - If the destructor of a removed component panics. The operations of
+    ///   the other object types are still applied first.
     #[track_caller]
-    fn end_scope(&self) {
-        assert_can_block_on_locks("ending a `Container::deferred` scope");
-        self.apply_pending();
-    }
-
-    async fn end_async_scope(&self) {
-        if self.try_apply_pending() {
-            return;
-        }
-
-        // On a single-threaded runtime a view held by this thread may never
-        // be released while this task waits.
-        assert_can_block_on_locks("ending a `Container::deferred_async` scope");
-
-        // Short contention is common: let the lock holders run once.
-        YieldNow::default().await;
-        if self.try_apply_pending() {
-            return;
-        }
-
-        self.0.flush_thread.flush(self).await;
-    }
-
-    /// Applies every queued operation, waiting for the locks.
-    pub(crate) fn apply_pending(&self) {
+    pub fn apply_pending(&self) {
+        assert_can_block_on_locks("applying the pending operations");
         let token = &Token::new();
         self.for_each_object_container(|object_container| {
             object_container
@@ -486,20 +474,25 @@ impl Container {
         });
     }
 
-    /// Applies what it can without waiting. Returns whether everything was
-    /// applied.
-    fn try_apply_pending(&self) -> bool {
+    /// Applies the operations committed by deferred scopes to every object
+    /// type that is free, without waiting. Fails if a view held any of the
+    /// others; their operations stay committed.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Container::apply_pending`], except that holding a view is fine.
+    pub fn try_apply_pending(&self) -> Result<(), WouldBlock> {
         let token = &Token::new();
-        let mut applied_everything = true;
+        let mut result = Ok(());
         self.for_each_object_container(|object_container| {
             if object_container
                 .apply_pending(token, LockMode::Try)
                 .is_err()
             {
-                applied_everything = false;
+                result = Err(WouldBlock);
             }
         });
-        applied_everything
+        result
     }
 
     /// Runs `f` for every object container, even if it panics for one (when
@@ -517,32 +510,8 @@ impl Container {
             resume_unwind(panic);
         }
     }
-
-    pub(crate) fn flush_thread(&self) -> &FlushThread {
-        &self.0.flush_thread
-    }
 }
 
 fn as_any(container: &dyn ObjectContainer) -> &dyn Any {
     container
-}
-
-/// Lets the executor run other tasks once, without depending on a specific
-/// runtime.
-#[derive(Default)]
-struct YieldNow {
-    yielded: bool,
-}
-
-impl Future for YieldNow {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.yielded {
-            return Poll::Ready(());
-        }
-        self.yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
 }
