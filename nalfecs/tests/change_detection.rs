@@ -255,11 +255,17 @@ fn object_container_iter_and_optional_tracked_components() {
 fn concurrent_reader_never_misses_a_change() {
     let (container, _) = balls(1);
     const WRITES: i32 = 20_000;
+    // The writer starts once the reader has looked once, so the reader
+    // looks at least twice, however the threads are scheduled: a fast
+    // writer could otherwise finish before the reader's first look.
+    let reader_looked = std::sync::Arc::new(std::sync::Barrier::new(2));
 
     let writer = {
         let container = container.clone();
+        let reader_looked = reader_looked.clone();
         std::thread::spawn(move || {
             let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
+            reader_looked.wait();
             for value in 1..=WRITES {
                 let mut view = container.lock_view(&desc);
                 for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, &mut view) {
@@ -284,6 +290,10 @@ fn concurrent_reader_never_misses_a_change() {
         last_value = Some(value);
         last_tick = view.change_tick();
         rounds += 1;
+        if rounds == 1 {
+            drop(view);
+            reader_looked.wait();
+        }
     }
     writer.join().unwrap();
     assert!(rounds > 1);
@@ -470,10 +480,16 @@ mod added {
     fn concurrent_reader_never_misses_an_add() {
         let container = walls();
         const ADDS: usize = 5_000;
+        // The writer starts once the reader has looked once, so the reader
+        // looks at least twice, however the threads are scheduled: a fast
+        // writer could otherwise finish before the reader's first look.
+        let reader_looked = std::sync::Arc::new(std::sync::Barrier::new(2));
 
         let writer = {
             let container = container.clone();
+            let reader_looked = reader_looked.clone();
             std::thread::spawn(move || {
+                reader_looked.wait();
                 for pos in 0..ADDS {
                     add_wall(&container, pos as i32);
                 }
@@ -499,6 +515,11 @@ mod added {
             }
             last_tick = view.change_tick();
             rounds += 1;
+            if rounds == 1 {
+                drop(view);
+                reader_looked.wait();
+                continue;
+            }
             if writer.is_finished() && known.len() < ADDS {
                 // Everything is applied once the writer is done.
                 drop(view);
