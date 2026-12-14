@@ -331,9 +331,10 @@
 //! subscribers, nothing changes: it is dropped when its removal is applied.
 //!
 //! Read with [`RemovalReceiver::drain`], without waiting, or
-//! [`RemovalReceiver::recv`] in async code. The queue is unbounded, so
-//! reading it regularly is the subscriber's responsibility; dropping the
-//! receiver ends the subscription.
+//! [`RemovalReceiver::recv`] in async code. [`removed_iter!`] reads the
+//! drained objects like a view. The queue is unbounded, so reading it
+//! regularly is the subscriber's responsibility; dropping the receiver ends
+//! the subscription.
 //!
 //! ```
 //! # use nalfecs::{Container, ObjectContainer};
@@ -351,11 +352,11 @@
 //!     });
 //! };
 //!
-//! // Every frame, without waiting.
+//! // Every frame, without waiting, like a view.
 //! remove_a_ball(1.0);
-//! for removed in removals.drain() {
-//!     let position = removed.component::<Position>().unwrap();
-//!     println!("{:?} was removed at {}", removed.index(), position.0);
+//! let removed = removals.drain();
+//! for (index, position) in nalfecs::removed_iter!(<Position>, &removed) {
+//!     println!("{index:?} was removed at {}", position.0);
 //! }
 //!
 //! // In async code, waiting for the next one.
@@ -564,7 +565,7 @@ pub use deferred::*;
 ///   on the parameters (`a: A, b: B`), [`Container::new`] panics instead.
 /// - `#[track_changes]` with arguments: it takes none.
 pub use nalfecs_macros::object;
-pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject};
+pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject, RemovedObjects};
 
 /// The components a view needs, and how, for
 /// [`Container::view_descriptor`]: a shorter way to write the
@@ -709,6 +710,64 @@ pub use nalfecs_macros::container_get;
 /// - If `changed A` names a component that is not marked
 ///   `#[track_changes]`.
 pub use nalfecs_macros::object_container_iter;
+
+/// Iterates removed objects like a view: the ones taken by
+/// [`RemovalReceiver::drain`], or any references to [`RemovedObject`]s.
+///
+/// `removed_iter!(<A, ?B>, &removed)` yields `(ObjectIndex, &A,
+/// Option<&B>)`: the object's former index and its components. Like a view,
+/// it covers the objects that have every non-optional component, and yields
+/// `None` for an optional one they do not have. The components need not be
+/// the ones of the subscription's view descriptor, which only selects the
+/// object types.
+///
+/// Removed objects can only be read: `mut`, `track mut`, `changed` and
+/// `added` are compile errors.
+///
+/// ```
+/// # use nalfecs::{Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # #[nalfecs::object(container_name = "WallContainer")]
+/// # pub struct Wall { position: Position }
+/// # let container = Container::new([
+/// #     Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
+/// #     Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
+/// # ]);
+/// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+/// let mut removals = container.subscribe_to_removals(&positions);
+/// let (ball, wall) = container.deferred(|deferred| {
+///     let ball = deferred.add(Ball { position: Position(1.0), velocity: Velocity(2.0) });
+///     let wall = deferred.add(Wall { position: Position(3.0) });
+///     (ball.unwrap(), wall.unwrap())
+/// });
+/// container.deferred(|deferred| {
+///     deferred.remove::<Ball>(ball);
+///     deferred.remove::<Wall>(wall);
+/// });
+///
+/// let removed = removals.drain();
+/// // Both have a position; only the ball has a velocity.
+/// let positions: Vec<_> = nalfecs::removed_iter!(<Position, ?Velocity>, &removed)
+///     .map(|(_index, position, velocity)| (position.0, velocity.map(|velocity| velocity.0)))
+///     .collect();
+/// assert_eq!(positions, [(1.0, Some(2.0)), (3.0, None)]);
+/// // Only the ball has both.
+/// assert_eq!(nalfecs::removed_iter!(<Position, Velocity>, &removed).count(), 1);
+///
+/// // One object, as received by `recv`.
+/// # let other = container.deferred(|deferred| deferred.add(Wall { position: Position(4.0) }).unwrap());
+/// # container.deferred(|deferred| { deferred.remove::<Wall>(other); });
+/// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+/// let one = removals.recv().await.unwrap();
+/// for (_index, position) in nalfecs::removed_iter!(<Position>, [&one]) {
+///     assert_eq!(position.0, 4.0);
+/// }
+/// # });
+/// ```
+pub use nalfecs_macros::removed_iter;
 
 /// Like [`container_iter!`], and prints the generated code while compiling.
 pub use nalfecs_macros::container_iter_debug;

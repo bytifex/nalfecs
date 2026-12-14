@@ -356,3 +356,63 @@ fn recv_ends_at_once_without_covered_object_types() {
         assert!(removals.recv().await.is_none());
     });
 }
+
+/// `removed_iter!` reads removed objects like a view: in removal order, only
+/// the objects that have every non-optional component, with `None` for a
+/// missing optional one.
+#[test]
+fn removed_objects_are_iterated_like_a_view() {
+    let world = World::new();
+    let ball = world.add_ball(1);
+    let wall = world.add_wall(2);
+    let removals = world
+        .container
+        .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Pos>)));
+    world.remove_ball(ball);
+    world
+        .container
+        .deferred(|deferred| assert!(deferred.remove::<Wall>(wall)));
+
+    let removed = removals.drain();
+    let all: Vec<_> = nalfecs::removed_iter!(<Pos, ?Vel>, &removed)
+        .map(|(index, pos, vel)| (index, pos.0, vel.map(|vel| vel.0)))
+        .collect();
+    assert_eq!(all, [(ball, 1, Some(10)), (wall, 2, None)]);
+
+    let with_vel: Vec<_> = nalfecs::removed_iter!(<Vel, Pos,>, &removed)
+        .map(|(index, vel, pos)| (index, vel.0, pos.0))
+        .collect();
+    assert_eq!(with_vel, [(ball, 10, 1)]);
+
+    // Still holds them, so they are dropped only with the batch.
+    assert_eq!(removed.len(), 2);
+    assert_eq!(world.drops(), 0);
+    drop(removed);
+    assert_eq!(world.drops(), 1);
+}
+
+/// The batch can also be consumed by value, as before.
+#[test]
+fn a_drained_batch_hands_out_its_objects_by_value() {
+    let world = World::new();
+    let balls = [world.add_ball(1), world.add_ball(2), world.add_ball(3)];
+    let removals = world
+        .container
+        .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Vel>)));
+    for ball in balls {
+        world.remove_ball(ball);
+    }
+
+    let mut removed = removals.drain();
+    assert_eq!(removed.len(), 3);
+    let first = removed.next().unwrap();
+    assert_eq!(first.index(), balls[0]);
+    // Iterating by reference sees what is left.
+    assert_eq!(nalfecs::removed_iter!(<Pos>, &removed).count(), 2);
+    let last = removed.next_back().unwrap();
+    assert_eq!(last.index(), balls[2]);
+    assert_eq!(
+        removed.map(|removed| removed.index()).collect::<Vec<_>>(),
+        [balls[1]]
+    );
+}

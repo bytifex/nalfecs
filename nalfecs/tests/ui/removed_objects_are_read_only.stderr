@@ -1,0 +1,23 @@
+error: removed objects can only be read: write `A` or `?A`
+  --> tests/ui/removed_objects_are_read_only.rs:14:41
+   |
+14 |     let _ = nalfecs::removed_iter!(<mut Pos>, &removed);
+   |                                         ^^^
+
+error: removed objects can only be read: write `A` or `?A`
+  --> tests/ui/removed_objects_are_read_only.rs:15:48
+   |
+15 |     let _ = nalfecs::removed_iter!(<?track mut Pos>, &removed);
+   |                                                ^^^
+
+error: `changed` selects objects of a view: removed objects are not in one
+  --> tests/ui/removed_objects_are_read_only.rs:16:37
+   |
+16 |     let _ = nalfecs::removed_iter!(<changed Pos>, &removed);
+   |                                     ^^^^^^^
+
+error: `added` selects objects of a view: removed objects are not in one
+  --> tests/ui/removed_objects_are_read_only.rs:17:37
+   |
+17 |     let _ = nalfecs::removed_iter!(<added, Pos>, &removed);
+   |                                     ^^^^^

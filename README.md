@@ -39,7 +39,8 @@ same ones) at the same time.
   Untracked components cost nothing extra.
 - **Removal events.** Subscribe with a read-only view descriptor, and receive
   every removed object it covers, shared between the subscribers and dropped
-  once all of them are done with it; `drain()` or `recv().await`.
+  once all of them are done with it; `drain()` or `recv().await`, and
+  `removed_iter!(<Position, ?Velocity>, &removed)` reads them like a view.
 - **Generic objects.** `Ball<T>` works; each instantiation is its own object
   type.
 

@@ -25,6 +25,14 @@ pub use crate::{
 };
 pub use parking_lot;
 
+/// The removed objects `objects` yields, for `removed_iter!`: names their
+/// type and lifetime, so the generated closure can return their components.
+pub fn removed_objects<'a>(
+    objects: impl IntoIterator<Item = &'a crate::RemovedObject>,
+) -> impl Iterator<Item = &'a crate::RemovedObject> {
+    objects.into_iter()
+}
+
 /// Whether locking waits for a lock held by someone else, or gives up.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {

@@ -216,9 +216,10 @@ impl RemovalReceiver {
     }
 
     /// Takes every removed object received so far, in the order they were
-    /// removed, without waiting.
-    pub fn drain(&self) -> std::collections::vec_deque::IntoIter<RemovedObject> {
-        std::mem::take(&mut self.queue.0.lock().removed).into_iter()
+    /// removed, without waiting. Iterate them by value, or by reference
+    /// like a view, with [`removed_iter!`](crate::removed_iter).
+    pub fn drain(&self) -> RemovedObjects {
+        RemovedObjects(std::mem::take(&mut self.queue.0.lock().removed))
     }
 
     /// Waits for the next removed object. `None` once the `Container` is
@@ -228,6 +229,77 @@ impl RemovalReceiver {
     /// again for another task.
     pub fn recv(&mut self) -> RemovalRecv<'_> {
         RemovalRecv { receiver: self }
+    }
+}
+
+/// The removed objects taken by [`RemovalReceiver::drain`], in the order
+/// they were removed.
+///
+/// An iterator that hands them out by value. Iterating a reference to it
+/// borrows the objects it still holds instead, which
+/// [`removed_iter!`](crate::removed_iter) does to read them like a view:
+///
+/// ```
+/// # use nalfecs::{Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+/// let removals = container.subscribe_to_removals(&positions);
+/// let ball = container.deferred(|deferred| {
+///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(2.0) }).unwrap()
+/// });
+/// container.deferred(|deferred| {
+///     deferred.remove::<Ball>(ball);
+/// });
+///
+/// let removed = removals.drain();
+/// for (index, position, velocity) in nalfecs::removed_iter!(<Position, ?Velocity>, &removed) {
+///     assert_eq!(index, ball);
+///     assert_eq!((position.0, velocity.map(|velocity| velocity.0)), (1.0, Some(2.0)));
+/// }
+/// assert_eq!(removed.len(), 1);
+/// ```
+#[derive(Debug, Default)]
+pub struct RemovedObjects(VecDeque<RemovedObject>);
+
+impl RemovedObjects {
+    /// The objects it still holds, by reference.
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, RemovedObject> {
+        self.0.iter()
+    }
+}
+
+impl Iterator for RemovedObjects {
+    type Item = RemovedObject;
+
+    fn next(&mut self) -> Option<RemovedObject> {
+        self.0.pop_front()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.0.len(), Some(self.0.len()))
+    }
+}
+
+impl DoubleEndedIterator for RemovedObjects {
+    fn next_back(&mut self) -> Option<RemovedObject> {
+        self.0.pop_back()
+    }
+}
+
+impl ExactSizeIterator for RemovedObjects {}
+
+impl std::iter::FusedIterator for RemovedObjects {}
+
+impl<'a> IntoIterator for &'a RemovedObjects {
+    type Item = &'a RemovedObject;
+    type IntoIter = std::collections::vec_deque::Iter<'a, RemovedObject>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

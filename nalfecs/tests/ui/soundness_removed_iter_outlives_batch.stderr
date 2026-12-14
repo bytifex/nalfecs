@@ -1,0 +1,18 @@
+error[E0597]: `removed` does not live long enough
+  --> tests/ui/soundness_removed_iter_outlives_batch.rs:19:39
+   |
+17 |     let positions: Vec<&Pos> = {
+   |         ---------
+   |         |
+   |         borrow later stored here
+   |         variable `positions` declared here
+18 |         let removed = removals.drain();
+   |             ------- binding `removed` declared here
+19 |         nalfecs::removed_iter!(<Pos>, &removed)
+   |                                       ^^^^^^^^ borrowed value does not live long enough
+...
+22 |     };
+   |     - `removed` dropped here while still borrowed
+   |
+   = note: `positions` is a collection that stores borrowed references, but `removed` does not live long enough to be stored in it
+   = help: buffer reuse with borrowed references requires unsafe code or restructuring
