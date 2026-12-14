@@ -58,6 +58,20 @@ jobs:
       # Optimizations change the timing of the concurrency tests.
       - run: cargo test --workspace --release -- --skip compile_fail
 
+  wasm:
+    name: WebAssembly build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # The crate must work in the browser, which has no threads: it must not
+      # depend on spawning them. Only the library builds here; the tests use
+      # threads and tokio's multi-threaded runtime.
+      - run: cargo build -p nalfecs --target wasm32-unknown-unknown
+
   compile-fail:
     name: Compile-fail tests
     runs-on: ubuntu-latest
