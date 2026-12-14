@@ -16,32 +16,38 @@ pub struct ObjectPositions {
 
 impl ObjectPositions {
     /// The number of objects.
+    #[inline]
     pub fn len(&self) -> usize {
         self.indices.len()
     }
 
     /// Whether there are no objects.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
 
     /// The object at each position.
+    #[inline]
     pub fn indices(&self) -> &[ObjectIndexInObjectContainer] {
         &self.indices
     }
 
     /// When the object at each position was added.
+    #[inline]
     pub fn added_ticks(&self) -> &[ChangeTick] {
         &self.added
     }
 
     /// For each position, whether its object was added after `since`.
+    #[inline]
     pub fn added_since(&self, since: ChangeTick) -> impl Iterator<Item = bool> + '_ {
         self.added.iter().map(move |&added| added > since)
     }
 
     /// The position of the object at `index`, if it is stored. Stale indices
     /// (of removed objects) have none, even if their slot was reused.
+    #[inline]
     pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
         let position = (*self.positions.get(index.slot)?)?;
         (self.indices[position] == index).then_some(position)
@@ -55,6 +61,7 @@ impl ObjectPositions {
     ///
     /// If the slot of `index` is already stored.
     #[doc(hidden)]
+    #[inline]
     pub fn __push(
         &mut self,
         _token: &Token,
@@ -81,6 +88,7 @@ impl ObjectPositions {
     /// that position, from which the components must be swap-removed too.
     /// Returns `None` if `index` is not stored. Only callable by nalfecs.
     #[doc(hidden)]
+    #[inline]
     pub fn __swap_remove(
         &mut self,
         _token: &Token,

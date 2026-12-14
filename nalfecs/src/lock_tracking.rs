@@ -22,6 +22,7 @@ thread_local! {
 pub(crate) struct HeldView(());
 
 impl HeldView {
+    #[inline]
     pub(crate) fn new() -> Self {
         HELD_VIEWS.with(|held| held.set(held.get() + 1));
         Self(())
@@ -29,6 +30,7 @@ impl HeldView {
 }
 
 impl Drop for HeldView {
+    #[inline]
     fn drop(&mut self) {
         HELD_VIEWS.with(|held| held.set(held.get() - 1));
     }
@@ -42,6 +44,7 @@ pub(crate) struct ViewAcquisition {
 }
 
 impl ViewAcquisition {
+    #[inline]
     #[track_caller]
     pub(crate) fn start() -> Self {
         assert_can_block_on_locks("locking a component view");
@@ -53,6 +56,7 @@ impl ViewAcquisition {
 }
 
 impl Drop for ViewAcquisition {
+    #[inline]
     fn drop(&mut self) {
         ACQUIRING_VIEW.with(|acquiring| acquiring.set(self.was_acquiring));
     }
@@ -61,6 +65,7 @@ impl Drop for ViewAcquisition {
 /// Panics if the current thread holds a component view, because `operation`
 /// would then wait for component locks while holding some, which can
 /// deadlock.
+#[inline]
 #[track_caller]
 pub fn assert_can_block_on_locks(operation: &str) {
     let held = HELD_VIEWS.with(Cell::get);

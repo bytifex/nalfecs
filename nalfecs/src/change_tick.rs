@@ -45,6 +45,7 @@ impl ChangeTicks {
     /// A tick later than every one handed out before. Relaxed ordering is
     /// enough: if one view's locks are released before another acquires
     /// them, the lock orders the two increments.
+    #[inline]
     pub fn next(&self, _token: &Token) -> ChangeTick {
         ChangeTick(self.0.fetch_add(1, Ordering::Relaxed) + 1)
     }
@@ -60,6 +61,7 @@ pub(crate) struct ViewTick<'a> {
 }
 
 impl<'a> ViewTick<'a> {
+    #[inline]
     pub(crate) fn new(tick: Option<ChangeTick>, change_ticks: &'a ChangeTicks) -> Self {
         Self {
             tick: Cell::new(tick),
@@ -67,10 +69,12 @@ impl<'a> ViewTick<'a> {
         }
     }
 
+    #[inline]
     pub(crate) fn set(&self, tick: Option<ChangeTick>) {
         self.tick.set(tick);
     }
 
+    #[inline]
     pub(crate) fn get(&self) -> ChangeTick {
         self.tick.get().unwrap_or_else(|| {
             let tick = self.change_ticks.next(&Token::new());

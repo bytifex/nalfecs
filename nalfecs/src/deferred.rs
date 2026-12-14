@@ -81,6 +81,7 @@ struct LocalOperations {
 }
 
 impl<'c> Deferred<'c> {
+    #[inline]
     pub(crate) fn new(container: &'c Container) -> Self {
         Self {
             container,

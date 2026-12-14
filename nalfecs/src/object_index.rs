@@ -15,6 +15,7 @@ pub struct ObjectIndex {
 
 impl ObjectIndex {
     #[doc(hidden)]
+    #[inline]
     pub fn new(
         object_container_index: ObjectContainerIndex,
         object_index_in_object_container: ObjectIndexInObjectContainer,
@@ -26,11 +27,13 @@ impl ObjectIndex {
     }
 
     /// The object type (object container) of the object.
+    #[inline]
     pub fn object_container_index(&self) -> ObjectContainerIndex {
         self.object_container_index
     }
 
     /// The object, within its object container.
+    #[inline]
     pub fn object_index_in_object_container(&self) -> ObjectIndexInObjectContainer {
         self.object_index_in_object_container
     }

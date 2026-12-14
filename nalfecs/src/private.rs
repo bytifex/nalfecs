@@ -178,6 +178,7 @@ struct Slots {
 }
 
 impl ObjectIndices {
+    #[inline]
     pub fn reserve(&self, _token: &Token) -> ObjectIndexInObjectContainer {
         let mut slots = self.0.lock();
         let slot = slots.free.pop().unwrap_or_else(|| {
@@ -192,6 +193,7 @@ impl ObjectIndices {
     }
 
     /// `index` must be in use.
+    #[inline]
     pub fn release(&self, _token: &Token, index: ObjectIndexInObjectContainer) {
         let mut slots = self.0.lock();
         debug_assert!(slots.versions[index.slot] == index.version);
@@ -200,6 +202,7 @@ impl ObjectIndices {
     }
 
     /// Whether `index` belongs to a stored object or to a queued add.
+    #[inline]
     pub fn is_in_use(&self, index: ObjectIndexInObjectContainer) -> bool {
         // Indices are only made with odd (in use) versions.
         self.0.lock().versions.get(index.slot) == Some(&index.version)

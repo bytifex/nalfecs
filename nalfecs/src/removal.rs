@@ -96,6 +96,7 @@ impl RemovalSubscribers {
     /// be published, so batches arrive in the order they were applied, and
     /// nobody can subscribe, so subscribers only receive the batches applied
     /// after they subscribed.
+    #[inline]
     pub fn start_publishing(&self, _token: &Token, any_removed: bool) -> Option<Publishing<'_>> {
         // Without subscribers now, the batch is not published: a
         // subscription made later comes after the batch was applied.
