@@ -575,6 +575,41 @@ impl Container {
         result
     }
 
+    /// How many operations committed by deferred scopes wait to be applied
+    /// to the `T` objects: each add and each remove counts as one. `None` if
+    /// the container does not store `T` objects.
+    ///
+    /// They wait while a view holds the object type (see
+    /// [Concurrency](crate#concurrency)). A count that keeps growing means a
+    /// view is held for too long.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # pub struct Ball { position: Position }
+    /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    /// let view = container.lock_view(&positions);
+    /// container.deferred(|deferred| {
+    ///     let _ = deferred.add(Ball { position: Position(0.0) });
+    /// });
+    /// // The view holds the balls, so the add waits.
+    /// assert_eq!(container.pending_operations::<Ball>(), Some(1));
+    ///
+    /// drop(view);
+    /// container.apply_pending();
+    /// assert_eq!(container.pending_operations::<Ball>(), Some(0));
+    /// ```
+    pub fn pending_operations<T>(&self) -> Option<usize>
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        let (_, container) = self.object_container_for::<T>()?;
+        Some(container.pending(&Token::new()).len(&Token::new()))
+    }
+
     /// Subscribes to the objects removed from the object types `view_desc`
     /// covers (the ones a view of it would lock). Every removed object is
     /// handed to every subscriber, read-only, and dropped once the last one

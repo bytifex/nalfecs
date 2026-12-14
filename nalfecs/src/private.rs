@@ -287,6 +287,14 @@ impl<T> PendingQueue<T> {
         }
     }
 
+    /// How many committed operations are waiting.
+    pub fn len(&self, _token: &Token) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        self.queue.lock().operations.len()
+    }
+
     /// Whether no operation is waiting.
     pub fn is_empty(&self) -> bool {
         !self.has_operations.load(Ordering::Acquire)

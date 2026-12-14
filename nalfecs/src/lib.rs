@@ -414,6 +414,10 @@
 //! view keeps them pending instead of being waited for. If views keep
 //! overlapping, [`Container::apply_pending`] waits in line for the locks.
 //!
+//! So keep views short-lived, inside a scope or not: while a view holds an
+//! object type, the adds and removes of every scope changing it stay
+//! pending, and pile up. [`Container::pending_operations`] counts them.
+//!
 //! All locks are taken in one fixed order, so threads cannot deadlock each
 //! other. A thread can still deadlock itself: by locking a view, or calling
 //! [`Container::apply_pending`], while it holds a view. Both panic instead

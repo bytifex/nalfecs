@@ -973,3 +973,34 @@ mod panicking_destructor {
         assert_eq!(pos_count(&container), 1);
     }
 }
+
+/// Operations a view keeps pending are counted per object type, until they
+/// are applied.
+#[test]
+fn pending_operations_are_counted_per_object_type() {
+    #[nalfecs::object(container_name = "UnstoredContainer")]
+    pub struct Unstored {
+        pos: Pos,
+    }
+
+    let container = container();
+    assert_eq!(container.pending_operations::<Bx>(), Some(0));
+    assert_eq!(container.pending_operations::<Unstored>(), None);
+
+    let boxes = container.view_descriptor(&[ComponentAccess::immutable::<Vel>()]);
+    let view = container.lock_view(&boxes);
+    let added = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
+    container.deferred(|deferred| {
+        let _ = deferred.add(bx(2));
+        assert!(deferred.remove::<Bx>(added));
+        let _ = deferred.add(ball(3));
+    });
+    // The view holds the boxes, not the balls: their add was applied.
+    assert_eq!(container.pending_operations::<Bx>(), Some(3));
+    assert_eq!(container.pending_operations::<Ball>(), Some(0));
+
+    drop(view);
+    container.apply_pending();
+    assert_eq!(container.pending_operations::<Bx>(), Some(0));
+    assert_eq!(pos_count(&container), 2);
+}
