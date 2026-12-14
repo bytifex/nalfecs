@@ -12,6 +12,7 @@ use crate::{
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
     Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
     ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
+    component_access::ComponentAccess,
     component_list::{AccessList, ReadOnlyAccessList},
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
@@ -193,7 +194,17 @@ impl Container {
         components: ComponentList<L>,
     ) -> ComponentViewDescriptor<L> {
         let _ = components;
-        let component_accesses = &L::accesses()[..];
+        self.view_descriptor_of(&L::accesses())
+    }
+
+    /// [`Container::view_descriptor`] of `component_accesses`, which must
+    /// be `L`'s. Lets [`Container::component_iter`] pass them without
+    /// allocating.
+    #[track_caller]
+    fn view_descriptor_of<L>(
+        &self,
+        component_accesses: &[ComponentAccess],
+    ) -> ComponentViewDescriptor<L> {
         for (position, access) in component_accesses.iter().enumerate() {
             if component_accesses[..position]
                 .iter()
@@ -404,7 +415,8 @@ impl Container {
     /// If this thread already holds a view, like [`Container::lock_view`].
     #[track_caller]
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
-        let view_desc = self.view_descriptor(ComponentList::<(Read<T>, ())>::new());
+        let view_desc =
+            self.view_descriptor_of::<(Read<T>, ())>(&[ComponentAccess::immutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&[T]> = view
             .object_container_views_mut()
@@ -424,7 +436,8 @@ impl Container {
         &self,
         f: impl FnOnce(ComponentIterMut<'_, T>) -> R,
     ) -> R {
-        let view_desc = self.view_descriptor(ComponentList::<(Write<T>, ())>::new());
+        let view_desc =
+            self.view_descriptor_of::<(Write<T>, ())>(&[ComponentAccess::mutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
