@@ -65,6 +65,7 @@ impl<'a, L> ComponentView<'a, L> {
     /// Pass the [`ComponentView::change_tick`] of an earlier view of the same
     /// components: holding their locks, it is ordered against every view that
     /// writes them, so no change is missed.
+    #[must_use]
     pub fn with_since(mut self, since: ChangeTick) -> Self {
         for view in &mut self.object_container_views {
             view.set_since(since);

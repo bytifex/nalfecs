@@ -189,6 +189,7 @@ impl Container {
     /// (like a type alias), because locking it twice would deadlock. Listing
     /// the same name twice is a compile error.
     #[track_caller]
+    #[must_use]
     pub fn view_descriptor<L: AccessList>(
         &self,
         components: ComponentList<L>,
@@ -272,6 +273,7 @@ impl Container {
     /// - If the destructor of a component removed by a committed operation
     ///   panics.
     #[track_caller]
+    #[must_use]
     pub fn lock_view<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
@@ -293,6 +295,10 @@ impl Container {
 
     /// Like [`Container::lock_view`], but fails instead of waiting if a lock
     /// is held by someone else. Can be called while holding another view.
+    ///
+    /// # Errors
+    ///
+    /// [`WouldBlock`] if a lock the view needs is held by someone else.
     ///
     /// # Panics
     ///
@@ -325,6 +331,7 @@ impl Container {
     ///
     /// Like [`Container::lock_view`].
     #[track_caller]
+    #[must_use]
     pub fn lock_view_for_object<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
@@ -581,6 +588,11 @@ impl Container {
     /// type that is free, without waiting. Fails if a view held any of the
     /// others; their operations stay committed.
     ///
+    /// # Errors
+    ///
+    /// [`WouldBlock`] if a view held an object type that has operations to
+    /// apply.
+    ///
     /// # Panics
     ///
     /// Like [`Container::apply_pending`], except that holding a view is fine.
@@ -667,6 +679,7 @@ impl Container {
     ///
     /// `view_desc` must only read its components (removed objects can only
     /// be read): one that writes is a compile error.
+    #[must_use]
     pub fn subscribe_to_removals<L: ReadOnlyAccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,

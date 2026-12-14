@@ -1,9 +1,8 @@
 # Todo
-* optional component in view descriptors
 * consider using small buffer optimization in iterators
 * consider generating `Container` also
-  * remove `GenerationalSlotMap<Arc<dyn ContainerType>>` from it and generate fields for each 
-  * this may eliminate the possibility of dynamic container adding and removing
+  * generate a field for each object container, instead of a list of `Box<dyn ObjectContainer>`
+  * this may make the duplicate object type check of `Container::new` a compile error
 
 * choose archetype or object
 

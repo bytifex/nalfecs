@@ -28,6 +28,10 @@ impl syn::parse::Parse for Item {
                 span,
                 "expected at least one field (component)",
             )),
+            // Component ids are `u16`s.
+            syn::Fields::Named(fields) if fields.named.len() > usize::from(u16::MAX) => Err(
+                syn::Error::new(span, "an object can have at most 65535 fields (components)"),
+            ),
             syn::Fields::Named(_) => Ok(Item {
                 item: item_struct,
                 tracked,
@@ -68,6 +72,7 @@ impl Item {
                 quote! { ::core::default::Default::default() }
             }
         });
+        // At most `u16::MAX` fields, checked when parsing.
         let ids = 0..fields.len() as u16;
         let tracked = &self.tracked;
 
