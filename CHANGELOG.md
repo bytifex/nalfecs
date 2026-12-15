@@ -41,7 +41,9 @@ The first release.
   guards. `ObjectContainerView::split` returns the containers nested like
   the component list.
 - In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as
-  fast as a `for` loop over it.
+  fast as a `for` loop over it. Its `for_each` calls the loop body directly,
+  so a body that looks up other objects stays inlined too (lists without
+  `changed` and `added`).
 
 ### Adding and removing objects
 

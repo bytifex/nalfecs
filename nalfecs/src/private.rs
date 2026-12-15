@@ -55,6 +55,111 @@ pub fn part_of<'v, 'a, L: crate::AccessListTail>(
     part
 }
 
+/// The iterator of `container_iter!`: the objects of every part of a view,
+/// `items` making each part's iterator.
+///
+/// `for_each` loops over the parts and their objects here, calling the
+/// caller's closure directly. [`FlatMap`](std::iter::FlatMap)'s calls it
+/// through a closure of the standard library, which the compiler may place
+/// in another codegen unit than the loop: then every object costs a function
+/// call, and a loop body that looks up other objects ran about 1.7 times as
+/// long. `fold` (and so `count`, `sum`, ...) folds each part's iterator.
+/// `next`, for `for` loops, works like [`FlatMap`](std::iter::FlatMap)'s.
+///
+/// Only for lists without `changed` and `added`: the `filter_map` those make
+/// is slower driven by `next` than folded, so those keep
+/// [`FlatMap`](std::iter::FlatMap).
+pub struct PartsIter<P, F, I>
+where
+    P: Iterator,
+    F: FnMut(P::Item) -> I,
+    I: IntoIterator,
+{
+    parts: P,
+    items: F,
+    /// The objects of the part `next` is in.
+    current: Option<I::IntoIter>,
+}
+
+/// See [`PartsIter`].
+#[inline(always)]
+pub fn parts_iter<P, F, I>(parts: P, items: F) -> PartsIter<P, F, I>
+where
+    P: Iterator,
+    F: FnMut(P::Item) -> I,
+    I: IntoIterator,
+{
+    PartsIter {
+        parts,
+        items,
+        current: None,
+    }
+}
+
+impl<P, F, I> Iterator for PartsIter<P, F, I>
+where
+    P: Iterator,
+    F: FnMut(P::Item) -> I,
+    I: IntoIterator,
+{
+    type Item = I::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<I::Item> {
+        loop {
+            if let Some(current) = &mut self.current {
+                if let Some(item) = current.next() {
+                    return Some(item);
+                }
+                self.current = None;
+            }
+            let part = self.parts.next()?;
+            self.current = Some((self.items)(part).into_iter());
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let current = self
+            .current
+            .as_ref()
+            .map_or(0, |current| current.size_hint().0);
+        (current, None)
+    }
+
+    #[inline]
+    fn for_each<G>(mut self, mut f: G)
+    where
+        G: FnMut(I::Item),
+    {
+        if let Some(current) = self.current {
+            for item in current {
+                f(item);
+            }
+        }
+        for part in self.parts {
+            for item in (self.items)(part) {
+                f(item);
+            }
+        }
+    }
+
+    #[inline]
+    fn fold<B, G>(mut self, init: B, mut fold: G) -> B
+    where
+        G: FnMut(B, I::Item) -> B,
+    {
+        let mut accumulator = init;
+        if let Some(current) = self.current {
+            accumulator = current.fold(accumulator, &mut fold);
+        }
+        for part in self.parts {
+            accumulator = (self.items)(part).into_iter().fold(accumulator, &mut fold);
+        }
+        accumulator
+    }
+}
+
 /// `index`: for `container_get!`, which needs an `ObjectIndex`.
 #[inline(always)]
 pub fn object_index(index: crate::ObjectIndex) -> crate::ObjectIndex {

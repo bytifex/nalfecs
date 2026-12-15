@@ -290,3 +290,35 @@ fn twelve_views() {
     drop((p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, h, l));
     assert_eq!(healths(&container), [3, 3]);
 }
+
+/// `container_iter!` continues where `next` stopped, in `for_each` and
+/// `fold`, across object types.
+#[test]
+fn container_iter_finishes_what_next_started() {
+    let container = container();
+    let _ = battle(&container);
+    // Two enemies, then three arrows (or the other way around).
+    let positions = container.view_descriptor(type_descriptors!(<Pos>));
+    let all: Vec<i32> = nalfecs::container_iter!(<Pos>, positions, container)
+        .map(|(_, pos)| pos.0)
+        .collect();
+    assert_eq!(all.len(), 5);
+
+    for taken in 0..=5 {
+        let mut view = container.lock_view(&positions);
+        let mut iter = nalfecs::container_iter!(<Pos>, &mut view);
+        let mut seen: Vec<i32> = iter.by_ref().take(taken).map(|(_, pos)| pos.0).collect();
+        iter.for_each(|(_, pos)| seen.push(pos.0));
+        assert_eq!(seen, all, "for_each after {taken}");
+        drop(view);
+
+        let mut view = container.lock_view(&positions);
+        let mut iter = nalfecs::container_iter!(<Pos>, &mut view);
+        let first: Vec<i32> = iter.by_ref().take(taken).map(|(_, pos)| pos.0).collect();
+        let rest = iter.fold(first, |mut seen, (_, pos)| {
+            seen.push(pos.0);
+            seen
+        });
+        assert_eq!(rest, all, "fold after {taken}");
+    }
+}

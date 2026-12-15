@@ -90,14 +90,25 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
     // `&mut container.lock_view(&desc)`, or the view locked from a
     // descriptor) then live as long as the statement using the iterator. The list must be the view's: a different one does
     // not compile.
+    let per_part = quote! {
+        |#object_container_view| {
+            let #object_container_index = #object_container_view.object_container_index();
+            let #since = #object_container_view.since();
+            #split
+            #items
+        }
+    };
+    // `PartsIter` runs `for_each` without closures of the standard library
+    // in between, which keeps the loop body inlined; the `filter_map` of
+    // `changed` and `added` is faster folded, as `FlatMap` does.
+    let iterator = if components.selects_objects() {
+        quote! { #view.object_container_views_mut().flat_map(#per_part) }
+    } else {
+        quote! { #krate::__private::parts_iter(#view.object_container_views_mut(), #per_part) }
+    };
     quote! {
         match #krate::__private::view_of::<#list>(#view_expr) {
-            #view => #view.object_container_views_mut().flat_map(|#object_container_view| {
-                let #object_container_index = #object_container_view.object_container_index();
-                let #since = #object_container_view.since();
-                #split
-                #items
-            }),
+            #view => #iterator,
         }
     }
     .into()
@@ -510,6 +521,12 @@ impl Components {
                 })
             }
         }
+    }
+
+    /// Whether `changed` or `added` select the objects: then the items are
+    /// filtered.
+    fn selects_objects(&self) -> bool {
+        self.added.is_some() || self.entries.iter().any(|access| access.changed.is_some())
     }
 
     /// `component_0, component_1,`
