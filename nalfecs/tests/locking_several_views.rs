@@ -1,5 +1,5 @@
-//! `Container::lock_views`: several views at once, for different object
-//! types.
+//! `Container::lock_view` with a tuple of descriptors: several views at
+//! once, for different object types.
 
 use std::sync::{
     Arc, Barrier,
@@ -83,7 +83,7 @@ fn iterating_one_view_while_looking_up_in_another() {
     let arrows = container.view_descriptor(type_descriptors!(<mut Pos, Target>));
     let enemies = container.view_descriptor(type_descriptors!(<Pos, mut Health>));
 
-    let (mut arrows, mut enemies) = container.lock_views((&arrows, &enemies));
+    let (mut arrows, mut enemies) = container.lock_view((&arrows, &enemies));
     for (_, arrow, target) in nalfecs::container_iter!(<mut Pos, Target>, &mut arrows) {
         let (enemy, health) =
             nalfecs::container_get!(<Pos, mut Health>, &mut enemies, target.0).unwrap();
@@ -109,7 +109,7 @@ fn three_views_at_once() {
     let enemies = container.view_descriptor(type_descriptors!(<mut Health>));
     let signs = container.view_descriptor(type_descriptors!(<Label>));
 
-    let (mut arrows, mut enemies, mut signs) = container.lock_views((&arrows, &enemies, &signs));
+    let (mut arrows, mut enemies, mut signs) = container.lock_view((&arrows, &enemies, &signs));
     assert_eq!(nalfecs::container_iter!(<Target>, &mut arrows).count(), 3);
     nalfecs::container_iter!(<mut Health>, &mut enemies).for_each(|(_, health)| health.0 = 1);
     let labels: Vec<&str> = nalfecs::container_iter!(<Label>, &mut signs)
@@ -128,7 +128,7 @@ fn views_of_the_same_object_type_panic() {
     let positions = container.view_descriptor(type_descriptors!(<Pos>));
     let healths = container.view_descriptor(type_descriptors!(<Health>));
     // Both cover the enemies.
-    let _views = container.lock_views((&positions, &healths));
+    let _views = container.lock_view((&positions, &healths));
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn locking_views_while_holding_one_panics() {
     let targets = container.view_descriptor(type_descriptors!(<Target>));
     let healths = container.view_descriptor(type_descriptors!(<Health>));
     let _held = container.lock_view(&labels);
-    let _views = container.lock_views((&targets, &healths));
+    let _views = container.lock_view((&targets, &healths));
 }
 
 /// Like `lock_view`, it takes view descriptors made by another container.
@@ -150,7 +150,7 @@ fn view_descriptors_of_another_container() {
     let other = self::container();
     let arrows = other.view_descriptor(type_descriptors!(<Target>));
     let enemies = other.view_descriptor(type_descriptors!(<Health>));
-    let (mut arrows, mut enemies) = container.lock_views((&arrows, &enemies));
+    let (mut arrows, mut enemies) = container.lock_view((&arrows, &enemies));
     assert_eq!(nalfecs::container_iter!(<Target>, &mut arrows).count(), 3);
     assert_eq!(nalfecs::container_iter!(<Health>, &mut enemies).count(), 2);
 }
@@ -169,7 +169,7 @@ fn other_threads_wait_for_what_the_views_lock() {
         std::thread::spawn(move || {
             let arrows = container.view_descriptor(type_descriptors!(<mut Target>));
             let enemies = container.view_descriptor(type_descriptors!(<mut Health>));
-            let _views = container.lock_views((&arrows, &enemies));
+            let _views = container.lock_view((&arrows, &enemies));
             held.wait();
             while !release.load(Ordering::Acquire) {
                 std::thread::yield_now();

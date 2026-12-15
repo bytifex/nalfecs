@@ -1,0 +1,57 @@
+//! What [`Container::lock_view`] locks: one view descriptor, or several
+//! together.
+
+use crate::{ComponentView, ComponentViewDescriptor, Container, component_list::AccessList};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// What [`Container::lock_view`] locks: a reference to a view descriptor,
+/// whose view it returns, or a tuple of two or three, whose views it
+/// returns as a tuple in the same order.
+pub trait ViewDescriptors: sealed::Sealed {
+    /// The view, or the views in the order of the descriptors.
+    type Views<'c>;
+
+    #[doc(hidden)]
+    fn lock(self, container: &Container) -> Self::Views<'_>;
+}
+
+impl<L: AccessList> sealed::Sealed for &ComponentViewDescriptor<L> {}
+
+impl<L: AccessList> ViewDescriptors for &ComponentViewDescriptor<L> {
+    type Views<'c> = ComponentView<'c, L>;
+
+    #[track_caller]
+    fn lock(self, container: &Container) -> Self::Views<'_> {
+        container.lock_one_view(self)
+    }
+}
+
+macro_rules! view_descriptor_tuples {
+    ($($list:ident $desc:ident $parts:ident),+) => {
+        impl<'d, $($list: AccessList),+> sealed::Sealed for ($(&'d ComponentViewDescriptor<$list>,)+) {}
+
+        impl<'d, $($list: AccessList),+> ViewDescriptors for ($(&'d ComponentViewDescriptor<$list>,)+) {
+            type Views<'c> = ($(ComponentView<'c, $list>,)+);
+
+            #[track_caller]
+            fn lock(self, container: &Container) -> Self::Views<'_> {
+                let ($($desc,)+) = self;
+                // A descriptor made by another container lists its object
+                // containers: worked out again for this one.
+                $(
+                    let $parts = container.view_descriptor_if_foreign($desc);
+                    let $desc = $parts.as_ref().unwrap_or($desc);
+                )+
+                let [$($parts,)+] =
+                    container.lock_parts_of_views([$(&$desc.view_descriptors[..],)+]);
+                ($(container.view_of_parts($parts, $desc),)+)
+            }
+        }
+    };
+}
+
+view_descriptor_tuples!(A a parts_a, B b parts_b);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c);

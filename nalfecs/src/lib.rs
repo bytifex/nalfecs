@@ -428,7 +428,7 @@
 //! other. A thread can still deadlock itself: by locking a view, or calling
 //! [`Container::apply_pending`], while it holds a view. Both panic instead
 //! (in every build). To hold views of different object types at once, lock
-//! them together with [`Container::lock_views`]; or use
+//! them together: `container.lock_view((&arrows, &enemies))`; or use
 //! [`Container::try_lock_view`], which never waits.
 //!
 //! In async code, [`Container::deferred_async`] ends its scope the same way,
@@ -502,7 +502,6 @@ mod container;
 mod deferred;
 mod inline_vec;
 mod lock_tracking;
-mod lock_views;
 #[cfg(all(test, nalfecs_loom))]
 mod loom_tests;
 mod missing_container_for_object_type;
@@ -515,6 +514,7 @@ mod object_index_in_object_container;
 mod object_positions;
 mod removal;
 mod sync;
+mod view_descriptors;
 mod would_block;
 
 pub use change_tick::{ChangeTick, Mut, TrackedComponents, TrackedIterMut};
@@ -528,7 +528,6 @@ pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
 pub use deferred::*;
-pub use lock_views::ViewDescriptors;
 pub use missing_container_for_object_type::{MissingContainerForObjectType, ObjectNotAdded};
 /// Makes a struct an object: each of its named fields is a component.
 ///
@@ -583,6 +582,7 @@ pub use missing_container_for_object_type::{MissingContainerForObjectType, Objec
 /// - `#[track_changes]` with arguments: it takes none.
 pub use nalfecs_macros::object;
 pub use removal::{RemovalReceiver, RemovalRecv, RemovedObject, RemovedObjects};
+pub use view_descriptors::ViewDescriptors;
 
 /// The components a view needs, and how, for
 /// [`Container::view_descriptor`]: its component list.
@@ -696,7 +696,7 @@ pub use nalfecs_macros::component_list;
 /// are `container` and `&container`. Like [`Container::lock_view`], it
 /// panics if the thread already holds a view, so it cannot be nested in
 /// another view's loop: lock the views together with
-/// [`Container::lock_views`] there, and pass them.
+/// [`Container::lock_view`] there, and pass them.
 ///
 /// ```
 /// # use nalfecs::{Container, ObjectContainer};

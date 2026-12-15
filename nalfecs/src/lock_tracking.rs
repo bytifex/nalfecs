@@ -73,7 +73,8 @@ pub fn assert_can_block_on_locks(operation: &str) {
     if held > 0 && !acquiring {
         panic!(
             "nalfecs: {operation} while this thread holds a component view can deadlock. \
-             Drop the view first, or use `Container::try_lock_view`."
+             Drop the view first, lock the views together \
+             (`container.lock_view((&a, &b))`), or use `Container::try_lock_view`."
         );
     }
 }

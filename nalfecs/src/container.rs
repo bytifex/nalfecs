@@ -8,7 +8,8 @@ use crate::{
     __private::{self, ChangeTicks, ComponentAccessType, LockMode, RemovalSubscribers, Token},
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
     Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
-    ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
+    ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, ViewDescriptors, WouldBlock,
+    Write,
     component_access::ComponentAccess,
     component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
@@ -38,9 +39,10 @@ use crate::{
 /// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
 /// [`Container::apply_pending`] wait for the component locks they need. Never
 /// do either while the same thread holds a view: that can deadlock, so it
-/// panics instead (in every build). [`Container::lock_views`] locks views of
-/// different object types together instead. Ending a scope, queuing with
-/// [`Deferred`] and [`Container::try_lock_view`] never wait.
+/// panics instead (in every build). To hold several views, lock them
+/// together: [`Container::lock_view`] takes a tuple of view descriptors.
+/// Ending a scope, queuing with [`Deferred`] and [`Container::try_lock_view`]
+/// never wait.
 ///
 /// Clones share the same objects.
 #[derive(Clone)]
@@ -263,25 +265,85 @@ impl Container {
     }
 
     /// Locks the component containers of every object container matching
-    /// `view_desc`, waiting for them if needed. The locks are held until the
-    /// returned view is dropped. Operations committed by deferred scopes are
-    /// applied first, if their object containers are free.
+    /// `view_desc`, waiting for them if needed, and returns the view. The
+    /// locks are held until the view is dropped. Operations committed by
+    /// deferred scopes are applied first, if their object containers are
+    /// free.
+    ///
+    /// # Several views
+    ///
+    /// A thread can hold only one view at a time (see [`Container`]'s
+    /// locking notes). To use several, such as iterating one object type
+    /// while looking up objects of another, lock them together: pass a
+    /// tuple of two or three view descriptors, and get a tuple of their
+    /// views. Their locks are taken together, in the order a single view
+    /// takes its own, so this cannot deadlock either.
+    ///
+    /// The views must cover different object types: two views of the same
+    /// object type would both lock it, and a thread locking a lock twice
+    /// can deadlock. Views of different object types may name the same
+    /// component types, like `Position` here: those are different
+    /// components.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer, ObjectIndex};
+    /// pub struct Position(pub f32);
+    /// pub struct Health(pub i32);
+    /// pub struct Target(pub ObjectIndex);
+    ///
+    /// #[nalfecs::object(container_name = "EnemyContainer")]
+    /// pub struct Enemy { position: Position, health: Health }
+    ///
+    /// #[nalfecs::object(container_name = "ArrowContainer")]
+    /// pub struct Arrow { position: Position, target: Target }
+    ///
+    /// let container = Container::new([
+    ///     Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
+    ///     Box::new(ArrowContainer::new()) as Box<dyn ObjectContainer>,
+    /// ]);
+    /// container.deferred(|deferred| {
+    ///     let enemy = deferred.add(Enemy { position: Position(5.0), health: Health(10) }).unwrap();
+    ///     let _ = deferred.add(Arrow { position: Position(5.0), target: Target(enemy) }).unwrap();
+    /// });
+    ///
+    /// let arrows = container.view_descriptor(nalfecs::type_descriptors!(<Position, Target>));
+    /// let enemies = container.view_descriptor(nalfecs::type_descriptors!(<Position, mut Health>));
+    /// // Iterating the arrows while looking up their targets.
+    /// let (mut arrows, mut enemies) = container.lock_view((&arrows, &enemies));
+    /// for (_arrow, position, target) in nalfecs::container_iter!(<Position, Target>, &mut arrows) {
+    ///     if let Some((enemy_position, health)) =
+    ///         nalfecs::container_get!(<Position, mut Health>, &mut enemies, target.0)
+    ///     {
+    ///         if enemy_position.0 == position.0 {
+    ///             health.0 -= 3;
+    ///         }
+    ///     }
+    /// }
+    /// # drop((arrows, enemies));
+    /// # assert_eq!(container.component_iter::<Health, _>(|healths| healths.map(|h| h.0).sum::<i32>()), 7);
+    /// ```
     ///
     /// # Panics
     ///
-    /// - If this thread already holds a view (see [`Container`]'s locking
-    ///   notes).
+    /// - If this thread already holds a view.
+    /// - If two of the views cover the same object type.
     /// - If the destructor of a component removed by a committed operation
     ///   panics.
     #[track_caller]
     #[must_use]
-    pub fn lock_view<L: AccessList>(
+    pub fn lock_view<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
+        let _acquisition = ViewAcquisition::start();
+        view_descs.lock(self)
+    }
+
+    /// Locks the view of one descriptor, for [`Container::lock_view`].
+    #[track_caller]
+    pub(crate) fn lock_one_view<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
     ) -> ComponentView<'_, L> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
-        let _acquisition = ViewAcquisition::start();
 
         let views = view_desc
             .view_descriptors
