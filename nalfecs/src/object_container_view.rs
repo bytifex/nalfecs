@@ -223,11 +223,13 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
 
     /// Like [`ObjectContainerView::component_container`], but panics
     /// instead of returning `None`.
+    ///
+    /// # Panics
+    ///
+    /// If the `index`-th component is not a `T` locked for reading, or is
+    /// an optional component this object type does not have.
     #[track_caller]
-    pub fn component_container_unchecked<T: 'static>(
-        &self,
-        index: usize,
-    ) -> &ComponentContainer<T> {
+    pub fn expect_component_container<T: 'static>(&self, index: usize) -> &ComponentContainer<T> {
         self.component_container(index)
             .unwrap_or_else(|| wrong_component_type::<T>(index, false))
     }
@@ -253,8 +255,14 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
 
     /// Like [`ObjectContainerView::component_container_mut`], but panics
     /// instead of returning `None`.
+    ///
+    /// # Panics
+    ///
+    /// If the `index`-th component is not a `T` locked for writing, is an
+    /// optional component this object type does not have, or is
+    /// change-tracked.
     #[track_caller]
-    pub fn component_container_mut_unchecked<T: 'static>(
+    pub fn expect_component_container_mut<T: 'static>(
         &mut self,
         index: usize,
     ) -> &mut ComponentContainer<T> {
@@ -356,7 +364,7 @@ fn assert_not_tracked<T>(container: &ComponentContainer<T>) {
 fn wrong_component_type<T>(index: usize, mutable: bool) -> ! {
     let access = if mutable { "mut " } else { "" };
     panic!(
-        "Component type at index {index} is not of type `{access}{}`",
+        "nalfecs: the component at index {index} of the view is not a `{access}{}`",
         std::any::type_name::<T>()
     )
 }

@@ -243,12 +243,15 @@ impl Container {
         only: Option<usize>,
     ) -> ComponentViewDescriptor<L> {
         for (position, access) in component_accesses.iter().enumerate() {
-            if component_accesses[..position]
+            if let Some(earlier) = component_accesses[..position]
                 .iter()
-                .any(|earlier| earlier.type_id() == access.type_id())
+                .position(|earlier| earlier.type_id() == access.type_id())
             {
                 panic!(
-                    "component at index {position} is already part of the view; requesting a component type more than once would deadlock"
+                    "nalfecs: the components at index {earlier} and {position} of the view are both \
+                     `{}` (under different names, like a type alias): a view locks each component \
+                     type once, as locking it twice would deadlock",
+                    access.type_name(),
                 );
             }
         }

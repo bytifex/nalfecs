@@ -503,7 +503,9 @@ async fn modify_some_components(
 /// tell (the same name twice is a compile error), so the view descriptor
 /// panics instead of deadlocking.
 #[test]
-#[should_panic(expected = "already part of the view")]
+#[should_panic(
+    expected = "the components at index 0 and 1 of the view are both `compilation::component::Transform`"
+)]
 fn view_with_duplicate_component_type_panics_instead_of_deadlocking() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
     struct RigidBox {

@@ -12,7 +12,7 @@ fn main() {
     let mut view = container.lock_view(&view_desc);
     let object_container_view = view.object_container_views_mut().next().unwrap();
 
-    let first = object_container_view.component_container_mut_unchecked::<Pos>(0);
-    let second = object_container_view.component_container_mut_unchecked::<Pos>(0);
+    let first = object_container_view.expect_component_container_mut::<Pos>(0);
+    let second = object_container_view.expect_component_container_mut::<Pos>(0);
     let _ = (first.len(), second.len());
 }

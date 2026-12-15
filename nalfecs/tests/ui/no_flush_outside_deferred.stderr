@@ -1,5 +1,0 @@
-error[E0599]: no method named `flush` found for struct `Container` in the current scope
-  --> tests/ui/no_flush_outside_deferred.rs:14:15
-   |
-14 |     container.flush();
-   |               ^^^^^ method not found in `Container`

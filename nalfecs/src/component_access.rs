@@ -8,6 +8,8 @@ use std::any::TypeId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ComponentAccess {
     type_id: TypeId,
+    /// For error messages.
+    type_name: &'static str,
     mutable: bool,
     optional: bool,
 }
@@ -17,6 +19,7 @@ impl ComponentAccess {
     pub fn immutable<T: 'static>() -> Self {
         Self {
             type_id: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
             mutable: false,
             optional: false,
         }
@@ -26,6 +29,7 @@ impl ComponentAccess {
     pub fn mutable<T: 'static>() -> Self {
         Self {
             type_id: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
             mutable: true,
             optional: false,
         }
@@ -48,6 +52,11 @@ impl ComponentAccess {
     /// The component type.
     pub fn type_id(&self) -> TypeId {
         self.type_id
+    }
+
+    /// The name of the component type, for messages.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
     }
 
     /// Whether the component is written.
