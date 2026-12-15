@@ -61,9 +61,8 @@ fn view_covers_object_types_without_optional_components() {
     let (container, ball, wall) = container();
 
     let view_desc = container.view_descriptor(type_descriptors!(<mut Pos, ?Vel>));
-    let mut view = container.lock_view(&view_desc);
     let mut seen = Vec::new();
-    for (index, pos, vel) in nalfecs::container_iter!(<mut Pos, ?Vel>, &mut view) {
+    for (index, pos, vel) in nalfecs::container_iter!(<mut Pos, ?Vel>, view_desc, container) {
         if let Some(vel) = vel {
             pos.0 += vel.0;
         }
@@ -79,8 +78,7 @@ fn required_components_still_select_object_types() {
 
     // Only walls have `Health`.
     let view_desc = container.view_descriptor(type_descriptors!(<Health, ?Vel>));
-    let mut view = container.lock_view(&view_desc);
-    let found: Vec<_> = nalfecs::container_iter!(<Health, ?Vel>, &mut view)
+    let found: Vec<_> = nalfecs::container_iter!(<Health, ?Vel>, view_desc, container)
         .map(|(index, health, vel)| (index, health.0, vel.is_some()))
         .collect();
     assert_eq!(found, [(wall, 5, false)]);

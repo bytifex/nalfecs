@@ -35,6 +35,18 @@ pub fn view_of<'v, 'a, L>(
     view
 }
 
+/// Locks the view `view_desc` describes, for `container_iter!` given a
+/// descriptor and a container. Takes references, so `desc` and `&desc`, and
+/// `container` and `&container`, are all accepted.
+#[inline(always)]
+#[track_caller]
+pub fn lock_view<'c, L: crate::AccessList>(
+    container: &'c crate::Container,
+    view_desc: &crate::ComponentViewDescriptor<L>,
+) -> crate::ComponentView<'c, L> {
+    container.lock_view(view_desc)
+}
+
 /// `part`, if its component list is `L`: see [`view_of`].
 #[inline(always)]
 pub fn part_of<'v, 'a, L>(

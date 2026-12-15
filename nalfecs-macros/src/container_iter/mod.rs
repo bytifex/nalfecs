@@ -39,16 +39,31 @@ pub fn type_descriptors(input: TokenStream) -> TokenStream {
 }
 
 /// `container_iter!(<A, mut B>, &mut view)`: every object in the view, as
-/// `(ObjectIndex, &A, &mut B)`.
+/// `(ObjectIndex, &A, &mut B)`. `container_iter!(<A, mut B>, view_desc,
+/// container)` locks the view itself, for the statement.
 pub fn container_iter(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as Input);
-    let [view_expr] = match input.arguments("container_iter!(<A, mut B>, &mut view)") {
-        Ok(arguments) => arguments,
-        Err(error) => return error.into_compile_error().into(),
-    };
     let components = &input.components;
-
     let krate = crate::crate_path::nalfecs();
+    let list = components.list_type(&krate);
+
+    let view_expr = match input.arguments.len() {
+        1 => input.arguments[0].to_token_stream(),
+        2 => {
+            let (view_desc, container) = (&input.arguments[0], &input.arguments[1]);
+            quote! { &mut #krate::__private::lock_view::<#list>(&#container, &#view_desc) }
+        }
+        _ => {
+            return syn::Error::new(
+                Span::call_site(),
+                "expected `container_iter!(<A, mut B>, &mut view)` or \
+                 `container_iter!(<A, mut B>, view_desc, container)`",
+            )
+            .into_compile_error()
+            .into();
+        }
+    };
+
     let [
         view,
         object_container_view,
@@ -62,7 +77,6 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         "index",
         "since",
     ]);
-    let list = components.list_type(&krate);
     let split = components.split(&object_container_view);
     let names = components.names();
     let items = components.items(
@@ -73,8 +87,8 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
     );
 
     // Bound by `match`, not `let`: temporaries in the view expression (like
-    // `&mut container.lock_view(&desc)`) then live as long as the statement
-    // using the iterator. The list must be the view's: a different one does
+    // `&mut container.lock_view(&desc)`, or the view locked from a
+    // descriptor) then live as long as the statement using the iterator. The list must be the view's: a different one does
     // not compile.
     quote! {
         match #krate::__private::view_of::<#list>(#view_expr) {

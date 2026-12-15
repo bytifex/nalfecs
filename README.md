@@ -111,8 +111,7 @@ container.deferred(|deferred| {
 
 let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 container.deferred(|deferred| {
-    let mut view = container.lock_view(&health);
-    for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {
+    for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
         if health.0 <= 0 {
             deferred.remove::<Enemy>(index);
         }

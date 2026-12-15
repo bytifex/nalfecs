@@ -1,0 +1,7 @@
+error: expected `container_iter!(<A, mut B>, &mut view)` or `container_iter!(<A, mut B>, view_desc, container)`
+  --> tests/ui/container_iter_arguments.rs:13:13
+   |
+13 |     let _ = nalfecs::container_iter!(<Pos>, desc, container, 1);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the macro `nalfecs::container_iter` (in Nightly builds, run with -Z macro-backtrace for more info)

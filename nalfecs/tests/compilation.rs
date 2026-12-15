@@ -403,11 +403,10 @@ async fn parallel_add_remove_through_container() {
         nalfecs::type_descriptors!(<String, component::RigidBody, component::Appearance>),
     );
     {
-        let mut view = container.lock_view(&view_desc);
         let mut checked = 0;
         for (_index, label, rigid_body, appearance) in nalfecs::container_iter!(
             <String, component::RigidBody, component::Appearance>,
-            &mut view,
+            view_desc, container,
         ) {
             assert!(label.starts_with("rigid_box_") || label.starts_with("rigid_sphere_"));
             assert!(rigid_body.0.contains(MARKER_ONE));

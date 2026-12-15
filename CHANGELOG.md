@@ -29,6 +29,8 @@ The first release.
 - The macros take a view locked in their argument
   (`container_iter!(<A>, &mut container.lock_view(&desc))`): it lives as long
   as the statement using it.
+- `container_iter!(<A>, desc, container)` locks the view itself, for the
+  statement.
 - Locking a view of one object type with up to 4 components allocates
   nothing, and neither does `Container::component_iter`.
 - In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as

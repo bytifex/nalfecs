@@ -1,0 +1,16 @@
+error[E0716]: temporary value dropped while borrowed
+  --> tests/ui/container_iter_locks_for_the_statement.rs:16:16
+   |
+16 |     let iter = nalfecs::container_iter!(<Pos>, desc, container);
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^- temporary value is freed at the end of this statement
+   |                |
+   |                creates a temporary value which is freed while still in use
+17 |     for _ in iter {}
+   |              ---- borrow later used here
+   |
+   = note: this error originates in the macro `nalfecs::container_iter` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider using a `let` binding to create a longer lived value
+   |
+16 ~     let mut binding = nalfecs::container_iter!(<Pos>, desc, container);
+17 ~     let iter = binding;
+   |

@@ -109,8 +109,7 @@ fn views_of_many_components() {
             drop(view);
 
             let read = container.view_descriptor(nalfecs::type_descriptors!(<$($ty),*>));
-            let mut view = container.lock_view(&read);
-            let sums: Vec<u32> = nalfecs::container_iter!(<$($ty),*>, &mut view)
+            let sums: Vec<u32> = nalfecs::container_iter!(<$($ty),*>, read, container)
                 .map(|(_index, $($field),*)| 0 $(+ $field.0)*)
                 .collect();
             assert_eq!(sums, [(1..=20).sum::<u32>() + 20]);
@@ -170,4 +169,62 @@ fn macros_accept_a_temporary_view() {
         nalfecs::object_container_iter!(<component::Transform, mut component::RigidBody>, part)
             .for_each(|(_, rigid_body)| rigid_body.0 = 0.0);
     }
+}
+
+#[test]
+fn container_iter_locks_the_view_from_a_descriptor() {
+    let container = std::sync::Arc::new(nalfecs::Container::new([
+        Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]));
+    container.deferred(|deferred| {
+        for value in 1..=3 {
+            let _ = deferred.add(Body {
+                transform: component::Transform(value as f32),
+                rigid_body: component::RigidBody(0.0),
+                pos: Pos(value),
+            });
+        }
+    });
+    let moving = container.view_descriptor(nalfecs::type_descriptors!(<
+        component::Transform,
+        mut component::RigidBody,
+    >));
+
+    // The descriptor and the container by value or by reference, and the
+    // container behind an `Arc`.
+    for (_, transform, rigid_body) in nalfecs::container_iter!(
+        <component::Transform, mut component::RigidBody>,
+        moving,
+        container
+    ) {
+        rigid_body.0 += transform.0;
+    }
+    nalfecs::container_iter!(
+        <component::Transform, mut component::RigidBody>,
+        &moving,
+        &*container,
+    )
+    .for_each(|(_, _, rigid_body)| rigid_body.0 *= 10.0);
+
+    // Each statement unlocked its view: this one can lock it again.
+    let mut sums: Vec<f32> = nalfecs::container_iter!(
+        <component::Transform, mut component::RigidBody>,
+        moving,
+        &container
+    )
+    .map(|(_, _, rigid_body)| rigid_body.0)
+    .collect();
+    sums.sort_by(f32::total_cmp);
+    assert_eq!(sums, [10.0, 20.0, 30.0]);
+}
+
+#[test]
+#[should_panic(expected = "while this thread holds a component view")]
+fn container_iter_from_a_descriptor_panics_while_holding_a_view() {
+    let container = nalfecs::Container::new([
+        Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
+    let moving = container.view_descriptor(nalfecs::type_descriptors!(<mut component::RigidBody>));
+    let _view = container.lock_view(&moving);
+    for _ in nalfecs::container_iter!(<mut component::RigidBody>, moving, container) {}
 }

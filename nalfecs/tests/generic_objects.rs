@@ -72,8 +72,7 @@ fn each_instantiation_has_its_own_objects() {
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos<f32>, mut u8>));
     {
-        let mut view = container.lock_view(&view_desc);
-        let floats: Vec<_> = nalfecs::container_iter!(<Pos<f32>, mut u8>, &mut view)
+        let floats: Vec<_> = nalfecs::container_iter!(<Pos<f32>, mut u8>, view_desc, container)
             .map(|(index, pos, tag)| {
                 *tag += 10;
                 (index, pos.0, *tag)

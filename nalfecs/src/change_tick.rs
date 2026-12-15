@@ -99,8 +99,7 @@ impl<'a> ViewTick<'a> {
 /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
 /// # container.deferred(|deferred| { let _ = deferred.add(Ball { position: Position(0.0) }); });
 /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<track mut Position>));
-/// let mut view = container.lock_view(&movement);
-/// for (_index, mut position) in nalfecs::container_iter!(<track mut Position>, &mut view) {
+/// for (_index, mut position) in nalfecs::container_iter!(<track mut Position>, movement, container) {
 ///     if position.0 < 0.0 {
 ///         position.set(Position(0.0));
 ///     } else {

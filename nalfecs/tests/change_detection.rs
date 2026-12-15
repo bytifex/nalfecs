@@ -100,8 +100,7 @@ mod plain_mut_on_a_tracked_component_panics {
     fn in_container_iter() {
         let (container, _) = balls(1);
         let desc = container.view_descriptor(type_descriptors!(<mut Pos>));
-        let mut view = container.lock_view(&desc);
-        for _ in nalfecs::container_iter!(<mut Pos>, &mut view) {}
+        for _ in nalfecs::container_iter!(<mut Pos>, desc, container) {}
     }
 
     #[test]
@@ -221,8 +220,7 @@ fn track_mut_also_works_for_untracked_object_types() {
 fn changed_on_an_untracked_component_panics() {
     let container = Container::new([Box::new(WallContainer::new()) as Box<dyn ObjectContainer>]);
     let desc = container.view_descriptor(type_descriptors!(<changed Pos>));
-    let mut view = container.lock_view(&desc);
-    for _ in nalfecs::container_iter!(<changed Pos>, &mut view) {}
+    for _ in nalfecs::container_iter!(<changed Pos>, desc, container) {}
 }
 
 #[test]
@@ -267,8 +265,7 @@ fn concurrent_reader_never_misses_a_change() {
             let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
             reader_looked.wait();
             for value in 1..=WRITES {
-                let mut view = container.lock_view(&desc);
-                for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, &mut view) {
+                for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, desc, container) {
                     pos.set(Pos(value));
                 }
             }

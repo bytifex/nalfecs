@@ -120,13 +120,13 @@
 //! # });
 //! let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 //! container.deferred(|deferred| {
-//!     let mut view = container.lock_view(&health);
-//!     for (index, health) in nalfecs::container_iter!(<Health>, &mut view) {
+//!     for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
 //!         if health.0 <= 0 {
 //!             deferred.remove::<Enemy>(index);
 //!         }
 //!     }
-//!     // Dropped before the scope ends, so the removal is applied right away.
+//!     // The loop unlocked the view before the scope ends, so the removal is
+//!     // applied right away.
 //! });
 //! assert_eq!(container.component_iter::<Health, _>(|healths| healths.count()), 1);
 //! ```
@@ -448,9 +448,8 @@
 //! // some. Adds that a view keeps pending are applied by a later access.
 //! std::thread::scope(|scope| {
 //!     scope.spawn(|| {
-//!         let mut view = container.lock_view(&movement);
 //!         for (_index, position, velocity) in
-//!             nalfecs::container_iter!(<mut Position, Velocity>, &mut view)
+//!             nalfecs::container_iter!(<mut Position, Velocity>, movement, container)
 //!         {
 //!             position.0 += velocity.0;
 //!         }
@@ -688,6 +687,33 @@ pub use nalfecs_macros::component_list;
 /// }
 /// ```
 ///
+/// # Locking the view in the macro
+///
+/// `container_iter!(<A, mut B>, view_desc, container)` locks the view
+/// itself, with [`Container::lock_view`], and unlocks it at the end of the
+/// statement: use the iterator in that statement, in a `for` loop or a chain
+/// that consumes it. Both `view_desc` and `&view_desc` are accepted, and so
+/// are `container` and `&container`. Like [`Container::lock_view`], it
+/// panics if the thread already holds a view, so it cannot be nested in
+/// another view's loop: lock the views together with
+/// [`Container::lock_views`] there, and pass them.
+///
+/// ```
+/// # use nalfecs::{Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # container.deferred(|deferred| {
+/// #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
+/// # });
+/// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+/// for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, movement, container) {
+///     position.0 += velocity.0;
+/// }
+/// ```
+///
 /// # Performance
 ///
 /// In a hot loop, prefer [`Iterator::for_each`] (or another method that
@@ -707,8 +733,7 @@ pub use nalfecs_macros::component_list;
 /// # pub struct Ball { position: Position, velocity: Velocity }
 /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
 /// # let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
-/// let mut view = container.lock_view(&view_desc);
-/// nalfecs::container_iter!(<mut Position, Velocity>, &mut view).for_each(
+/// nalfecs::container_iter!(<mut Position, Velocity>, view_desc, container).for_each(
 ///     |(_index, position, velocity)| position.0 += velocity.0,
 /// );
 /// ```

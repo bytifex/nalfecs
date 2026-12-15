@@ -632,8 +632,9 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
                 barrier.wait();
                 for round in 0..ROUNDS {
                     container.deferred(|deferred| {
-                        let mut view = container.lock_view(&view_desc);
-                        for (index, pos, vel) in nalfecs::container_iter!(<Pos, Vel>, &mut view) {
+                        for (index, pos, vel) in
+                            nalfecs::container_iter!(<Pos, Vel>, view_desc, container)
+                        {
                             assert_eq!(pos.0, vel.0, "components of different objects were paired");
 
                             let id = pos.0;
@@ -676,9 +677,8 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
     churn.join().expect("churning thread panicked");
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
-    let mut view = container.lock_view(&view_desc);
     let mut count = 0;
-    for (_index, pos, vel) in nalfecs::container_iter!(<Pos, Vel>, &mut view) {
+    for (_index, pos, vel) in nalfecs::container_iter!(<Pos, Vel>, view_desc, container) {
         assert_eq!(pos.0, vel.0);
         count += 1;
     }
@@ -964,8 +964,7 @@ fn indices_follow_objects_moved_by_removals() {
     assert_eq!(get_box(&container, reused), Some((100, 100)));
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, Vel>));
-    let mut view = container.lock_view(&view_desc);
-    let mut seen: Vec<_> = nalfecs::container_iter!(<Pos, Vel>, &mut view)
+    let mut seen: Vec<_> = nalfecs::container_iter!(<Pos, Vel>, view_desc, container)
         .map(|(index, pos, vel)| {
             assert_eq!(pos.0, vel.0);
             (pos.0, index)

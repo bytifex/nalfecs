@@ -103,9 +103,8 @@ fn single_thread(c: &mut Criterion) {
             &bodies,
             |b, _| {
                 b.iter(|| {
-                    let mut view = container.lock_view(&view_desc);
                     for (_index, c0, c1, c2) in
-                        nalfecs::container_iter!(<C0, mut C1, mut C2>, &mut view)
+                        nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container)
                     {
                         c1.0 = c1.0.wrapping_add(c0.0);
                         c2.0 = c2.0.wrapping_add(1);
@@ -120,8 +119,7 @@ fn single_thread(c: &mut Criterion) {
             &bodies,
             |b, _| {
                 b.iter(|| {
-                    let mut view = container.lock_view(&view_desc);
-                    nalfecs::container_iter!(<C0, mut C1, mut C2>, &mut view).for_each(
+                    nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container).for_each(
                         |(_index, c0, c1, c2)| {
                             c1.0 = c1.0.wrapping_add(c0.0);
                             c2.0 = c2.0.wrapping_add(1);
@@ -169,9 +167,8 @@ fn single_thread(c: &mut Criterion) {
             "container_iter_3_components_after_removing_90_percent_of_100000",
             |b| {
                 b.iter(|| {
-                    let mut view = container.lock_view(&view_desc);
                     for (_index, c0, c1, c2) in
-                        nalfecs::container_iter!(<C0, mut C1, mut C2>, &mut view)
+                        nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container)
                     {
                         c1.0 = c1.0.wrapping_add(c0.0);
                         c2.0 = c2.0.wrapping_add(1);
