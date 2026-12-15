@@ -1,4 +1,4 @@
-use std::{any::Any, marker::PhantomData};
+use std::{any::Any, marker::PhantomData, ops::Deref, rc::Rc};
 
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
@@ -22,6 +22,8 @@ pub enum ComponentContainerGuard<'a> {
     Immutable(MappedRwLockReadGuard<'a, dyn Any>),
     /// Locked for writing.
     Mutable(MappedRwLockWriteGuard<'a, dyn Any>),
+    /// Locked for reading once, for several views locked together.
+    Shared(Rc<MappedRwLockReadGuard<'a, dyn Any>>),
 }
 
 impl<'a> ComponentContainerGuard<'a> {
@@ -47,6 +49,7 @@ impl<'a> ComponentContainerGuard<'a> {
     fn as_immutable<ComponentType: 'static>(&self) -> Option<&ComponentContainer<ComponentType>> {
         match self {
             ComponentContainerGuard::Immutable(guard) => guard.downcast_ref(),
+            ComponentContainerGuard::Shared(guard) => guard.downcast_ref(),
             ComponentContainerGuard::Mutable(_guard) => None,
         }
     }
@@ -57,8 +60,27 @@ impl<'a> ComponentContainerGuard<'a> {
         &mut self,
     ) -> Option<&mut ComponentContainer<ComponentType>> {
         match self {
-            ComponentContainerGuard::Immutable(_guard) => None,
+            ComponentContainerGuard::Immutable(_) | ComponentContainerGuard::Shared(_) => None,
             ComponentContainerGuard::Mutable(guard) => guard.downcast_mut(),
+        }
+    }
+}
+
+/// The shared lock on where an object type's objects are stored: taken once
+/// for several views locked together, which then share it.
+pub(crate) enum Objects<'a> {
+    Owned(parking_lot::RwLockReadGuard<'a, ObjectPositions>),
+    Shared(Rc<parking_lot::RwLockReadGuard<'a, ObjectPositions>>),
+}
+
+impl Deref for Objects<'_> {
+    type Target = ObjectPositions;
+
+    #[inline]
+    fn deref(&self) -> &ObjectPositions {
+        match self {
+            Objects::Owned(guard) => guard,
+            Objects::Shared(guard) => guard,
         }
     }
 }
@@ -76,7 +98,7 @@ pub struct ObjectContainerView<'a, L> {
     object_container_index: ObjectContainerIndex,
     /// Shared lock on where the objects are stored. Held for the whole view:
     /// applying queued operations needs it exclusively.
-    objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+    objects: Objects<'a>,
     /// `None` for an optional component this object type does not have.
     component_containers: Guards<'a>,
     /// The tick of the view: changes made through it are recorded with it.
@@ -91,7 +113,7 @@ pub struct ObjectContainerView<'a, L> {
 impl<'a, L> ObjectContainerView<'a, L> {
     pub(crate) fn new(
         object_container_index: ObjectContainerIndex,
-        objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+        objects: Objects<'a>,
         component_containers: Guards<'a>,
         change_ticks: &'a ChangeTicks,
     ) -> Self {

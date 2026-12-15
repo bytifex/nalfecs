@@ -1,5 +1,5 @@
 //! `Container::lock_view` with a tuple of descriptors: several views at
-//! once, for different object types.
+//! once.
 
 use std::sync::{
     Arc, Barrier,
@@ -120,15 +120,100 @@ fn three_views_at_once() {
     assert_eq!(healths(&container), [1, 1]);
 }
 
-/// Views of the same object type would both lock it.
+/// Views of the same object type share its locks: here the enemies'
+/// positions lock. One view writes `Health`, which the other does not use.
 #[test]
-#[should_panic(expected = "two of the views cover")]
-fn views_of_the_same_object_type_panic() {
+fn views_of_the_same_object_type_share_its_locks() {
     let container = container();
+    let _ = battle(&container);
     let positions = container.view_descriptor(type_descriptors!(<Pos>));
-    let healths = container.view_descriptor(type_descriptors!(<Health>));
-    // Both cover the enemies.
-    let _views = container.lock_view((&positions, &healths));
+    let wounding = container.view_descriptor(type_descriptors!(<mut Health>));
+    // `positions` covers the enemies and the arrows, `healths` the enemies.
+    let (mut positions, mut wounded) = container.lock_view((&positions, &wounding));
+    for (_, pos) in nalfecs::container_iter!(<Pos>, &mut positions) {
+        for (_, health) in nalfecs::container_iter!(<mut Health>, &mut wounded) {
+            health.0 -= pos.0;
+        }
+    }
+    drop((positions, wounded));
+    // The arrows are at 0, the enemies at 1 and 2.
+    assert_eq!(healths(&container), [7, 7]);
+}
+
+/// The same descriptor twice, for pairs of objects; three views share the
+/// read locks just like two.
+#[test]
+fn the_same_read_only_view_twice() {
+    let container = container();
+    let _ = battle(&container);
+    let positions = container.view_descriptor(type_descriptors!(<Pos>));
+    let labels = container.view_descriptor(type_descriptors!(<Label>));
+    let (mut first, mut second, _labels) = container.lock_view((&positions, &positions, &labels));
+    let mut pairs = 0;
+    for (a, pos_a) in nalfecs::container_iter!(<Pos>, &mut first) {
+        for (b, pos_b) in nalfecs::container_iter!(<Pos>, &mut second) {
+            if a != b && pos_a.0 == pos_b.0 {
+                pairs += 1;
+            }
+        }
+    }
+    // The three arrows are all at 0: six ordered pairs.
+    assert_eq!(pairs, 6);
+    drop((first, second));
+
+    // Every shared lock was released: the positions can be written again.
+    let writing = container.view_descriptor(type_descriptors!(<mut Pos>));
+    drop(_labels);
+    assert!(container.try_lock_view(&writing).is_ok());
+}
+
+/// Writing a component another view uses would alias it.
+#[test]
+#[should_panic(expected = "two of the views use the same component of")]
+fn writing_a_component_another_view_reads_panics() {
+    let container = container();
+    let reading = container.view_descriptor(type_descriptors!(<Pos, Health>));
+    let writing = container.view_descriptor(type_descriptors!(<mut Health>));
+    let _views = container.lock_view((&reading, &writing));
+}
+
+/// Two views writing the same component would alias it too.
+#[test]
+#[should_panic(expected = "two of the views use the same component of")]
+fn two_views_writing_a_component_panic() {
+    let container = container();
+    let writing = container.view_descriptor(type_descriptors!(<mut Pos>));
+    let _views = container.lock_view((&writing, &writing));
+}
+
+/// While two views share a read lock, other threads can read, but not
+/// write.
+#[test]
+fn shared_read_locks_let_other_threads_read() {
+    let container = Arc::new(container());
+    let _ = battle(&container);
+    let held = Arc::new(Barrier::new(2));
+    let release = Arc::new(AtomicBool::new(false));
+
+    let holder = {
+        let (container, held, release) = (container.clone(), held.clone(), release.clone());
+        std::thread::spawn(move || {
+            let positions = container.view_descriptor(type_descriptors!(<Pos>));
+            let _views = container.lock_view((&positions, &positions));
+            held.wait();
+            while !release.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        })
+    };
+    held.wait();
+    let reading = container.view_descriptor(type_descriptors!(<Pos>));
+    let writing = container.view_descriptor(type_descriptors!(<mut Pos>));
+    assert!(container.try_lock_view(&reading).is_ok());
+    assert!(matches!(container.try_lock_view(&writing), Err(WouldBlock)));
+    release.store(true, Ordering::Release);
+    holder.join().unwrap();
+    assert!(container.try_lock_view(&writing).is_ok());
 }
 
 #[test]

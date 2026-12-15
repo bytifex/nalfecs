@@ -427,8 +427,8 @@
 //! All locks are taken in one fixed order, so threads cannot deadlock each
 //! other. A thread can still deadlock itself: by locking a view, or calling
 //! [`Container::apply_pending`], while it holds a view. Both panic instead
-//! (in every build). To hold views of different object types at once, lock
-//! them together: `container.lock_view((&arrows, &enemies))`; or use
+//! (in every build). To hold several views at once, lock them together:
+//! `container.lock_view((&arrows, &enemies))`; or use
 //! [`Container::try_lock_view`], which never waits.
 //!
 //! In async code, [`Container::deferred_async`] ends its scope the same way,

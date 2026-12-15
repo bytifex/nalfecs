@@ -20,7 +20,7 @@ error[E0624]: associated function `new` is private
    |
    | /     pub(crate) fn new(
    | |         object_container_index: ObjectContainerIndex,
-   | |         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+   | |         objects: Objects<'a>,
    | |         component_containers: Guards<'a>,
    | |         change_ticks: &'a ChangeTicks,
    | |     ) -> Self {
@@ -30,7 +30,7 @@ error[E0061]: this function takes 4 arguments but 1 argument was supplied
   --> tests/ui/no_direct_lock_access.rs:16:17
    |
 16 |     let _view = nalfecs::ObjectContainerView::new(Vec::new());
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------ three arguments of type `nalfecs::__private::parking_lot::lock_api::RwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>`, `nalfecs::inline_vec::InlineVec<Option<nalfecs::__private::ComponentContainerGuard<'_>>, 4>`, and `&nalfecs::__private::ChangeTicks` are missing
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------ three arguments of type `nalfecs::object_container_view::Objects<'_>`, `nalfecs::inline_vec::InlineVec<Option<nalfecs::__private::ComponentContainerGuard<'_>>, 4>`, and `&nalfecs::__private::ChangeTicks` are missing
    |
 note: expected `ObjectContainerIndex`, found `Vec<_>`
   --> tests/ui/no_direct_lock_access.rs:16:51
@@ -47,5 +47,5 @@ note: associated function defined here
 help: provide the arguments
    |
 16 -     let _view = nalfecs::ObjectContainerView::new(Vec::new());
-16 +     let _view = nalfecs::ObjectContainerView::new(/* ObjectContainerIndex */, /* RwLockReadGuard<'_, RawRwLock, ObjectPositions> */, /* InlineVec<Option<ComponentContainerGuard<'_>>, 4> */, /* &ChangeTicks */);
+16 +     let _view = nalfecs::ObjectContainerView::new(/* ObjectContainerIndex */, /* Objects<'_> */, /* InlineVec<Option<ComponentContainerGuard<'_>>, 4> */, /* &ChangeTicks */);
    |

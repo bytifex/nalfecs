@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -14,10 +15,13 @@ use crate::{
     component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
     component_view::Parts,
-    component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
+    component_view_descriptor_for_object_container::{
+        ComponentContainerId, ComponentViewDescriptorForObjectContainer,
+    },
+    inline_vec::InlineVec,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
-    object_container_view::Guards,
+    object_container_view::{ComponentContainerGuard, Guards, Objects},
     removal::{Queue, RemovalReceiver},
 };
 
@@ -279,11 +283,11 @@ impl Container {
     /// views. Their locks are taken together, in the order a single view
     /// takes its own, so this cannot deadlock either.
     ///
-    /// The views must cover different object types: two views of the same
-    /// object type would both lock it, and a thread locking a lock twice
-    /// can deadlock. Views of different object types may name the same
-    /// component types, like `Position` here: those are different
-    /// components.
+    /// Views may cover the same object types, as long as no view writes a
+    /// component that another one uses in the same object type: they then
+    /// share the locks they both take. Views of different object types may
+    /// name the same component types, like `Position` here: those are
+    /// different components.
     ///
     /// ```
     /// # use nalfecs::{Container, ObjectContainer, ObjectIndex};
@@ -323,10 +327,41 @@ impl Container {
     /// # assert_eq!(container.component_iter::<Health, _>(|healths| healths.map(|h| h.0).sum::<i32>()), 7);
     /// ```
     ///
+    /// Two views that read the same components can even be the same view
+    /// descriptor, for comparing every object with every other:
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer};
+    /// pub struct Position(pub f32);
+    ///
+    /// #[nalfecs::object(container_name = "UnitContainer")]
+    /// pub struct Unit { position: Position }
+    ///
+    /// let container = Container::new([Box::new(UnitContainer::new()) as Box<dyn ObjectContainer>]);
+    /// container.deferred(|deferred| {
+    ///     for x in [0.0, 1.0, 5.0] {
+    ///         let _ = deferred.add(Unit { position: Position(x) }).unwrap();
+    ///     }
+    /// });
+    ///
+    /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    /// let (mut units, mut others) = container.lock_view((&positions, &positions));
+    /// let mut close_pairs = 0;
+    /// for (unit, position) in nalfecs::container_iter!(<Position>, &mut units) {
+    ///     for (other, other_position) in nalfecs::container_iter!(<Position>, &mut others) {
+    ///         if unit != other && (position.0 - other_position.0).abs() < 2.0 {
+    ///             close_pairs += 1;
+    ///         }
+    ///     }
+    /// }
+    /// assert_eq!(close_pairs, 2);
+    /// ```
+    ///
     /// # Panics
     ///
     /// - If this thread already holds a view.
-    /// - If two of the views cover the same object type.
+    /// - If one of the views writes a component that another one uses in
+    ///   the same object type.
     /// - If the destructor of a component removed by a committed operation
     ///   panics.
     #[track_caller]
@@ -471,22 +506,119 @@ impl Container {
 
         Some(ObjectContainerView::new(
             index,
-            objects,
+            Objects::Owned(objects),
             guards,
             &self.0.change_ticks,
         ))
     }
 
-    /// Locks the parts of several views at once, in the order single views
-    /// lock theirs: by ascending object type, then its positions, then its
-    /// components by ascending id. Returns each view's parts, in its plan's
-    /// order.
+    /// Locks the parts of several views locked together in one object
+    /// container: like [`Container::lock_object_container`], but every lock
+    /// is taken once, and the views share the ones they all read. Returns
+    /// the parts in the order of `descs`.
     ///
     /// # Panics
     ///
-    /// If two of the views cover the same object type: both would lock its
-    /// positions, and a thread reading a lock twice can deadlock behind a
-    /// writer waiting for it.
+    /// If one of the views writes a component another one uses: they would
+    /// alias it.
+    #[track_caller]
+    fn lock_shared_object_container(
+        &self,
+        index: ObjectContainerIndex,
+        descs: &[&ComponentViewDescriptorForObjectContainer],
+    ) -> Vec<ObjectContainerView<'_, ()>> {
+        let container = &*self.0.object_containers[index.position];
+        let token = &Token::new();
+
+        let _ = self.apply_pending_at(index.position, LockMode::Try);
+        let objects = Rc::new(
+            __private::read(container.objects(token), LockMode::Wait)
+                .expect("waiting for locks always gets them"),
+        );
+
+        // Every component the views use, once, with how many use it.
+        let mut components: Vec<(ComponentContainerId, ComponentAccessType, usize)> = Vec::new();
+        for &(id, access) in descs
+            .iter()
+            .flat_map(|desc| desc.component_container_accesses().iter().flatten())
+        {
+            match components.iter_mut().find(|(used, ..)| *used == id) {
+                Some((_, used_access, users)) => {
+                    assert!(
+                        *used_access == ComponentAccessType::Immutable
+                            && access == ComponentAccessType::Immutable,
+                        "nalfecs: two of the views use the same component of `{}`, and one of \
+                         them writes it: views locked together can share an object type only \
+                         if no component of it is written by one and used by another",
+                        container.type_name(),
+                    );
+                    *users += 1;
+                }
+                None => components.push((id, access, 1)),
+            }
+        }
+
+        // Locked in the order single views lock them: by ascending id. A
+        // guard several views read is shared.
+        components.sort_unstable_by_key(|&(id, ..)| id);
+        let mut guards: Vec<(ComponentContainerId, Option<ComponentContainerGuard<'_>>)> =
+            components
+                .into_iter()
+                .map(|(id, access, users)| {
+                    let guard = container
+                        .lock_component(token, id, access, LockMode::Wait)
+                        .expect("waiting for locks always gets them");
+                    let guard = match guard {
+                        ComponentContainerGuard::Immutable(guard) if users > 1 => {
+                            ComponentContainerGuard::Shared(Rc::new(guard))
+                        }
+                        guard => guard,
+                    };
+                    (id, Some(guard))
+                })
+                .collect();
+
+        descs
+            .iter()
+            .map(|desc| {
+                let view_guards: Guards<'_> = desc
+                    .component_container_accesses()
+                    .iter()
+                    .map(|access| {
+                        let &(id, _) = access.as_ref()?;
+                        let (_, guard) = guards
+                            .iter_mut()
+                            .find(|(locked, _)| *locked == id)
+                            .expect("every component used is locked");
+                        Some(match guard {
+                            Some(ComponentContainerGuard::Shared(shared)) => {
+                                ComponentContainerGuard::Shared(Rc::clone(shared))
+                            }
+                            guard => guard.take().expect("a guard used once is taken once"),
+                        })
+                    })
+                    .collect();
+                ObjectContainerView::new(
+                    index,
+                    Objects::Shared(Rc::clone(&objects)),
+                    view_guards,
+                    &self.0.change_ticks,
+                )
+            })
+            .collect()
+    }
+
+    /// Locks the parts of several views at once, in the order single views
+    /// lock theirs: by ascending object type, then its positions, then its
+    /// components by ascending id. An object type several views cover is
+    /// locked once for all of them (see
+    /// [`Container::lock_shared_object_container`]). Returns each view's
+    /// parts, in its plan's order.
+    ///
+    /// # Panics
+    ///
+    /// If one of the views writes a component of an object type another one
+    /// covers and uses that component too.
     #[track_caller]
     pub(crate) fn lock_parts_of_views<const K: usize>(
         &self,
@@ -499,26 +631,40 @@ impl Container {
         // Each plan lists its object types by ascending position.
         let mut next = [0usize; K];
         for position in 0..self.0.object_containers.len() {
-            let mut covering = (0..K).filter(|&view| {
-                plans[view]
+            let mut covering: InlineVec<usize, K> = InlineVec::new();
+            for view in 0..K {
+                if plans[view]
                     .get(next[view])
                     .is_some_and(|(index, _)| index.position == position)
-            });
-            let Some(view) = covering.next() else {
-                continue;
-            };
-            assert!(
-                covering.next().is_none(),
-                "nalfecs: two of the views cover `{}`: views locked together must cover \
-                 different object types",
-                self.0.object_containers[position].type_name(),
-            );
-            let (index, desc) = &plans[view][next[view]];
-            next[view] += 1;
-            parts[view].push(
-                self.lock_object_container(*index, desc, LockMode::Wait)
-                    .expect("waiting for locks always gets them"),
-            );
+                {
+                    covering.push(view);
+                }
+            }
+            match *covering.as_slice() {
+                [] => {}
+                [view] => {
+                    let (index, desc) = &plans[view][next[view]];
+                    parts[view].push(
+                        self.lock_object_container(*index, desc, LockMode::Wait)
+                            .expect("waiting for locks always gets them"),
+                    );
+                }
+                _ => {
+                    let covering = covering.as_slice();
+                    let index = plans[covering[0]][next[covering[0]]].0;
+                    let descs: InlineVec<&ComponentViewDescriptorForObjectContainer, K> = covering
+                        .iter()
+                        .map(|&view| &plans[view][next[view]].1)
+                        .collect();
+                    let shared = self.lock_shared_object_container(index, descs.as_slice());
+                    for (&view, part) in covering.iter().zip(shared) {
+                        parts[view].push(part);
+                    }
+                }
+            }
+            for &view in covering.as_slice() {
+                next[view] += 1;
+            }
         }
         parts
     }
