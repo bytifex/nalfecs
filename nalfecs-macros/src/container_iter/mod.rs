@@ -72,16 +72,18 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         quote! { (#krate::ObjectIndex::new(#object_container_index, *#index), #names) },
     );
 
+    // Bound by `match`, not `let`: temporaries in the view expression (like
+    // `&mut container.lock_view(&desc)`) then live as long as the statement
+    // using the iterator. The list must be the view's: a different one does
+    // not compile.
     quote! {
-        {
-            // The list must be the view's: a different one does not compile.
-            let #view: &mut #krate::ComponentView<'_, #list> = #view_expr;
-            #view.object_container_views_mut().flat_map(|#object_container_view| {
+        match #krate::__private::view_of::<#list>(#view_expr) {
+            #view => #view.object_container_views_mut().flat_map(|#object_container_view| {
                 let #object_container_index = #object_container_view.object_container_index();
                 let #since = #object_container_view.since();
                 #split
                 #items
-            })
+            }),
         }
     }
     .into()
@@ -133,18 +135,19 @@ pub fn container_get(input: TokenStream) -> TokenStream {
     let split = components.split(&object_container_view);
     let gets = components.gets(&position);
 
+    // Bound by `match`, like in `container_iter!`.
     quote! {
-        {
-            // The list must be the view's: a different one does not compile.
-            let #view: &mut #krate::ComponentView<'_, #list> = #view_expr;
-            let #object_index: #krate::ObjectIndex = #object_index_expr;
-            #view
+        match (
+            #krate::__private::view_of::<#list>(#view_expr),
+            #krate::__private::object_index(#object_index_expr),
+        ) {
+            (#view, #object_index) => #view
                 .object_container_view_mut(#object_index.object_container_index())
                 .and_then(|#object_container_view| {
                     #split
                     let #position = #containers.position_of(#object_index.object_index_in_object_container())?;
                     ::core::option::Option::Some((#gets))
-                })
+                }),
         }
     }
     .into()
@@ -168,14 +171,14 @@ pub fn object_container_iter(input: TokenStream) -> TokenStream {
     let names = components.names();
     let items = components.items(&krate, None, &since, quote! { (#names) });
 
+    // Bound by `match`, like in `container_iter!`.
     quote! {
-        {
-            // The list must be the view's: a different one does not compile.
-            let #object_container_view: &mut #krate::ObjectContainerView<'_, #list> =
-                #object_container_view_expr;
-            let #since = #object_container_view.since();
-            #split
-            #items
+        match #krate::__private::part_of::<#list>(#object_container_view_expr) {
+            #object_container_view => {
+                let #since = #object_container_view.since();
+                #split
+                #items
+            }
         }
     }
     .into()

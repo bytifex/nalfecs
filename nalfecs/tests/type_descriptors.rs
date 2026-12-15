@@ -123,3 +123,51 @@ fn views_of_many_components() {
         c16: C16 = 16, c17: C17 = 17, c18: C18 = 18, c19: C19 = 19, c20: C20 = 20,
     );
 }
+
+/// A view locked in the macro's argument lives as long as the statement
+/// that uses it: no `let` needed for a single loop or lookup.
+#[test]
+fn macros_accept_a_temporary_view() {
+    let container = nalfecs::Container::new([
+        Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
+    let body = container.deferred(|deferred| {
+        deferred
+            .add(Body {
+                transform: component::Transform(1.0),
+                rigid_body: component::RigidBody(2.0),
+                pos: Pos(3),
+            })
+            .unwrap()
+    });
+    let moving = container.view_descriptor(nalfecs::type_descriptors!(<
+        component::Transform,
+        mut component::RigidBody,
+    >));
+
+    for (_, transform, rigid_body) in nalfecs::container_iter!(
+        <component::Transform, mut component::RigidBody>,
+        &mut container.lock_view(&moving)
+    ) {
+        rigid_body.0 += transform.0;
+    }
+    nalfecs::container_iter!(
+        <component::Transform, mut component::RigidBody>,
+        &mut container.lock_view(&moving)
+    )
+    .for_each(|(_, _, rigid_body)| rigid_body.0 *= 10.0);
+
+    let found = nalfecs::container_get!(
+        <component::Transform, mut component::RigidBody>,
+        &mut container.lock_view_for_object(&moving, body),
+        body
+    )
+    .map(|(_, rigid_body)| rigid_body.0);
+    assert_eq!(found, Some(30.0));
+
+    let mut view = container.lock_view(&moving);
+    for part in view.object_container_views_mut() {
+        nalfecs::object_container_iter!(<component::Transform, mut component::RigidBody>, part)
+            .for_each(|(_, rigid_body)| rigid_body.0 = 0.0);
+    }
+}

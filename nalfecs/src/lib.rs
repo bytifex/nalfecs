@@ -427,7 +427,9 @@
 //! All locks are taken in one fixed order, so threads cannot deadlock each
 //! other. A thread can still deadlock itself: by locking a view, or calling
 //! [`Container::apply_pending`], while it holds a view. Both panic instead
-//! (in every build). Use [`Container::try_lock_view`], which never waits.
+//! (in every build). To hold views of different object types at once, lock
+//! them together with [`Container::lock_views`]; or use
+//! [`Container::try_lock_view`], which never waits.
 //!
 //! In async code, [`Container::deferred_async`] ends its scope the same way,
 //! without blocking the executor.
@@ -501,6 +503,7 @@ mod container;
 mod deferred;
 mod inline_vec;
 mod lock_tracking;
+mod lock_views;
 #[cfg(all(test, nalfecs_loom))]
 mod loom_tests;
 mod missing_container_for_object_type;
@@ -526,6 +529,7 @@ pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
 pub use deferred::*;
+pub use lock_views::ViewDescriptors;
 pub use missing_container_for_object_type::{MissingContainerForObjectType, ObjectNotAdded};
 /// Makes a struct an object: each of its named fields is a component.
 ///

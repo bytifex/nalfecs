@@ -106,6 +106,22 @@ impl<'a, L> ObjectContainerView<'a, L> {
         }
     }
 
+    /// The same part, for a view of the component list `M`: for locking
+    /// several views at once, whose parts are locked before their lists
+    /// are known.
+    #[inline]
+    pub(crate) fn with_list<M>(self) -> ObjectContainerView<'a, M> {
+        ObjectContainerView {
+            object_container_index: self.object_container_index,
+            objects: self.objects,
+            component_containers: self.component_containers,
+            change_tick: self.change_tick,
+            since: self.since,
+            _held_view: self._held_view,
+            _list: PhantomData,
+        }
+    }
+
     pub(crate) fn set_change_tick(&mut self, change_tick: Option<ChangeTick>) {
         self.change_tick.set(change_tick);
     }

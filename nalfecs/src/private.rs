@@ -26,6 +26,29 @@ pub use crate::{
 };
 pub use parking_lot;
 
+/// `view`, if its component list is `L`: for the macros, which check that
+/// their list is the view's. Another list does not compile.
+#[inline(always)]
+pub fn view_of<'v, 'a, L>(
+    view: &'v mut crate::ComponentView<'a, L>,
+) -> &'v mut crate::ComponentView<'a, L> {
+    view
+}
+
+/// `part`, if its component list is `L`: see [`view_of`].
+#[inline(always)]
+pub fn part_of<'v, 'a, L>(
+    part: &'v mut crate::ObjectContainerView<'a, L>,
+) -> &'v mut crate::ObjectContainerView<'a, L> {
+    part
+}
+
+/// `index`: for `container_get!`, which needs an `ObjectIndex`.
+#[inline(always)]
+pub fn object_index(index: crate::ObjectIndex) -> crate::ObjectIndex {
+    index
+}
+
 /// The removed objects `objects` yields, for `removed_iter!`: names their
 /// type and lifetime, so the generated closure can return their components.
 pub fn removed_objects<'a>(

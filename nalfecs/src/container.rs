@@ -38,8 +38,9 @@ use crate::{
 /// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
 /// [`Container::apply_pending`] wait for the component locks they need. Never
 /// do either while the same thread holds a view: that can deadlock, so it
-/// panics instead (in every build). Ending a scope, queuing with [`Deferred`]
-/// and [`Container::try_lock_view`] never wait.
+/// panics instead (in every build). [`Container::lock_views`] locks views of
+/// different object types together instead. Ending a scope, queuing with
+/// [`Deferred`] and [`Container::try_lock_view`] never wait.
 ///
 /// Clones share the same objects.
 #[derive(Clone)]
@@ -253,7 +254,7 @@ impl Container {
 
     /// `view_desc` again, for this container, if another one made it: it
     /// lists the object containers of the one that made it.
-    fn view_descriptor_if_foreign<L: AccessList>(
+    pub(crate) fn view_descriptor_if_foreign<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
     ) -> Option<ComponentViewDescriptor<L>> {
@@ -412,6 +413,66 @@ impl Container {
             guards,
             &self.0.change_ticks,
         ))
+    }
+
+    /// Locks the parts of several views at once, in the order single views
+    /// lock theirs: by ascending object type, then its positions, then its
+    /// components by ascending id. Returns each view's parts, in its plan's
+    /// order.
+    ///
+    /// # Panics
+    ///
+    /// If two of the views cover the same object type: both would lock its
+    /// positions, and a thread reading a lock twice can deadlock behind a
+    /// writer waiting for it.
+    #[track_caller]
+    pub(crate) fn lock_parts_of_views<const K: usize>(
+        &self,
+        plans: [&[(
+            ObjectContainerIndex,
+            ComponentViewDescriptorForObjectContainer,
+        )]; K],
+    ) -> [Vec<ObjectContainerView<'_, ()>>; K] {
+        let mut parts: [Vec<ObjectContainerView<'_, ()>>; K] = std::array::from_fn(|_| Vec::new());
+        // Each plan lists its object types by ascending position.
+        let mut next = [0usize; K];
+        for position in 0..self.0.object_containers.len() {
+            let mut covering = (0..K).filter(|&view| {
+                plans[view]
+                    .get(next[view])
+                    .is_some_and(|(index, _)| index.position == position)
+            });
+            let Some(view) = covering.next() else {
+                continue;
+            };
+            assert!(
+                covering.next().is_none(),
+                "nalfecs: two of the views cover `{}`: views locked together must cover \
+                 different object types",
+                self.0.object_containers[position].type_name(),
+            );
+            let (index, desc) = &plans[view][next[view]];
+            next[view] += 1;
+            parts[view].push(
+                self.lock_object_container(*index, desc, LockMode::Wait)
+                    .expect("waiting for locks always gets them"),
+            );
+        }
+        parts
+    }
+
+    /// A view of the locked `parts` of `view_desc`'s plan: like
+    /// [`Container::view`].
+    pub(crate) fn view_of_parts<'a, L>(
+        &'a self,
+        parts: Vec<ObjectContainerView<'a, ()>>,
+        view_desc: &ComponentViewDescriptor<L>,
+    ) -> ComponentView<'a, L> {
+        let views = parts
+            .into_iter()
+            .map(ObjectContainerView::with_list)
+            .collect();
+        self.view(views, view_desc)
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
