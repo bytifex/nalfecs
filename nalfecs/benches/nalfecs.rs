@@ -113,6 +113,23 @@ fn single_thread(c: &mut Criterion) {
                 })
             },
         );
+        // The same through `for_each`, which runs each object type's objects
+        // as one loop (see the Performance section of `container_iter!`).
+        group.bench_with_input(
+            BenchmarkId::new("container_iter_3_components_for_each", bodies),
+            &bodies,
+            |b, _| {
+                b.iter(|| {
+                    let mut view = container.lock_view(&view_desc);
+                    nalfecs::container_iter!(<C0, mut C1, mut C2>, &mut view).for_each(
+                        |(_index, c0, c1, c2)| {
+                            c1.0 = c1.0.wrapping_add(c0.0);
+                            c2.0 = c2.0.wrapping_add(1);
+                        },
+                    );
+                })
+            },
+        );
 
         // Iterates the markers too, since they also have C1.
         group.throughput(Throughput::Elements(indices.len() as u64 + bodies / 4));

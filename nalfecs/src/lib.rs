@@ -140,7 +140,8 @@
 //!   of them, until the returned [`ComponentView`] is dropped.
 //!   [`Container::lock_view_for_object`] only locks the object type of one
 //!   object, and [`Container::try_lock_view`] fails instead of waiting.
-//! - [`container_iter!`] iterates every object of a view, with its index.
+//! - [`container_iter!`] iterates every object of a view, with its index;
+//!   in hot loops, through `for_each` (see its Performance section).
 //!   [`container_get!`] gets one object by its index.
 //!   [`object_container_iter!`] iterates one object type's part of a view
 //!   ([`ObjectContainerView`]).
@@ -679,6 +680,31 @@ pub use nalfecs_macros::component_list;
 /// for (index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
 ///     position.0 += velocity.0;
 /// }
+/// ```
+///
+/// # Performance
+///
+/// In a hot loop, prefer [`Iterator::for_each`] (or another method that
+/// consumes the iterator: `fold`, `sum`, `count`, `collect`) to a `for`
+/// loop. Those run each object type's objects as one tight loop, which the
+/// compiler can vectorise. A `for` loop asks for one object at a time,
+/// checking each time whether the object type's objects are used up, which
+/// it cannot vectorise: on 100,000 objects, about 3.5 times slower. Looping
+/// over [`ComponentView::object_container_views_mut`] with
+/// [`object_container_iter!`] is as fast as `for_each`.
+///
+/// ```
+/// # use nalfecs::{Container, ObjectContainer};
+/// # pub struct Position(pub f32);
+/// # pub struct Velocity(pub f32);
+/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # pub struct Ball { position: Position, velocity: Velocity }
+/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+/// let mut view = container.lock_view(&view_desc);
+/// nalfecs::container_iter!(<mut Position, Velocity>, &mut view).for_each(
+///     |(_index, position, velocity)| position.0 += velocity.0,
+/// );
 /// ```
 ///
 /// # Panics
