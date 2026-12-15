@@ -15,7 +15,7 @@ use crate::{
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
-    object_container_view::{Guards, Positions},
+    object_container_view::Guards,
     removal::{Queue, RemovalReceiver},
 };
 
@@ -147,20 +147,6 @@ impl Container {
             })
     }
 
-    /// The number of object containers.
-    pub(crate) fn object_container_count(&self) -> usize {
-        self.0.object_containers.len()
-    }
-
-    /// The number of components of the object container at `position`.
-    pub(crate) fn component_count(&self, position: usize) -> usize {
-        self.0.component_type_ids[position].len()
-    }
-
-    pub(crate) fn change_ticks(&self) -> &ChangeTicks {
-        &self.0.change_ticks
-    }
-
     /// The object container at `position`.
     pub(crate) fn object_container_at(&self, position: usize) -> &dyn ObjectContainer {
         &*self.0.object_containers[position]
@@ -266,7 +252,7 @@ impl Container {
 
     /// `view_desc` again, for this container, if another one made it: it
     /// lists the object containers of the one that made it.
-    pub(crate) fn view_descriptor_if_foreign<L: AccessList>(
+    fn view_descriptor_if_foreign<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
     ) -> Option<ComponentViewDescriptor<L>> {
@@ -426,7 +412,7 @@ impl Container {
 
         Some(ObjectContainerView::new(
             index,
-            Positions::Locked(objects),
+            objects,
             guards,
             &self.0.change_ticks,
         ))
