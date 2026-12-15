@@ -22,6 +22,29 @@ pub enum ComponentContainerGuard<'a> {
     Immutable(MappedRwLockReadGuard<'a, dyn Any>),
     /// Locked for writing.
     Mutable(MappedRwLockWriteGuard<'a, dyn Any>),
+    /// Read through a [`World`](crate::World), which holds the lock.
+    ReadThroughWorld(&'a dyn Any),
+    /// Written through a [`World`](crate::World), which holds the lock.
+    WrittenThroughWorld(&'a mut dyn Any),
+}
+
+/// Where the objects of a view part are stored: locked by the part, or by
+/// the [`World`](crate::World) it was made from.
+pub(crate) enum Positions<'a> {
+    Locked(parking_lot::RwLockReadGuard<'a, ObjectPositions>),
+    ThroughWorld(&'a ObjectPositions),
+}
+
+impl std::ops::Deref for Positions<'_> {
+    type Target = ObjectPositions;
+
+    #[inline]
+    fn deref(&self) -> &ObjectPositions {
+        match self {
+            Self::Locked(guard) => guard,
+            Self::ThroughWorld(positions) => positions,
+        }
+    }
 }
 
 impl<'a> ComponentContainerGuard<'a> {
@@ -47,7 +70,9 @@ impl<'a> ComponentContainerGuard<'a> {
     fn as_immutable<ComponentType: 'static>(&self) -> Option<&ComponentContainer<ComponentType>> {
         match self {
             ComponentContainerGuard::Immutable(guard) => guard.downcast_ref(),
-            ComponentContainerGuard::Mutable(_guard) => None,
+            ComponentContainerGuard::ReadThroughWorld(container) => container.downcast_ref(),
+            ComponentContainerGuard::Mutable(_)
+            | ComponentContainerGuard::WrittenThroughWorld(_) => None,
         }
     }
 
@@ -57,8 +82,10 @@ impl<'a> ComponentContainerGuard<'a> {
         &mut self,
     ) -> Option<&mut ComponentContainer<ComponentType>> {
         match self {
-            ComponentContainerGuard::Immutable(_guard) => None,
             ComponentContainerGuard::Mutable(guard) => guard.downcast_mut(),
+            ComponentContainerGuard::WrittenThroughWorld(container) => container.downcast_mut(),
+            ComponentContainerGuard::Immutable(_)
+            | ComponentContainerGuard::ReadThroughWorld(_) => None,
         }
     }
 }
@@ -74,9 +101,10 @@ impl<'a> ComponentContainerGuard<'a> {
 /// container belongs to the object `object_indices()[i]`.
 pub struct ObjectContainerView<'a, L> {
     object_container_index: ObjectContainerIndex,
-    /// Shared lock on where the objects are stored. Held for the whole view:
-    /// applying queued operations needs it exclusively.
-    objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+    /// Where the objects are stored, locked shared for the whole view (by
+    /// the part, or by the `World`): applying queued operations needs it
+    /// exclusively.
+    objects: Positions<'a>,
     /// `None` for an optional component this object type does not have.
     component_containers: Guards<'a>,
     /// The tick of the view: changes made through it are recorded with it.
@@ -84,24 +112,28 @@ pub struct ObjectContainerView<'a, L> {
     /// The tick `changed` and `added` entries compare against: they select
     /// what changed, or was added, after it.
     since: ChangeTick,
-    _held_view: HeldView,
+    /// Registers the locks this part holds; a part of a `World` view holds
+    /// none (the world does).
+    _held_view: Option<HeldView>,
     _list: PhantomData<fn() -> L>,
 }
 
 impl<'a, L> ObjectContainerView<'a, L> {
+    #[inline]
     pub(crate) fn new(
         object_container_index: ObjectContainerIndex,
-        objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
+        objects: Positions<'a>,
         component_containers: Guards<'a>,
         change_ticks: &'a ChangeTicks,
     ) -> Self {
+        let holds_locks = matches!(objects, Positions::Locked(_));
         Self {
             object_container_index,
             objects,
             component_containers,
             change_tick: ViewTick::new(None, change_ticks),
             since: ChangeTick::START,
-            _held_view: HeldView::new(),
+            _held_view: holds_locks.then(HeldView::new),
             _list: PhantomData,
         }
     }

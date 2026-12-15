@@ -424,6 +424,11 @@
 //! object type, the adds and removes of every scope changing it stay
 //! pending, and pile up. [`Container::pending_operations`] counts them.
 //!
+//! Each component a view locks costs one lock. Where one thread does many
+//! short accesses, [`Container::with_world`] takes every lock once instead,
+//! and the views of its [`World`] take none; other threads wait for it
+//! meanwhile.
+//!
 //! All locks are taken in one fixed order, so threads cannot deadlock each
 //! other. A thread can still deadlock itself: by locking a view, or calling
 //! [`Container::apply_pending`], while it holds a view. Both panic instead
@@ -480,6 +485,57 @@
 //! container.apply_pending();
 //! assert_eq!(container.component_iter::<Position, _>(|positions| positions.count()), 2);
 //! ```
+//!
+//! ## Exclusive access
+//!
+//! A view locks each of its components, so many short views (one per
+//! lookup, say) spend most of their time locking. [`Container::with_world`]
+//! takes every lock once, for one thread, and calls a function with a
+//! [`World`]: its views ([`World::view`]) take no lock and, for one object
+//! type with up to 4 components, allocate nothing, however many are made.
+//! Meanwhile, the views of other threads wait; adds and removes can still be
+//! queued, and are applied once the world is released.
+//!
+//! ```
+//! # use nalfecs::{Container, ObjectContainer, ObjectIndex};
+//! pub struct Health(pub i32);
+//!
+//! #[nalfecs::object(container_name = "EnemyContainer")]
+//! pub struct Enemy {
+//!     health: Health,
+//! }
+//!
+//! let container = Container::new([Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>]);
+//! let enemies: Vec<ObjectIndex> = container.deferred(|deferred| {
+//!     (0..3).map(|_| deferred.add(Enemy { health: Health(10) }).unwrap()).collect()
+//! });
+//! // Who is hit, and how hard: one lookup each.
+//! let attacks = [(enemies[0], 4), (enemies[2], 10), (enemies[0], 4)];
+//!
+//! let health = container.view_descriptor(nalfecs::type_descriptors!(<mut Health>));
+//! container.deferred(|deferred| {
+//!     container.with_world(|world| {
+//!         for (enemy, damage) in attacks {
+//!             // A view per lookup costs no lock.
+//!             let mut view = world.view(&health);
+//!             let (health,) = nalfecs::container_get!(<mut Health>, &mut view, enemy).unwrap();
+//!             health.0 -= damage;
+//!             if health.0 <= 0 {
+//!                 // Applied when the scope ends, after the world is released.
+//!                 deferred.remove::<Enemy>(enemy);
+//!             }
+//!         }
+//!     });
+//! });
+//!
+//! let mut left: Vec<i32> = container.component_iter::<Health, _>(|healths| healths.map(|h| h.0).collect());
+//! left.sort_unstable();
+//! assert_eq!(left, [2, 10]);
+//! ```
+//!
+//! The `world` example in the repository (`cargo run --example world`)
+//! combines both kinds of access: an ordinary view to move objects, and a
+//! world for the lookups between them.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -512,6 +568,7 @@ mod object_index_in_object_container;
 mod object_positions;
 mod removal;
 mod sync;
+mod world;
 mod would_block;
 
 pub use change_tick::{ChangeTick, Mut, TrackedComponents, TrackedIterMut};
@@ -851,6 +908,7 @@ pub use object_container_index::*;
 pub use object_container_view::{ComponentContainerSplitter, ObjectContainerView};
 pub use object_index::*;
 pub use object_index_in_object_container::*;
+pub use world::World;
 pub use would_block::*;
 
 #[doc(hidden)]
