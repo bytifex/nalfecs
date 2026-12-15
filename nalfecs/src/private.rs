@@ -69,7 +69,8 @@ pub fn part_of<'v, 'a, L: crate::AccessListTail>(
 ///
 /// Only for lists without `changed` and `added`: the `filter_map` those make
 /// is slower driven by `next` than folded, so those keep
-/// [`FlatMap`](std::iter::FlatMap).
+/// [`FlatMap`](std::iter::FlatMap). So every part yields one item per
+/// object, and the iterator knows its exact length.
 pub struct PartsIter<P, F, I>
 where
     P: Iterator,
@@ -80,11 +81,13 @@ where
     items: F,
     /// The objects of the part `next` is in.
     current: Option<I::IntoIter>,
+    /// How many objects `next` has not yielded yet.
+    remaining: usize,
 }
 
-/// See [`PartsIter`].
+/// See [`PartsIter`]. `len` is the number of objects in the parts.
 #[inline(always)]
-pub fn parts_iter<P, F, I>(parts: P, items: F) -> PartsIter<P, F, I>
+pub fn parts_iter<P, F, I>(parts: P, len: usize, items: F) -> PartsIter<P, F, I>
 where
     P: Iterator,
     F: FnMut(P::Item) -> I,
@@ -94,6 +97,7 @@ where
         parts,
         items,
         current: None,
+        remaining: len,
     }
 }
 
@@ -110,6 +114,7 @@ where
         loop {
             if let Some(current) = &mut self.current {
                 if let Some(item) = current.next() {
+                    self.remaining -= 1;
                     return Some(item);
                 }
                 self.current = None;
@@ -121,11 +126,7 @@ where
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let current = self
-            .current
-            .as_ref()
-            .map_or(0, |current| current.size_hint().0);
-        (current, None)
+        (self.remaining, Some(self.remaining))
     }
 
     #[inline]
@@ -159,6 +160,14 @@ where
         }
         accumulator
     }
+}
+
+impl<P, F, I> ExactSizeIterator for PartsIter<P, F, I>
+where
+    P: Iterator,
+    F: FnMut(P::Item) -> I,
+    I: IntoIterator,
+{
 }
 
 /// `index`: for `container_get!`, which needs an `ObjectIndex`.

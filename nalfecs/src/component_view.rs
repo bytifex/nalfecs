@@ -92,6 +92,21 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         self.number_of_components
     }
 
+    /// The number of objects in the view, in every object type it covers.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.object_container_views
+            .iter()
+            .map(ObjectContainerView::len)
+            .sum()
+    }
+
+    /// Whether the view has no objects.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The view's part in each object type that has all its components.
     #[inline]
     pub fn object_container_views_mut(

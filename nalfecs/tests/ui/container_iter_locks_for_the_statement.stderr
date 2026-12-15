@@ -8,9 +8,5 @@ error[E0716]: temporary value dropped while borrowed
 17 |     for _ in iter {}
    |              ---- borrow later used here
    |
+   = note: consider using a `let` binding to create a longer lived value
    = note: this error originates in the macro `nalfecs::container_iter` (in Nightly builds, run with -Z macro-backtrace for more info)
-help: consider using a `let` binding to create a longer lived value
-   |
-16 ~     let mut binding = nalfecs::container_iter!(<Pos>, desc, container);
-17 ~     let iter = binding;
-   |

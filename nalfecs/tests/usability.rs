@@ -1,6 +1,6 @@
 //! The conveniences around the core API: building a `Container` by object
-//! type, default container names, one-shot component access, and removing
-//! by index alone.
+//! type, default container names, one-shot component access, removing by
+//! index alone, and the exact length of `container_iter!`.
 //!
 //! Denies missing documentation, so the code `#[nalfecs::object]` generates
 //! for public objects is documented enough for crates that do.
@@ -174,4 +174,43 @@ fn writing_a_tracked_component_without_a_view_records_the_change() {
     assert_eq!(healths, [6]);
     assert!(view.change_tick() > since);
     let _ = ChangeTick::START;
+}
+
+#[test]
+fn container_iter_knows_its_length() {
+    let container = container();
+    container.deferred(|deferred| {
+        for position in 0..5 {
+            deferred.add(unit(position, 10)).unwrap();
+        }
+        for position in 0..3 {
+            deferred
+                .add(Crate {
+                    position: Position(position),
+                    contents: 0u32,
+                })
+                .unwrap();
+        }
+    });
+
+    let desc = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let mut view = container.lock_view(&desc);
+    assert_eq!(view.len(), 8);
+    assert!(!view.is_empty());
+    let mut iter = nalfecs::container_iter!(<Position>, &mut view);
+    assert_eq!(iter.len(), 8);
+    iter.next();
+    assert_eq!(iter.size_hint(), (7, Some(7)));
+    // `collect` can size its `Vec` up front.
+    let rest: Vec<_> = iter.collect();
+    assert_eq!(rest.len(), 7);
+    drop(view);
+
+    // With `changed` or `added`, only bounds are known.
+    let added = container.view_descriptor(nalfecs::type_descriptors!(<added, Position>));
+    let mut view = container.lock_view(&added);
+    assert_eq!(
+        nalfecs::container_iter!(<added, Position>, &mut view).count(),
+        8
+    );
 }

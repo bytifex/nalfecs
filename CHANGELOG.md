@@ -47,6 +47,8 @@ The first release.
   guards. `ObjectContainerView::split` returns the containers nested like
   the component list; written ones as `ComponentContainerMut`, which only
   reads until it is passed through the splitter's `untracked` or `tracked`.
+- `container_iter!` knows its exact length (lists without `changed` and
+  `added`), and `ComponentView::len` counts a view's objects.
 - `Container::component` and `Container::component_mut` reach one object's
   component without a view descriptor, for occasional lookups.
 - In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as

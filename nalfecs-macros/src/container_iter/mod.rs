@@ -70,12 +70,14 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         object_container_index,
         index,
         since,
+        len,
     ] = locals([
         "view",
         "object_container_view",
         "object_container_index",
         "index",
         "since",
+        "len",
     ]);
     let split = components.split(&object_container_view);
     let names = components.names();
@@ -99,12 +101,16 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         }
     };
     // `PartsIter` runs `for_each` without closures of the standard library
-    // in between, which keeps the loop body inlined; the `filter_map` of
-    // `changed` and `added` is faster folded, as `FlatMap` does.
+    // in between, which keeps the loop body inlined, and knows its length;
+    // the `filter_map` of `changed` and `added` is faster folded, as
+    // `FlatMap` does.
     let iterator = if components.selects_objects() {
         quote! { #view.object_container_views_mut().flat_map(#per_part) }
     } else {
-        quote! { #krate::__private::parts_iter(#view.object_container_views_mut(), #per_part) }
+        quote! {{
+            let #len = #view.len();
+            #krate::__private::parts_iter(#view.object_container_views_mut(), #len, #per_part)
+        }}
     };
     quote! {
         match #krate::__private::view_of::<#list>(#view_expr) {
