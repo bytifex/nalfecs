@@ -375,31 +375,46 @@ impl Components {
     }
 
     /// Takes the component containers out of `object_container_view`,
-    /// through the local `containers` (which also has the object indices):
+    /// along with the local `containers` (which has the object indices).
+    /// Written containers go through `untracked` (which checks that they are
+    /// not change-tracked) or `tracked` (which records the writes):
     ///
     /// ```text
-    /// let mut containers = object_container_view.split();
-    /// let container_0 = containers.next_immutable::<A>();
-    /// let container_1 = containers.next_mutable::<B>();
+    /// let (containers, (container_0, (container_1, ()))) = object_container_view.split();
+    /// let container_1 = containers.untracked(container_1);
     /// ```
     fn split(&self, object_container_view: &syn::Ident) -> TokenStream2 {
-        let [containers] = locals(["containers"]);
-        let takes = self.entries.iter().enumerate().map(|(i, access)| {
+        let [containers, present] = locals(["containers", "present"]);
+        let pattern = self
+            .entries
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(quote! { () }, |rest, (i, _)| {
+                let container = indexed_local("container", i);
+                quote! { (#container, #rest) }
+            });
+        let writes = self.entries.iter().enumerate().filter_map(|(i, access)| {
+            if !access.mutable {
+                return None;
+            }
             let container = indexed_local("container", i);
-            let ty = &access.ty;
-            let next = match (access.optional, access.mutable, access.tracked) {
-                (false, false, _) => quote! { next_immutable },
-                (false, true, false) => quote! { next_mutable },
-                (false, true, true) => quote! { next_tracked_mutable },
-                (true, false, _) => quote! { next_optional_immutable },
-                (true, true, false) => quote! { next_optional_mutable },
-                (true, true, true) => quote! { next_optional_tracked_mutable },
+            let through = if access.tracked {
+                quote! { tracked }
+            } else {
+                quote! { untracked }
             };
-            quote! { let #container = #containers.#next::<#ty>(); }
+            Some(if access.optional {
+                quote! {
+                    let #container = #container.map(|#present| #containers.#through(#present));
+                }
+            } else {
+                quote! { let #container = #containers.#through(#container); }
+            })
         });
         quote! {
-            let mut #containers = #object_container_view.split();
-            #(#takes)*
+            let (#containers, #pattern) = #object_container_view.split();
+            #(#writes)*
         }
     }
 

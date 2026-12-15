@@ -9,8 +9,7 @@ use crate::{
     __private::{self, ChangeTicks, ComponentAccessType, LockMode, RemovalSubscribers, Token},
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
     Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
-    ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, ViewDescriptors, WouldBlock,
-    Write,
+    ObjectContainerIndex, ObjectIndex, Read, ViewDescriptors, WouldBlock, Write,
     component_access::ComponentAccess,
     component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
@@ -21,7 +20,7 @@ use crate::{
     inline_vec::InlineVec,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
-    object_container_view::{ComponentContainerGuard, Guards, Objects},
+    object_container_view::{ComponentContainerGuard, Guards, LockedPart, Objects},
     removal::{Queue, RemovalReceiver},
 };
 
@@ -386,6 +385,7 @@ impl Container {
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Wait)
                     .expect("waiting for locks always gets them")
+                    .into_view(&self.0.change_ticks)
             })
             .collect();
         self.view(views, view_desc)
@@ -415,6 +415,7 @@ impl Container {
             .iter()
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Try)
+                    .map(|part| part.into_view(&self.0.change_ticks))
                     .ok_or(WouldBlock)
             })
             .collect::<Result<_, _>>()?;
@@ -446,6 +447,7 @@ impl Container {
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Wait)
                     .expect("waiting for locks always gets them")
+                    .into_view(&self.0.change_ticks)
             })
             .collect();
         self.view(views, view_desc)
@@ -455,7 +457,7 @@ impl Container {
     /// writes a tracked component takes its tick now, so that its writes
     /// are stamped in lock order; any other view takes it lazily, when it is
     /// first asked for (see [`ChangeTick`](crate::ChangeTick)).
-    fn view<'a, L>(
+    fn view<'a, L: AccessList>(
         &'a self,
         views: Parts<'a, L>,
         view_desc: &ComponentViewDescriptor<L>,
@@ -476,12 +478,12 @@ impl Container {
 
     /// Locks the part of a view in one object container. `None` only if
     /// `mode` is [`LockMode::Try`] and a lock is held.
-    fn lock_object_container<L>(
+    fn lock_object_container(
         &self,
         index: ObjectContainerIndex,
         desc: &ComponentViewDescriptorForObjectContainer,
         mode: LockMode,
-    ) -> Option<ObjectContainerView<'_, L>> {
+    ) -> Option<LockedPart<'_>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
@@ -504,12 +506,11 @@ impl Container {
                 Some(container.lock_component(token, id, access, mode)?);
         }
 
-        Some(ObjectContainerView::new(
-            index,
-            Objects::Owned(objects),
+        Some(LockedPart {
+            object_container_index: index,
+            objects: Objects::Owned(objects),
             guards,
-            &self.0.change_ticks,
-        ))
+        })
     }
 
     /// Locks the parts of several views locked together in one object
@@ -526,7 +527,7 @@ impl Container {
         &self,
         index: ObjectContainerIndex,
         descs: &[&ComponentViewDescriptorForObjectContainer],
-    ) -> Vec<ObjectContainerView<'_, ()>> {
+    ) -> Vec<LockedPart<'_>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
@@ -598,12 +599,11 @@ impl Container {
                         })
                     })
                     .collect();
-                ObjectContainerView::new(
-                    index,
-                    Objects::Shared(Rc::clone(&objects)),
-                    view_guards,
-                    &self.0.change_ticks,
-                )
+                LockedPart {
+                    object_container_index: index,
+                    objects: Objects::Shared(Rc::clone(&objects)),
+                    guards: view_guards,
+                }
             })
             .collect()
     }
@@ -626,8 +626,8 @@ impl Container {
             ObjectContainerIndex,
             ComponentViewDescriptorForObjectContainer,
         )]; K],
-    ) -> [Vec<ObjectContainerView<'_, ()>>; K] {
-        let mut parts: [Vec<ObjectContainerView<'_, ()>>; K] = std::array::from_fn(|_| Vec::new());
+    ) -> [Vec<LockedPart<'_>>; K] {
+        let mut parts: [Vec<LockedPart<'_>>; K] = std::array::from_fn(|_| Vec::new());
         // Each plan lists its object types by ascending position.
         let mut next = [0usize; K];
         for position in 0..self.0.object_containers.len() {
@@ -671,14 +671,14 @@ impl Container {
 
     /// A view of the locked `parts` of `view_desc`'s plan: like
     /// [`Container::view`].
-    pub(crate) fn view_of_parts<'a, L>(
+    pub(crate) fn view_of_parts<'a, L: AccessList>(
         &'a self,
-        parts: Vec<ObjectContainerView<'a, ()>>,
+        parts: Vec<LockedPart<'a>>,
         view_desc: &ComponentViewDescriptor<L>,
     ) -> ComponentView<'a, L> {
         let views = parts
             .into_iter()
-            .map(ObjectContainerView::with_list)
+            .map(|part| part.into_view(&self.0.change_ticks))
             .collect();
         self.view(views, view_desc)
     }
@@ -696,7 +696,10 @@ impl Container {
         let mut view = self.lock_view(&view_desc);
         let slices: Slices<&[T]> = view
             .object_container_views_mut()
-            .map(|view| view.split().next_immutable::<T>().as_slice())
+            .map(|view| {
+                let (_, (components, ())) = view.split();
+                components.as_slice()
+            })
             .collect();
         f(slices.as_slice().iter().copied().flatten())
     }
@@ -717,7 +720,10 @@ impl Container {
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
-            .map(|view| view.split().next_mutable::<T>().as_mut_slice())
+            .map(|view| {
+                let (split, (components, ())) = view.split();
+                split.untracked(components).as_mut_slice()
+            })
             .collect();
         f(slices.into_iter().flatten())
     }

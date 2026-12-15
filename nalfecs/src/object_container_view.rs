@@ -1,4 +1,4 @@
-use std::{any::Any, marker::PhantomData, ops::Deref, rc::Rc};
+use std::{any::Any, ops::Deref, rc::Rc};
 
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
@@ -7,6 +7,7 @@ use crate::{
     ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
     change_tick::ViewTick,
+    component_list::AccessListTail,
     inline_vec::InlineVec,
     lock_tracking::HeldView,
 };
@@ -44,26 +45,6 @@ impl<'a> ComponentContainerGuard<'a> {
             )),
         })
     }
-
-    /// The returned reference borrows the guard, so it cannot outlive the lock.
-    fn as_immutable<ComponentType: 'static>(&self) -> Option<&ComponentContainer<ComponentType>> {
-        match self {
-            ComponentContainerGuard::Immutable(guard) => guard.downcast_ref(),
-            ComponentContainerGuard::Shared(guard) => guard.downcast_ref(),
-            ComponentContainerGuard::Mutable(_guard) => None,
-        }
-    }
-
-    /// The returned reference borrows the guard mutably, so it cannot outlive
-    /// the lock and cannot be aliased.
-    fn as_mutable<ComponentType: 'static>(
-        &mut self,
-    ) -> Option<&mut ComponentContainer<ComponentType>> {
-        match self {
-            ComponentContainerGuard::Immutable(_) | ComponentContainerGuard::Shared(_) => None,
-            ComponentContainerGuard::Mutable(guard) => guard.downcast_mut(),
-        }
-    }
 }
 
 /// The shared lock on where an object type's objects are stored: taken once
@@ -85,6 +66,58 @@ impl Deref for Objects<'_> {
     }
 }
 
+/// The guard of a component container a view reads, cast to its type;
+/// shared, and cast on access, if several views locked together read it.
+#[doc(hidden)]
+pub enum ReadGuard<'a, T> {
+    Owned(MappedRwLockReadGuard<'a, ComponentContainer<T>>),
+    Shared(Rc<MappedRwLockReadGuard<'a, dyn Any>>),
+}
+
+impl<T: 'static> ReadGuard<'_, T> {
+    #[inline(always)]
+    pub(crate) fn get(&self) -> &ComponentContainer<T> {
+        match self {
+            ReadGuard::Owned(guard) => guard,
+            ReadGuard::Shared(guard) => guard
+                .downcast_ref()
+                .expect("the component container of the entry"),
+        }
+    }
+}
+
+/// One object type's part of a view, locked before the view's component
+/// list is known: its guards are not cast yet.
+pub(crate) struct LockedPart<'a> {
+    pub(crate) object_container_index: ObjectContainerIndex,
+    pub(crate) objects: Objects<'a>,
+    pub(crate) guards: Guards<'a>,
+}
+
+impl<'a> LockedPart<'a> {
+    /// The part of a view of the component list `L`, which the guards were
+    /// locked for.
+    #[inline]
+    pub(crate) fn into_view<L: AccessListTail>(
+        self,
+        change_ticks: &'a ChangeTicks,
+    ) -> ObjectContainerView<'a, L> {
+        let mut guards = self.guards;
+        let mut guards = guards.drain();
+        let component_containers = L::guards(&mut guards);
+        debug_assert!(guards.next().is_none(), "a guard per entry");
+        drop(guards);
+        ObjectContainerView {
+            object_container_index: self.object_container_index,
+            objects: self.objects,
+            component_containers,
+            change_tick: ViewTick::new(None, change_ticks),
+            since: ChangeTick::START,
+            _held_view: HeldView::new(),
+        }
+    }
+}
+
 /// One object type's part of a [`ComponentView`](crate::ComponentView): the
 /// locks of its component containers. Every reference handed out borrows
 /// from this value, so the locks are held as long as any reference is alive.
@@ -94,56 +127,22 @@ impl Deref for Objects<'_> {
 ///
 /// The components are stored densely: position `i` of every component
 /// container belongs to the object `object_indices()[i]`.
-pub struct ObjectContainerView<'a, L> {
+pub struct ObjectContainerView<'a, L: AccessListTail> {
     object_container_index: ObjectContainerIndex,
     /// Shared lock on where the objects are stored. Held for the whole view:
     /// applying queued operations needs it exclusively.
     objects: Objects<'a>,
-    /// `None` for an optional component this object type does not have.
-    component_containers: Guards<'a>,
+    /// The guards of the entries, cast to their component containers.
+    component_containers: L::Guards<'a>,
     /// The tick of the view: changes made through it are recorded with it.
     change_tick: ViewTick<'a>,
     /// The tick `changed` and `added` entries compare against: they select
     /// what changed, or was added, after it.
     since: ChangeTick,
     _held_view: HeldView,
-    _list: PhantomData<fn() -> L>,
 }
 
-impl<'a, L> ObjectContainerView<'a, L> {
-    pub(crate) fn new(
-        object_container_index: ObjectContainerIndex,
-        objects: Objects<'a>,
-        component_containers: Guards<'a>,
-        change_ticks: &'a ChangeTicks,
-    ) -> Self {
-        Self {
-            object_container_index,
-            objects,
-            component_containers,
-            change_tick: ViewTick::new(None, change_ticks),
-            since: ChangeTick::START,
-            _held_view: HeldView::new(),
-            _list: PhantomData,
-        }
-    }
-
-    /// The same part, for a view of the component list `M`: for locking
-    /// several views at once, whose parts are locked before their lists
-    /// are known.
-    #[inline]
-    pub(crate) fn with_list<M>(self) -> ObjectContainerView<'a, M> {
-        ObjectContainerView {
-            object_container_index: self.object_container_index,
-            objects: self.objects,
-            component_containers: self.component_containers,
-            change_tick: self.change_tick,
-            since: self.since,
-            _held_view: self._held_view,
-            _list: PhantomData,
-        }
-    }
-
+impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     pub(crate) fn set_change_tick(&mut self, change_tick: Option<ChangeTick>) {
         self.change_tick.set(change_tick);
     }
@@ -174,7 +173,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
 
     /// The number of component types the view was made for.
     pub fn number_of_components(&self) -> usize {
-        self.component_containers.len()
+        L::LEN
     }
 
     /// The number of objects.
@@ -219,10 +218,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
     /// it is a `T` locked for reading. `None` also for an optional component
     /// this object type does not have.
     pub fn component_container<T: 'static>(&self, index: usize) -> Option<&ComponentContainer<T>> {
-        self.component_containers
-            .get(index)?
-            .as_ref()?
-            .as_immutable()
+        L::any(&self.component_containers, index)?.downcast_ref()
     }
 
     /// Like [`ObjectContainerView::component_container`], but panics
@@ -250,11 +246,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
         &mut self,
         index: usize,
     ) -> Option<&mut ComponentContainer<T>> {
-        let container = self
-            .component_containers
-            .get_mut(index)?
-            .as_mut()?
-            .as_mutable::<T>()?;
+        let container = L::any_mut(&mut self.component_containers, index)?.downcast_mut()?;
         assert_not_tracked(container);
         Some(container)
     }
@@ -271,33 +263,45 @@ impl<'a, L> ObjectContainerView<'a, L> {
     }
 
     /// Splits the borrow of this value so every component container can be
-    /// accessed at the same time (some of them mutably). Containers must be
-    /// taken in the order of the view descriptor.
-    pub fn split(&mut self) -> ComponentContainerSplitter<'_, 'a> {
-        ComponentContainerSplitter {
-            objects: &self.objects,
-            guards: self.component_containers.iter_mut().enumerate(),
-            change_tick: &self.change_tick,
-        }
+    /// accessed at the same time (some of them mutably): returns the object
+    /// positions, and the component containers nested like the component
+    /// list, like `(&ComponentContainer<A>, (&mut ComponentContainer<B>,
+    /// ()))`. Optional entries are `Option`s, `None` if this object type does
+    /// not have the component.
+    ///
+    /// The written containers are plain `&mut`: pass them through
+    /// [`ComponentContainerSplitter::untracked`] or
+    /// [`ComponentContainerSplitter::tracked`] before writing, as the macros
+    /// do.
+    #[inline]
+    pub fn split(&mut self) -> (ComponentContainerSplitter<'_, 'a>, L::Refs<'_>) {
+        (
+            ComponentContainerSplitter {
+                objects: &self.objects,
+                change_tick: &self.change_tick,
+            },
+            L::refs(&mut self.component_containers),
+        )
     }
 }
 
-/// Hands out disjoint borrows of the component containers held by an
-/// [`ObjectContainerView`], one per component, in view descriptor order.
+/// The object positions of an [`ObjectContainerView`], borrowed alongside
+/// its component containers (see [`ObjectContainerView::split`]).
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
-    guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
     /// The tick of the view.
     change_tick: &'b ViewTick<'a>,
 }
 
-impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
+impl<'b> ComponentContainerSplitter<'b, '_> {
     /// See [`ObjectContainerView::object_indices`].
+    #[inline]
     pub fn object_indices(&self) -> &'b [ObjectIndexInObjectContainer] {
         self.objects.indices()
     }
 
     /// See [`ObjectContainerView::position_of`].
+    #[inline]
     pub fn position_of(&self, index: ObjectIndexInObjectContainer) -> Option<usize> {
         self.objects.position_of(index)
     }
@@ -308,133 +312,28 @@ impl<'b, 'a> ComponentContainerSplitter<'b, 'a> {
         self.objects.added_since(since)
     }
 
-    /// The next component of the view, which must be a `T` locked for
-    /// reading.
+    /// A written component container, to write directly.
     ///
     /// # Panics
     ///
-    /// If it is not, if it is an optional component this object type does
-    /// not have (use [`Self::next_optional_immutable`]), or if there are no
-    /// more components.
+    /// If it is change-tracked: write it through [`Self::tracked`].
+    #[inline]
     #[track_caller]
-    pub fn next_immutable<T: 'static>(&mut self) -> &'b ComponentContainer<T> {
-        let (index, guard) = self.next_guard();
-        let guard: &'b Option<ComponentContainerGuard<'a>> = guard;
-        let Some(guard) = guard else {
-            missing_component::<T>(index)
-        };
-        guard
-            .as_immutable()
-            .unwrap_or_else(|| wrong_component_type::<T>(index, false))
-    }
-
-    /// The next component of the view, which must be a `T` locked for
-    /// writing.
-    ///
-    /// # Panics
-    ///
-    /// If it is not, if it is an optional component this object type does
-    /// not have (use [`Self::next_optional_mutable`]), if it is change-tracked
-    /// (use [`Self::next_tracked_mutable`]), or if there are no more
-    /// components.
-    #[track_caller]
-    pub fn next_mutable<T: 'static>(&mut self) -> &'b mut ComponentContainer<T> {
-        let (index, guard) = self.next_guard();
-        let Some(guard) = guard else {
-            missing_component::<T>(index)
-        };
-        let container = guard
-            .as_mutable()
-            .unwrap_or_else(|| wrong_component_type::<T>(index, true));
+    pub fn untracked<T>(
+        &self,
+        container: &'b mut ComponentContainer<T>,
+    ) -> &'b mut ComponentContainer<T> {
         assert_not_tracked(container);
         container
     }
 
-    /// The next component of the view, which must be a `T` locked for
-    /// writing, through [`Mut`](crate::Mut)s: the only way to write a
-    /// change-tracked component, and they record the changes. For components
-    /// that are not change-tracked, they just write.
-    ///
-    /// # Panics
-    ///
-    /// Like [`Self::next_mutable`].
-    #[track_caller]
-    pub fn next_tracked_mutable<T: 'static>(&mut self) -> TrackedComponents<'b, T> {
-        let (index, guard) = self.next_guard();
-        let Some(guard) = guard else {
-            missing_component::<T>(index)
-        };
-        guard
-            .as_mutable()
-            .unwrap_or_else(|| wrong_component_type::<T>(index, true))
-            .tracked_mut(self.change_tick)
-    }
-
-    /// Like [`Self::next_tracked_mutable`], or `None` if it is an optional
-    /// component this object type does not have.
-    ///
-    /// # Panics
-    ///
-    /// Like [`Self::next_optional_mutable`].
-    #[track_caller]
-    pub fn next_optional_tracked_mutable<T: 'static>(
-        &mut self,
-    ) -> Option<TrackedComponents<'b, T>> {
-        let (index, guard) = self.next_guard();
-        let guard = guard.as_mut()?;
-        Some(
-            guard
-                .as_mutable()
-                .unwrap_or_else(|| wrong_component_type::<T>(index, true))
-                .tracked_mut(self.change_tick),
-        )
-    }
-
-    /// The next component of the view, which must be a `T` locked for
-    /// reading, or `None` if it is an optional component this object type
-    /// does not have.
-    ///
-    /// # Panics
-    ///
-    /// If it is not a `T` locked for reading, or if there are no more
-    /// components.
-    #[track_caller]
-    pub fn next_optional_immutable<T: 'static>(&mut self) -> Option<&'b ComponentContainer<T>> {
-        let (index, guard) = self.next_guard();
-        let guard: &'b Option<ComponentContainerGuard<'a>> = guard;
-        let guard = guard.as_ref()?;
-        Some(
-            guard
-                .as_immutable()
-                .unwrap_or_else(|| wrong_component_type::<T>(index, false)),
-        )
-    }
-
-    /// The next component of the view, which must be a `T` locked for
-    /// writing, or `None` if it is an optional component this object type
-    /// does not have.
-    ///
-    /// # Panics
-    ///
-    /// If it is not a `T` locked for writing, if it is change-tracked (use
-    /// [`Self::next_optional_tracked_mutable`]), or if there are no more
-    /// components.
-    #[track_caller]
-    pub fn next_optional_mutable<T: 'static>(&mut self) -> Option<&'b mut ComponentContainer<T>> {
-        let (index, guard) = self.next_guard();
-        let guard = guard.as_mut()?;
-        let container = guard
-            .as_mutable()
-            .unwrap_or_else(|| wrong_component_type::<T>(index, true));
-        assert_not_tracked(container);
-        Some(container)
-    }
-
-    #[track_caller]
-    fn next_guard(&mut self) -> (usize, &'b mut Option<ComponentContainerGuard<'a>>) {
-        self.guards
-            .next()
-            .unwrap_or_else(|| panic!("the view has fewer components than requested"))
+    /// A written component container, to write through
+    /// [`Mut`](crate::Mut)s: the only way to write a change-tracked
+    /// component, and they record the changes. For components that are not
+    /// change-tracked, they just write.
+    #[inline]
+    pub fn tracked<T>(&self, container: &'b mut ComponentContainer<T>) -> TrackedComponents<'b, T> {
+        container.tracked_mut(self.change_tick)
     }
 }
 
@@ -455,15 +354,6 @@ fn wrong_component_type<T>(index: usize, mutable: bool) -> ! {
     let access = if mutable { "mut " } else { "" };
     panic!(
         "Component type at index {index} is not of type `{access}{}`",
-        std::any::type_name::<T>()
-    )
-}
-
-#[track_caller]
-fn missing_component<T>(index: usize) -> ! {
-    panic!(
-        "the component at index {index}, `{}`, is optional in the view, and this object type does \
-         not have it: request it as optional, with `?`",
         std::any::type_name::<T>()
     )
 }

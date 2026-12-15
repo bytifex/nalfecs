@@ -20,7 +20,7 @@ pub use crate::{
     component_access::ComponentAccess,
     component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
-    object_container_view::ComponentContainerGuard,
+    object_container_view::{ComponentContainerGuard, ReadGuard},
     object_positions::ObjectPositions,
     removal::{ObjectComponents, RemovalSubscribers},
 };
@@ -29,7 +29,7 @@ pub use parking_lot;
 /// `view`, if its component list is `L`: for the macros, which check that
 /// their list is the view's. Another list does not compile.
 #[inline(always)]
-pub fn view_of<'v, 'a, L>(
+pub fn view_of<'v, 'a, L: crate::AccessListTail>(
     view: &'v mut crate::ComponentView<'a, L>,
 ) -> &'v mut crate::ComponentView<'a, L> {
     view
@@ -49,7 +49,7 @@ pub fn lock_view<'c, L: crate::AccessList>(
 
 /// `part`, if its component list is `L`: see [`view_of`].
 #[inline(always)]
-pub fn part_of<'v, 'a, L>(
+pub fn part_of<'v, 'a, L: crate::AccessListTail>(
     part: &'v mut crate::ObjectContainerView<'a, L>,
 ) -> &'v mut crate::ObjectContainerView<'a, L> {
     part

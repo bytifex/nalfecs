@@ -35,6 +35,11 @@ The first release.
   statement.
 - Locking a view of one object type with up to 4 components allocates
   nothing, and neither does `Container::component_iter`.
+- A view's parts hold their component containers already cast to their
+  types, so `container_get!` and the iterators reach a component without a
+  type check: `container_get!` is about twice as fast as with type-erased
+  guards. `ObjectContainerView::split` returns the containers nested like
+  the component list.
 - In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as
   fast as a `for` loop over it.
 

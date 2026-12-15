@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use crate::{
     __private::ChangeTicks, ChangeTick, ObjectContainerIndex, ObjectContainerView,
-    change_tick::ViewTick, inline_vec::InlineVec,
+    change_tick::ViewTick, component_list::AccessListTail, inline_vec::InlineVec,
 };
 
 /// The parts of a view, one per object type it covers. The first is kept
@@ -18,7 +18,7 @@ pub(crate) type Parts<'a, L> = InlineVec<ObjectContainerView<'a, L>, 1>;
 /// Created by [`Container::lock_view`](crate::Container::lock_view). The locks
 /// are released when this value is dropped, and every reference obtained
 /// through it borrows from it, so references can never outlive the locks.
-pub struct ComponentView<'a, L> {
+pub struct ComponentView<'a, L: AccessListTail> {
     object_container_views: Parts<'a, L>,
     number_of_components: usize,
     change_tick: ViewTick<'a>,
@@ -26,7 +26,7 @@ pub struct ComponentView<'a, L> {
     _list: PhantomData<fn() -> L>,
 }
 
-impl<'a, L> ComponentView<'a, L> {
+impl<'a, L: AccessListTail> ComponentView<'a, L> {
     /// `change_tick` is the tick taken when the view was locked, if it
     /// writes a tracked component; otherwise it is taken when asked for.
     pub(crate) fn new(

@@ -98,11 +98,6 @@ impl<T, const N: usize> InlineVec<T, N> {
     }
 
     #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<&T> {
-        self.as_slice().get(index)
-    }
-
-    #[inline]
     pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         self.as_mut_slice().get_mut(index)
     }
@@ -217,9 +212,9 @@ mod tests {
     fn keeps_every_item_in_order_when_it_outgrows_its_inline_slots() {
         let mut vec: InlineVec<u32, 2> = (1..=5).collect();
         assert_eq!(vec.len(), 5);
-        assert_eq!(vec.get(0), Some(&1));
-        assert_eq!(vec.get(4), Some(&5));
-        assert_eq!(vec.get(5), None);
+        assert_eq!(vec.as_slice().first(), Some(&1));
+        assert_eq!(vec.as_slice().get(4), Some(&5));
+        assert_eq!(vec.as_slice().get(5), None);
         *vec.get_mut(3).unwrap() = 40;
         assert_eq!(vec.as_slice(), [1, 2, 3, 40, 5]);
         assert_eq!(vec.iter_mut().count(), 5);
