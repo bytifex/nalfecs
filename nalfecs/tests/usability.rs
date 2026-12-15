@@ -1,5 +1,9 @@
 //! The conveniences around the core API: building a `Container` by object
 //! type and default container names.
+//!
+//! Denies missing documentation, so the code `#[nalfecs::object]` generates
+//! for public objects is documented enough for crates that do.
+#![deny(missing_docs)]
 
 use nalfecs::Container;
 

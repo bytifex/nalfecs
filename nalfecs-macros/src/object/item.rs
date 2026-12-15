@@ -210,6 +210,7 @@ impl Item {
             }
 
             impl #impl_generics #container_type #where_clause {
+                /// An empty container, to hand to `nalfecs::Container::new`.
                 pub fn new() -> Self {
                     #default::default()
                 }
