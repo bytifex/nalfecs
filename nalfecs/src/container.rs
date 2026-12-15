@@ -14,6 +14,7 @@ use crate::{
     component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
     component_view::Parts,
+    component_view_descriptor::Plan,
     component_view_descriptor_for_object_container::{
         ComponentContainerId, ComponentViewDescriptorForObjectContainer,
     },
@@ -249,7 +250,7 @@ impl Container {
             }
         }
 
-        let view_descriptors: Vec<_> = self
+        let view_descriptors: Plan = self
             .0
             .component_type_ids
             .iter()
@@ -714,7 +715,8 @@ impl Container {
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
-    /// locked for reading while `f` runs.
+    /// locked for reading while `f` runs. Allocates nothing if one object
+    /// type has `T` components.
     ///
     /// # Panics
     ///
@@ -993,8 +995,8 @@ impl Container {
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
 
         let queue = Queue::new();
-        for (index, _) in &view_desc.view_descriptors {
-            self.0.removal_subscribers[index.position].subscribe(&queue);
+        for position in view_desc.positions() {
+            self.0.removal_subscribers[position].subscribe(&queue);
         }
         if view_desc.view_descriptors.is_empty() {
             // It covers no object type, and the object types are fixed:

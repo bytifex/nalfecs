@@ -39,7 +39,8 @@ The first release.
 - `container_iter!(<A>, desc, container)` locks the view itself, for the
   statement.
 - Locking a view of one object type with up to 4 components allocates
-  nothing, and neither does `Container::component_iter`.
+  nothing, and neither does `Container::component_iter` of a component
+  that one object type has.
 - A view's parts hold their component containers already cast to their
   types, so `container_get!` and the iterators reach a component without a
   type check: `container_get!` is about twice as fast as with type-erased

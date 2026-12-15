@@ -52,7 +52,7 @@ macro_rules! view_descriptor_tuples {
                 $(container.try_apply_pending_of($desc.positions());)+
                 let _acquisition = ViewAcquisition::start();
                 let [$($parts,)+] =
-                    container.lock_parts_of_views([$(&$desc.view_descriptors[..],)+]);
+                    container.lock_parts_of_views([$($desc.view_descriptors.as_slice(),)+]);
                 ($(container.view_of_parts($parts, $desc),)+)
             }
         }

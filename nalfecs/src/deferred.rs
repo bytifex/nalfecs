@@ -51,7 +51,6 @@ impl Local {
     ) -> &mut LocalOperations {
         let found = self
             .entries
-            .as_slice()
             .iter()
             .position(|(local, _)| *local == position);
         let index = found.unwrap_or_else(|| {

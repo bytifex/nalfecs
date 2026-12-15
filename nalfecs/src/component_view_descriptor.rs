@@ -3,8 +3,19 @@ use std::marker::PhantomData;
 use crate::{
     ObjectContainerIndex,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
-    object_container_index::ContainerId,
+    inline_vec::InlineVec, object_container_index::ContainerId,
 };
+
+/// The object types a view covers, by ascending position, and what it locks
+/// in each. The first is kept inline, like the first part of a view, so that
+/// describing one object type allocates nothing.
+pub(crate) type Plan = InlineVec<
+    (
+        ObjectContainerIndex,
+        ComponentViewDescriptorForObjectContainer,
+    ),
+    1,
+>;
 
 /// Which components a view locks, and how, in which object types. `L` is its
 /// component list (see [`ComponentList`](crate::ComponentList)), which the
@@ -21,10 +32,7 @@ pub struct ComponentViewDescriptor<L> {
     /// Whether a change-tracked component is written: then its views take
     /// their tick when locked.
     writes_tracked: bool,
-    pub(crate) view_descriptors: Vec<(
-        ObjectContainerIndex,
-        ComponentViewDescriptorForObjectContainer,
-    )>,
+    pub(crate) view_descriptors: Plan,
     number_of_components: usize,
     _list: PhantomData<fn() -> L>,
 }
@@ -34,10 +42,7 @@ impl<L> ComponentViewDescriptor<L> {
         container_id: ContainerId,
         read_only: bool,
         writes_tracked: bool,
-        view_descriptors: Vec<(
-            ObjectContainerIndex,
-            ComponentViewDescriptorForObjectContainer,
-        )>,
+        view_descriptors: Plan,
         number_of_components: usize,
     ) -> Self {
         Self {
