@@ -7,7 +7,8 @@ use parking_lot::Mutex;
 
 use crate::{
     __private::{LockMode, PendingOperation, Token},
-    Container, Object, ObjectContainerFor, ObjectIndex, ObjectNotAdded,
+    Container, Object, ObjectContainerFor, ObjectIndex, ObjectIndexInObjectContainer,
+    ObjectNotAdded,
     inline_vec::InlineVec,
 };
 
@@ -28,16 +29,16 @@ pub struct Deferred<'c> {
 }
 
 /// How many object types a scope changes without allocating its list of
-/// them. An entry is small (32 bytes) and the scope is never moved, so the
-/// room costs little.
+/// them. An entry is small and the scope is never moved, so the room costs
+/// little.
 const INLINE_OBJECT_TYPES: usize = 4;
 
-/// The operations of a scope, one entry per object container it changes.
-/// Scopes changing up to [`INLINE_OBJECT_TYPES`] keep them inline: they
-/// allocate no list of them.
+/// The operations of a scope, one entry per object container it changes,
+/// with the container's position in the `Container`. Scopes changing up to
+/// [`INLINE_OBJECT_TYPES`] keep them inline: they allocate no list of them.
 #[derive(Default)]
 struct Local {
-    entries: InlineVec<LocalOperations, INLINE_OBJECT_TYPES>,
+    entries: InlineVec<(usize, LocalOperations), INLINE_OBJECT_TYPES>,
 }
 
 impl Local {
@@ -52,30 +53,55 @@ impl Local {
             .entries
             .as_slice()
             .iter()
-            .position(|local| local.position == position);
+            .position(|(local, _)| *local == position);
         let index = found.unwrap_or_else(|| {
-            self.entries.push(new());
+            self.entries.push((position, new()));
             self.entries.len() - 1
         });
-        self.entries.get_mut(index).expect("found or just pushed")
+        &mut self.entries.get_mut(index).expect("found or just pushed").1
     }
 
     /// Takes every entry, in the order they were made.
-    fn take_all(&mut self) -> impl Iterator<Item = LocalOperations> + '_ {
+    fn take_all(&mut self) -> impl Iterator<Item = (usize, LocalOperations)> + '_ {
         self.entries.drain()
     }
 }
 
-/// The operations a scope queued for one object container.
-struct LocalOperations {
-    /// The object container's position in the `Container`.
-    position: usize,
-    /// A `Vec<PendingOperation<T>>`, for the object type `T` of the
-    /// container, borrowed from its queue.
+/// The operations a scope queued for one object type `T`, without naming
+/// `T`: made by [`ObjectContainer::local_operations`](crate::ObjectContainer),
+/// which knows it.
+#[doc(hidden)]
+pub struct LocalOperations {
+    /// A `Vec<PendingOperation<T>>`, borrowed from the object container's
+    /// queue.
     operations: Box<dyn Any + Send>,
+    /// Queues the removal of an object: [`push_remove::<T>`].
+    push_remove: fn(&mut (dyn Any + Send), ObjectIndexInObjectContainer),
     /// Appends them to the queue of the object container at a position:
     /// [`commit::<T>`].
     commit: fn(&Container, usize, Box<dyn Any + Send>),
+}
+
+impl LocalOperations {
+    /// The operations of a scope for `T` objects, in a buffer borrowed from
+    /// `container`'s queue.
+    pub fn new<T>(container: &T::Container, token: &Token) -> Self
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        Self {
+            operations: container.pending(token).buffer(token),
+            push_remove: push_remove::<T>,
+            commit: commit::<T>,
+        }
+    }
+
+    fn operations<T: 'static>(&mut self) -> &mut Vec<PendingOperation<T>> {
+        self.operations
+            .downcast_mut()
+            .expect("an object container stores one object type")
+    }
 }
 
 impl<'c> Deferred<'c> {
@@ -105,66 +131,40 @@ impl<'c> Deferred<'c> {
         else {
             return Err(ObjectNotAdded::new(object));
         };
-        let index = object_container
-            .indices(&Token::new())
-            .reserve(&Token::new());
-        self.queue(
-            object_container,
-            object_container_index.position,
-            PendingOperation::Add(index, object),
-        );
+        let token = &Token::new();
+        let index = object_container.indices(token).reserve(token);
+        self.local
+            .lock()
+            .entry(object_container_index.position, || {
+                LocalOperations::new::<T>(object_container, token)
+            })
+            .operations::<T>()
+            .push(PendingOperation::Add(index, object));
         Ok(ObjectIndex::new(object_container_index, index))
     }
 
-    /// Queues the removal of the object at `index`, which may also be an
-    /// object queued by [`Deferred::add`] and not applied yet, in this scope
-    /// or another one. Returns `false` (and queues nothing) if `index` is not
-    /// such an object of type `T`.
-    pub fn remove<T>(&self, index: ObjectIndex) -> bool
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        let Some(object_container) = self.container.object_container_of::<T>(index) else {
+    /// Queues the removal of the object at `index`, whatever its type. It
+    /// may also be an object queued by [`Deferred::add`] and not applied
+    /// yet, in this scope or another one. Returns `false` (and queues
+    /// nothing) if there is no such object: it was removed already, or
+    /// `index` was made by another `Container`. Removing an object twice
+    /// before the first removal is applied returns `true` both times, and
+    /// removes it once.
+    pub fn remove(&self, index: ObjectIndex) -> bool {
+        let Some(object_container) = self.container.object_container_of(index) else {
             return false;
         };
+        let token = &Token::new();
         let index_in_object_container = index.object_index_in_object_container;
-        if !object_container
-            .indices(&Token::new())
-            .is_in_use(index_in_object_container)
-        {
+        if !object_container.is_in_use(token, index_in_object_container) {
             return false;
         }
-        self.queue(
-            object_container,
-            index.object_container_index.position,
-            PendingOperation::<T>::Remove(index_in_object_container),
-        );
+        let mut local = self.local.lock();
+        let local = local.entry(index.object_container_index.position, || {
+            object_container.local_operations(token)
+        });
+        (local.push_remove)(&mut *local.operations, index_in_object_container);
         true
-    }
-
-    fn queue<T>(
-        &self,
-        object_container: &T::Container,
-        position: usize,
-        operation: PendingOperation<T>,
-    ) where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        self.local
-            .lock()
-            .entry(position, || LocalOperations {
-                position,
-                operations: object_container
-                    .pending(&Token::new())
-                    .buffer(&Token::new()),
-                commit: commit::<T>,
-            })
-            .operations
-            .downcast_mut::<Vec<PendingOperation<T>>>()
-            .expect("an object container stores one object type")
-            .push(operation);
     }
 }
 
@@ -180,9 +180,9 @@ impl Deferred<'_> {
     pub(crate) fn end(mut self) {
         let container = self.container;
         let mut first_panic = None;
-        for local in self.local.get_mut().take_all() {
-            (local.commit)(container, local.position, local.operations);
-            let try_apply = || container.apply_pending_at(local.position, LockMode::Try);
+        for (position, local) in self.local.get_mut().take_all() {
+            (local.commit)(container, position, local.operations);
+            let try_apply = || container.apply_pending_at(position, LockMode::Try);
             if let Err(panic) = catch_unwind(AssertUnwindSafe(try_apply)) {
                 first_panic.get_or_insert(panic);
             }
@@ -200,10 +200,17 @@ impl Deferred<'_> {
 impl Drop for Deferred<'_> {
     fn drop(&mut self) {
         let container = self.container;
-        for local in self.local.get_mut().take_all() {
-            (local.commit)(container, local.position, local.operations);
+        for (position, local) in self.local.get_mut().take_all() {
+            (local.commit)(container, position, local.operations);
         }
     }
+}
+
+fn push_remove<T: 'static>(operations: &mut (dyn Any + Send), index: ObjectIndexInObjectContainer) {
+    operations
+        .downcast_mut::<Vec<PendingOperation<T>>>()
+        .expect("queued for this object type")
+        .push(PendingOperation::Remove(index));
 }
 
 fn commit<T>(container: &Container, position: usize, operations: Box<dyn Any + Send>)

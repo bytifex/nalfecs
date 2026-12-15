@@ -20,6 +20,7 @@ pub use crate::{
     component_access::ComponentAccess,
     component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
+    deferred::LocalOperations,
     object_container_view::{ComponentContainerGuard, ReadGuard},
     object_positions::ObjectPositions,
     removal::{ObjectComponents, RemovalSubscribers},

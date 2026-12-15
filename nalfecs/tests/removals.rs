@@ -72,7 +72,7 @@ impl World {
 
     fn remove_ball(&self, index: ObjectIndex) {
         self.container
-            .deferred(|deferred| assert!(deferred.remove::<Ball>(index)));
+            .deferred(|deferred| assert!(deferred.remove(index)));
     }
 
     fn drops(&self) -> usize {
@@ -92,7 +92,7 @@ fn receives_the_objects_removed_from_the_covered_object_types() {
     world.remove_ball(ball);
     world
         .container
-        .deferred(|deferred| assert!(deferred.remove::<Wall>(wall)));
+        .deferred(|deferred| assert!(deferred.remove(wall)));
 
     let removed: Vec<_> = removals.drain().collect();
     assert_eq!(removed.len(), 2);
@@ -119,7 +119,7 @@ fn object_types_the_view_descriptor_does_not_cover_are_not_received() {
 
     world
         .container
-        .deferred(|deferred| assert!(deferred.remove::<Wall>(wall)));
+        .deferred(|deferred| assert!(deferred.remove(wall)));
     world.remove_ball(ball);
 
     let removed: Vec<_> = removals.drain().map(|removed| removed.index()).collect();
@@ -185,7 +185,7 @@ fn objects_removed_before_their_add_was_applied_are_not_received() {
             .unwrap();
         world
             .container
-            .deferred(|inner| assert!(inner.remove::<Ball>(ball)));
+            .deferred(|inner| assert!(inner.remove(ball)));
     });
 
     assert_eq!(removals.drain().count(), 0);
@@ -319,8 +319,8 @@ fn a_panicking_destructor_does_not_keep_subscribers_from_the_batch() {
                     fuse: Fuse(true),
                 })
                 .unwrap();
-            container.deferred(|inner| assert!(inner.remove::<Mine>(armed)));
-            assert!(outer.remove::<Mine>(defused));
+            container.deferred(|inner| assert!(inner.remove(armed)));
+            assert!(outer.remove(defused));
         })
     }));
     assert!(scope.is_err(), "the armed mine's destructor panicked");
@@ -360,7 +360,7 @@ fn removed_objects_are_iterated_like_a_view() {
     world.remove_ball(ball);
     world
         .container
-        .deferred(|deferred| assert!(deferred.remove::<Wall>(wall)));
+        .deferred(|deferred| assert!(deferred.remove(wall)));
 
     let removed = removals.drain();
     let all: Vec<_> = nalfecs::removed_iter!(<Pos, ?Vel>, &removed)

@@ -87,7 +87,7 @@ fn indices_stay_distinct_across_scopes_and_slot_reuse() {
             // Free some slots so later rounds reuse them.
             if round % 2 == 1 {
                 let (index, _) = expected.remove(0);
-                assert!(deferred.remove::<Bx>(index));
+                assert!(deferred.remove(index));
             }
         });
     }
@@ -110,7 +110,7 @@ fn queuing_inside_iteration() {
         for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
             vel.0 += 100;
             if pos.0.is_multiple_of(2) {
-                assert!(deferred.remove::<Bx>(index));
+                assert!(deferred.remove(index));
             } else {
                 let _ = deferred.add(bx(pos.0 + 1000)).unwrap();
             }
@@ -137,12 +137,12 @@ fn removing_an_object_added_in_the_same_scope() {
     let container = container();
     let index = container.deferred(|deferred| {
         let index = deferred.add(bx(3)).unwrap();
-        assert!(deferred.remove::<Bx>(index));
+        assert!(deferred.remove(index));
         index
     });
 
     assert_eq!(pos_count(&container), 0);
-    assert!(!container.deferred(|deferred| deferred.remove::<Bx>(index)));
+    assert!(!container.deferred(|deferred| deferred.remove(index)));
 }
 
 #[test]
@@ -152,8 +152,8 @@ fn removing_twice_removes_once() {
     let other = container.deferred(|deferred| deferred.add(bx(4)).unwrap());
 
     container.deferred(|deferred| {
-        assert!(deferred.remove::<Bx>(index));
-        assert!(deferred.remove::<Bx>(index));
+        assert!(deferred.remove(index));
+        assert!(deferred.remove(index));
     });
 
     assert_eq!(pos_count(&container), 1);
@@ -164,14 +164,22 @@ fn removing_twice_removes_once() {
 fn remove_of_unknown_index_returns_false() {
     let container = container();
     let index = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
-    container.deferred(|deferred| assert!(deferred.remove::<Bx>(index)));
+    container.deferred(|deferred| assert!(deferred.remove(index)));
 
     let ball = container.deferred(|deferred| deferred.add(ball(2)).unwrap());
+    container.deferred(|deferred| assert!(!deferred.remove(index), "stale index"));
+    assert_eq!(pos_count(&container), 1, "the ball is still there");
+    // Even if a new object reuses its slot.
+    let reused = container.deferred(|deferred| deferred.add(bx(3)).unwrap());
+    container.deferred(|deferred| assert!(!deferred.remove(index), "stale index"));
+    assert_eq!(pos_count(&container), 2);
+
+    // An index needs no type: it knows its object type.
     container.deferred(|deferred| {
-        assert!(!deferred.remove::<Bx>(index), "stale index");
-        assert!(!deferred.remove::<Bx>(ball), "index of another object type");
+        assert!(deferred.remove(ball));
+        assert!(deferred.remove(reused));
     });
-    assert_eq!(pos_count(&container), 1);
+    assert_eq!(pos_count(&container), 0);
 }
 
 /// Adding an object whose type the container does not store fails, and
@@ -243,13 +251,13 @@ fn removal_committed_before_the_add_drops_the_object() {
     let container = container();
     let index = container.deferred(|outer| {
         let index = outer.add(bx(1)).unwrap();
-        container.deferred(|inner| assert!(inner.remove::<Bx>(index)));
+        container.deferred(|inner| assert!(inner.remove(index)));
         index
     });
 
     assert_eq!(pos_count(&container), 0);
     assert_eq!(get_box(&container, index), None);
-    assert!(!container.deferred(|deferred| deferred.remove::<Bx>(index)));
+    assert!(!container.deferred(|deferred| deferred.remove(index)));
 
     // The slot is free again, and later objects are unaffected.
     let other = container.deferred(|deferred| deferred.add(bx(2)).unwrap());
@@ -302,7 +310,7 @@ fn scopes_committed_while_a_view_is_held_are_applied_in_order() {
     });
     let second = container.deferred(|deferred| deferred.add(bx(2)).unwrap());
     container.deferred(|deferred| {
-        assert!(deferred.remove::<Bx>(first));
+        assert!(deferred.remove(first));
         let _ = deferred.add(ball(11)).unwrap();
     });
     assert!(matches!(container.try_apply_pending(), Err(WouldBlock)));
@@ -323,7 +331,7 @@ fn reused_buffers_lose_nothing() {
     for round in 0..50u64 {
         let added = container.deferred(|deferred| {
             if let Some(index) = boxes.pop() {
-                assert!(deferred.remove::<Bx>(index));
+                assert!(deferred.remove(index));
             }
             let _ = deferred.add(ball(round)).unwrap();
             [
@@ -424,7 +432,7 @@ async fn deferred_async_in_spawned_tasks() {
     container
         .deferred_async(async |deferred| {
             for index in indices {
-                assert!(deferred.remove::<Bx>(index));
+                assert!(deferred.remove(index));
             }
         })
         .await;
@@ -643,7 +651,7 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
                                 && (id / THREADS + round).is_multiple_of(17)
                                 && replaced.insert(index)
                             {
-                                assert!(deferred.remove::<Bx>(index));
+                                assert!(deferred.remove(index));
                                 let _ = deferred.add(bx(next_id)).unwrap();
                                 next_id += THREADS;
                             }
@@ -663,7 +671,7 @@ fn concurrent_deferred_scopes_keep_objects_consistent() {
                 // Not applied yet if an iterating thread held the boxes.
                 let found = get_box(&container, index);
                 assert!(found.is_none() || found == Some((next_id, next_id)));
-                container.deferred(|deferred| assert!(deferred.remove::<Bx>(index)));
+                container.deferred(|deferred| assert!(deferred.remove(index)));
                 next_id += 1;
             }
         })
@@ -830,7 +838,7 @@ mod contended_scopes {
 
         let (release, holder) =
             hold_view_on_another_thread(&container, nalfecs::type_descriptors!(<Fuse>));
-        container.deferred(|deferred| assert!(deferred.remove::<Mine>(index)));
+        container.deferred(|deferred| assert!(deferred.remove(index)));
         release.store(true, Ordering::Relaxed);
         holder.join().unwrap();
 
@@ -870,10 +878,10 @@ mod separate_containers {
     fn removing_with_an_index_of_another_container_does_nothing() {
         let (a, in_a, b, in_b) = two_worlds();
 
-        assert!(!b.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert!(!b.deferred(|deferred| deferred.remove(in_a)));
         assert_eq!(get_box(&b, in_b), Some((2, 2)));
 
-        assert!(a.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert!(a.deferred(|deferred| deferred.remove(in_a)));
         assert_eq!(pos_count(&a), 0);
         assert_eq!(pos_count(&b), 1);
     }
@@ -895,7 +903,7 @@ mod separate_containers {
         let clone = a.clone();
 
         assert_eq!(get_box(&clone, in_a), Some((1, 1)));
-        assert!(clone.deferred(|deferred| deferred.remove::<Bx>(in_a)));
+        assert!(clone.deferred(|deferred| deferred.remove(in_a)));
         assert_eq!(pos_count(&a), 0);
     }
 
@@ -931,7 +939,7 @@ mod separate_containers {
         assert!(nalfecs::container_get!(<Pos, mut Tag>, &mut view, in_reversed).is_some());
         drop(view);
 
-        reversed.deferred(|deferred| assert!(deferred.remove::<Ball>(in_reversed)));
+        reversed.deferred(|deferred| assert!(deferred.remove(in_reversed)));
         assert_eq!(
             removals
                 .drain()
@@ -951,8 +959,8 @@ fn indices_follow_objects_moved_by_removals() {
         container.deferred(|deferred| (0..6).map(|id| deferred.add(bx(id)).unwrap()).collect());
 
     container.deferred(|deferred| {
-        assert!(deferred.remove::<Bx>(indices[0]));
-        assert!(deferred.remove::<Bx>(indices[3]));
+        assert!(deferred.remove(indices[0]));
+        assert!(deferred.remove(indices[3]));
     });
     // Reuses a freed slot, with a newer version.
     let reused = container.deferred(|deferred| deferred.add(bx(100)).unwrap());
@@ -1012,7 +1020,7 @@ mod panicking_destructor {
 
         let scope = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             container.deferred(|deferred| {
-                assert!(deferred.remove::<Mine>(mine));
+                assert!(deferred.remove(mine));
                 let _ = deferred.add(bx(1)).unwrap();
             })
         }));
@@ -1040,7 +1048,7 @@ fn pending_operations_are_counted_per_object_type() {
     let added = container.deferred(|deferred| deferred.add(bx(1)).unwrap());
     container.deferred(|deferred| {
         let _ = deferred.add(bx(2));
-        assert!(deferred.remove::<Bx>(added));
+        assert!(deferred.remove(added));
         let _ = deferred.add(ball(3));
     });
     // The view holds the boxes, not the balls: their add was applied.

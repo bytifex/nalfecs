@@ -57,6 +57,7 @@ The first release.
   soon as their object type is free, without blocking.
 - `Deferred::add` fails with `ObjectNotAdded`, which gives the object back,
   if the container does not store its type.
+- `Deferred::remove` takes just the index, whatever the object's type.
 - `Container::pending_operations` counts the operations a view keeps from
   being applied.
 

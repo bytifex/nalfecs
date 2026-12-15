@@ -203,18 +203,11 @@ impl Container {
         }
     }
 
-    /// The object container of the `T` object at `index`, if `index` was
-    /// made by this container (or a clone of it) for a `T` object.
-    pub(crate) fn object_container_of<T>(&self, index: ObjectIndex) -> Option<&T::Container>
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
+    /// The object container of the object at `index`, if `index` was made by
+    /// this container (or a clone of it).
+    pub(crate) fn object_container_of(&self, index: ObjectIndex) -> Option<&dyn ObjectContainer> {
         let index = index.object_container_index;
-        if index.container_id != self.0.id {
-            return None;
-        }
-        as_any(&*self.0.object_containers[index.position]).downcast_ref::<T::Container>()
+        (index.container_id == self.0.id).then(|| self.object_container_at(index.position))
     }
 
     /// Describes a view of the components in `components`, in every object
@@ -784,7 +777,7 @@ impl Container {
     ///     for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
     ///         vel.0 += 1.0;
     ///         if pos.0 < 0.0 {
-    ///             deferred.remove::<Ball>(index);
+    ///             deferred.remove(index);
     ///         }
     ///     }
     /// }); // the removal is applied here: the view is dropped
@@ -976,7 +969,7 @@ impl Container {
     ///
     /// let ball = container.deferred(|deferred| deferred.add(Ball { position: Position(1.0) }).unwrap());
     /// container.deferred(|deferred| {
-    ///     deferred.remove::<Ball>(ball);
+    ///     deferred.remove(ball);
     /// });
     ///
     /// for removed in removals.drain() {

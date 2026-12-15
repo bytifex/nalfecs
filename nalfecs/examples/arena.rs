@@ -305,18 +305,18 @@ fn run(lookups: Lookups) {
                     });
                     let Some((target_position, health)) = target_found else {
                         // The target died: the projectile fizzles out.
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                         continue;
                     };
                     let (direction, distance) = towards(*position, *target_position, PROJECTILE_SPEED);
                     if distance < HIT_RADIUS {
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                         health.0 -= damage.0;
                         if health.0 <= 0 {
-                            deferred.remove::<Unit>(target.0.expect("found above"));
+                            deferred.remove(target.0.expect("found above"));
                         }
                     } else if lifetime.0 == 0 {
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                     } else {
                         *velocity = direction;
                     }
@@ -354,19 +354,19 @@ fn run(lookups: Lookups) {
                     );
                     let Some((target_position, health)) = target_found else {
                         // The target died: the projectile fizzles out.
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                         continue;
                     };
                     let (direction, distance) =
                         towards(position, *target_position, PROJECTILE_SPEED);
                     if distance < HIT_RADIUS {
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                         health.0 -= damage;
                         if health.0 <= 0 {
-                            deferred.remove::<Unit>(target.expect("found above"));
+                            deferred.remove(target.expect("found above"));
                         }
                     } else if lifetime == 0 {
-                        deferred.remove::<Projectile>(projectile);
+                        deferred.remove(projectile);
                     } else {
                         steer.push((projectile, direction));
                     }

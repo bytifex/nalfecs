@@ -128,6 +128,7 @@ impl Item {
             removals,
             publishing,
             requested,
+            index,
         ] = [
             "container",
             "token",
@@ -143,6 +144,7 @@ impl Item {
             "removals",
             "publishing",
             "requested",
+            "index",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -277,6 +279,14 @@ impl Item {
 
                     fn objects(&self, #token: &#private::Token) -> &#rw_lock<#private::ObjectPositions> {
                         self.objects.get(#token)
+                    }
+
+                    fn is_in_use(&self, _: &#private::Token, #index: #krate::ObjectIndexInObjectContainer) -> bool {
+                        self.indices.is_in_use(#index)
+                    }
+
+                    fn local_operations(&self, #token: &#private::Token) -> #private::LocalOperations {
+                        #private::LocalOperations::new::<#item_type>(self, #token)
                     }
 
                     fn lock_component(

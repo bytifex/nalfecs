@@ -48,7 +48,7 @@
 //! drop(view);
 //!
 //! container.deferred(|deferred| {
-//!     assert!(deferred.remove::<Ball>(ball));
+//!     assert!(deferred.remove(ball));
 //! });
 //! ```
 //!
@@ -124,7 +124,7 @@
 //! container.deferred(|deferred| {
 //!     for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
 //!         if health.0 <= 0 {
-//!             deferred.remove::<Enemy>(index);
+//!             deferred.remove(index);
 //!         }
 //!     }
 //!     // The loop unlocked the view before the scope ends, so the removal is
@@ -355,7 +355,7 @@
 //! let remove_a_ball = |at: f32| {
 //!     let ball = container.deferred(|deferred| deferred.add(Ball { position: Position(at) }).unwrap());
 //!     container.deferred(|deferred| {
-//!         deferred.remove::<Ball>(ball);
+//!         deferred.remove(ball);
 //!     });
 //! };
 //!
@@ -394,7 +394,7 @@
 //! let first = add(1.0);
 //! let second = add(2.0);
 //! container.deferred(|deferred| {
-//!     deferred.remove::<Ball>(first);
+//!     deferred.remove(first);
 //! });
 //! // May reuse the slot of `first`.
 //! let _third = add(3.0);
@@ -410,7 +410,7 @@
 //!
 //! // Another `Container` does not take it.
 //! let other = new_container();
-//! assert!(!other.deferred(|deferred| deferred.remove::<Ball>(second)));
+//! assert!(!other.deferred(|deferred| deferred.remove(second)));
 //! ```
 //!
 //! # Concurrency
@@ -851,8 +851,8 @@ pub use nalfecs_macros::object_container_iter;
 ///     (ball.unwrap(), wall.unwrap())
 /// });
 /// container.deferred(|deferred| {
-///     deferred.remove::<Ball>(ball);
-///     deferred.remove::<Wall>(wall);
+///     deferred.remove(ball);
+///     deferred.remove(wall);
 /// });
 ///
 /// let removed = removals.drain();
@@ -866,7 +866,7 @@ pub use nalfecs_macros::object_container_iter;
 ///
 /// // One object, as received by `recv`.
 /// # let other = container.deferred(|deferred| deferred.add(Wall { position: Position(4.0) }).unwrap());
-/// # container.deferred(|deferred| { deferred.remove::<Wall>(other); });
+/// # container.deferred(|deferred| { deferred.remove(other); });
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let one = removals.recv().await.unwrap();
 /// for (_index, position) in nalfecs::removed_iter!(<Position>, [&one]) {

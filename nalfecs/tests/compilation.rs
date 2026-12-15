@@ -113,7 +113,7 @@ fn add_remove_through_container() {
         assert_eq!(appearance.0, "appearance_0");
     }
 
-    assert!(container.deferred(|deferred| deferred.remove::<RigidBox>(index)));
+    assert!(container.deferred(|deferred| deferred.remove(index)));
 
     let mut view = container.lock_view_for_object(&view_desc, index);
     assert!(
@@ -126,7 +126,7 @@ fn add_remove_through_container() {
     );
     drop(view);
 
-    assert!(!container.deferred(|deferred| deferred.remove::<RigidBox>(index)));
+    assert!(!container.deferred(|deferred| deferred.remove(index)));
 }
 
 #[test]
@@ -432,8 +432,8 @@ async fn parallel_add_remove_through_container() {
                     .deferred_async(async |deferred| {
                         for (rigid_box, rigid_sphere) in rigid_boxes.into_iter().zip(rigid_spheres)
                         {
-                            assert!(deferred.remove::<RigidBox>(rigid_box));
-                            assert!(deferred.remove::<RigidSphere>(rigid_sphere));
+                            assert!(deferred.remove(rigid_box));
+                            assert!(deferred.remove(rigid_sphere));
                             tokio::task::yield_now().await;
                         }
                     })
@@ -638,7 +638,7 @@ fn iterating_component_set_exposes_object_index() {
     container.deferred(|deferred| {
         for &index in &indices {
             assert!(
-                deferred.remove::<RigidBox>(index),
+                deferred.remove(index),
                 "expected object reachable by iterated object index"
             );
         }

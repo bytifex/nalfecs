@@ -81,9 +81,9 @@ fn each_instantiation_has_its_own_objects() {
         assert_eq!(floats, [(float, 0.5, 12)]);
     }
 
-    // An object is removed through its own type.
-    assert!(!container.deferred(|deferred| deferred.remove::<Bx<f32>>(integer)));
-    assert!(container.deferred(|deferred| deferred.remove::<Bx<u32>>(integer)));
+    // Its index knows its object type.
+    assert!(container.deferred(|deferred| deferred.remove(integer)));
+    assert!(!container.deferred(|deferred| deferred.remove(integer)));
     assert_eq!(
         container.component_iter::<Pos<u32>, _>(|iter| iter.count()),
         1

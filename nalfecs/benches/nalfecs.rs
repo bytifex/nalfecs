@@ -74,7 +74,7 @@ fn populated(bodies: u64) -> (Container, Vec<nalfecs::ObjectIndex>) {
     container.deferred(|deferred| {
         for (id, index) in (0..bodies).zip(all) {
             if id % 4 == 3 {
-                assert!(deferred.remove::<Body>(index));
+                assert!(deferred.remove(index));
                 let _ = deferred
                     .add(Marker {
                         c0: C0(id),
@@ -156,7 +156,7 @@ fn single_thread(c: &mut Criterion) {
         container.deferred(|deferred| {
             for (id, index) in all.into_iter().enumerate() {
                 if id % 10 != 0 {
-                    assert!(deferred.remove::<Body>(index));
+                    assert!(deferred.remove(index));
                 }
             }
         });
@@ -209,7 +209,7 @@ fn single_thread(c: &mut Criterion) {
         let mut id = 0;
         b.iter(|| {
             let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-            container.deferred(|deferred| black_box(deferred.remove::<Body>(index)));
+            container.deferred(|deferred| black_box(deferred.remove(index)));
             id += 1;
         })
     });
@@ -225,7 +225,7 @@ fn single_thread(c: &mut Criterion) {
             });
             container.deferred(|deferred| {
                 for index in indices {
-                    deferred.remove::<Body>(index);
+                    deferred.remove(index);
                 }
             });
         })
@@ -291,7 +291,7 @@ fn add_remove_one_scope_each() -> Job {
     let mut id = 0;
     Box::new(move |container| {
         let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-        container.deferred(|deferred| black_box(deferred.remove::<Body>(index)));
+        container.deferred(|deferred| black_box(deferred.remove(index)));
         id += 1;
     })
 }
@@ -308,7 +308,7 @@ fn add_remove_100_per_scope() -> Job {
         });
         container.deferred(|deferred| {
             for index in indices {
-                deferred.remove::<Body>(index);
+                deferred.remove(index);
             }
         });
         id += 100;
@@ -366,7 +366,7 @@ fn contended(c: &mut Criterion) {
                 let start = Instant::now();
                 for id in 0..iters {
                     let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-                    container.deferred(|deferred| black_box(deferred.remove::<Body>(index)));
+                    container.deferred(|deferred| black_box(deferred.remove(index)));
                 }
                 start.elapsed()
             })
@@ -385,7 +385,7 @@ fn contended(c: &mut Criterion) {
                     container.deferred(|deferred| {
                         for id in 0..iters {
                             let index = deferred.add(body(id)).unwrap();
-                            deferred.remove::<Body>(index);
+                            deferred.remove(index);
                         }
                     });
                     start.elapsed()

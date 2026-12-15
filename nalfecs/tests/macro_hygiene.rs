@@ -168,7 +168,7 @@ mod constants_named_like_generated_variables {
 
         let positions = world.view_descriptor(::nalfecs::type_descriptors!(<Pos>));
         let removals = world.subscribe_to_removals(&positions);
-        assert!(world.deferred(|deferred| deferred.remove::<Ball>(ball)));
+        assert!(world.deferred(|deferred| deferred.remove(ball)));
         let gone = removals.drain();
         let read: Vec<_> = ::nalfecs::removed_iter!(<Pos, ?Vel>, &gone)
             .map(|(_, p, q)| (p.0, q.map(|q| q.0)))

@@ -86,7 +86,7 @@ assert_eq!(position.0, 2.0);
 drop(view);
 
 container.deferred(|deferred| {
-    assert!(deferred.remove::<Ball>(ball));
+    assert!(deferred.remove(ball));
 });
 ```
 
@@ -113,7 +113,7 @@ let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 container.deferred(|deferred| {
     for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
         if health.0 <= 0 {
-            deferred.remove::<Enemy>(index);
+            deferred.remove(index);
         }
     }
 });

@@ -172,7 +172,7 @@ fn change_ticks_follow_objects_moved_by_removals() {
     }
     drop(view);
     container.deferred(|deferred| {
-        assert!(deferred.remove::<Ball>(indices[0]));
+        assert!(deferred.remove(indices[0]));
     });
 
     assert_eq!(changed_positions(&container, last).0, [22]);
@@ -438,7 +438,7 @@ mod added {
         let (_, last) = added_positions(&container, ChangeTick::START);
 
         // The last wall moves into the first one's place, keeping its tick.
-        container.deferred(|deferred| assert!(deferred.remove::<Wall>(first)));
+        container.deferred(|deferred| assert!(deferred.remove(first)));
         add_wall(&container, 4);
         assert_eq!(added_positions(&container, last).0, [4]);
     }

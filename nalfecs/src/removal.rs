@@ -253,7 +253,7 @@ impl RemovalReceiver {
 ///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(2.0) }).unwrap()
 /// });
 /// container.deferred(|deferred| {
-///     deferred.remove::<Ball>(ball);
+///     deferred.remove(ball);
 /// });
 ///
 /// let removed = removals.drain();
