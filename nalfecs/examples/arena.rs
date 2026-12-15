@@ -6,19 +6,18 @@
 //! 1. targeting: units without a living target pick a random enemy;
 //! 2. steering and shooting: units move towards their target, and fire when
 //!    their cooldown allows (adding projectiles while iterating);
-//!
-//! Systems that look up other objects while iterating lock their views
-//! together (`Container::lock_view` with a tuple of descriptors). Views of
-//! the same object type share its locks, as long as only one of them writes
-//! each component: steering writes the units' velocities while looking up
-//! their targets' positions.
-//!
 //! 3. moving and ticking: positions, cooldowns and projectile lifetimes, on
 //!    three threads at once (they touch different components);
 //! 4. projectiles: each looks up its target, steers towards it, and hurts it
 //!    on contact; spent projectiles and dead units are removed;
 //! 5. respawning: a removal subscription counts the kills, and respawns the
 //!    dead.
+//!
+//! Systems that look up other objects while iterating lock their views
+//! together (`Container::lock_view` with a tuple of descriptors). Views of
+//! the same object type share its locks, as long as only one of them writes
+//! each component: steering writes the units' velocities while looking up
+//! their targets' positions.
 //!
 //! For comparison, the projectiles run three ways: with both views locked
 //! together, through one view at a time, and through a fresh view per

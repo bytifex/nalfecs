@@ -1,7 +1,7 @@
 //! Structure-of-arrays storage for game objects, built for concurrent
 //! access.
 //!
-//! Mark a struct with [`#[nalfecs::object]`](object) and each of its fields
+//! Mark a struct with [`#[nalfecs::object]`](macro@object) and each of its fields
 //! becomes a *component*: instead of storing whole objects, nalfecs stores
 //! every component type in its own dense array. Systems then lock just the
 //! components they need, for reading or for writing, and many threads can
@@ -54,7 +54,7 @@
 //!
 //! # Objects
 //!
-//! [`#[nalfecs::object]`](object) is applied to a struct with named
+//! [`#[nalfecs::object]`](macro@object) is applied to a struct with named
 //! fields; each field is a component. It generates an object container type
 //! storing the objects (`BallContainer` for `Ball`, or the name given with
 //! `container_name`), and implements [`Object`] for the struct. A
@@ -104,11 +104,13 @@
 //! is free: by the end of the scope, or, if a view holds the object type
 //! then, by the next access that finds it free (locking a view of it,
 //! ending another scope that changes it, [`Container::try_apply_pending`]).
-//! Applying never waits, except in [`Container::apply_pending`], so ending a
-//! scope never blocks, in async code and on the web too.
+//! Applying never waits for a component lock, except in
+//! [`Container::apply_pending`], so ending a scope never waits for a view, in
+//! async code and on the web too. (Committing takes the object type's queue
+//! of operations, which another thread applying it holds for a moment.)
 //!
-//! Queuing never waits for a lock either, so it can be done while iterating
-//! a view:
+//! Queuing never waits for a component lock either, so it can be done while
+//! iterating a view:
 //!
 //! ```
 //! # use nalfecs::{Container, ObjectContainer};
@@ -895,14 +897,9 @@ pub use would_block::*;
 #[path = "private.rs"]
 pub mod __private;
 
-// Runs the README's examples as doc-tests, so they stay correct.
-#[cfg(doctest)]
-#[doc = include_str!("../../README.md")]
-struct ReadmeExamples;
-
 /// Compiles and runs the README's examples as doc tests, so they cannot go
 /// out of date. Only in this workspace: a packaged crate has its README
 /// elsewhere, but its doc tests are not run.
-#[doc = include_str!("../../README.md")]
 #[cfg(doctest)]
-pub struct ReadmeDoctests;
+#[doc = include_str!("../../README.md")]
+struct ReadmeDoctests;

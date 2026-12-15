@@ -745,7 +745,10 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view, like [`Container::lock_view`].
+    /// - If this thread already holds a view, like [`Container::lock_view`].
+    /// - If `T` is marked `#[track_changes]` in an object type: its writes
+    ///   would go unrecorded. Write it through `track mut` in
+    ///   [`container_iter!`](crate::container_iter) instead.
     #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,

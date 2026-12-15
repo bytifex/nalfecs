@@ -92,7 +92,7 @@ impl RemovalSubscribers {
 
     /// Starts publishing a batch of applied removals, if there is any and
     /// anyone to publish it to: called while the object container's locks
-    /// are still held. Until [`Publishing::publish`], the next batch cannot
+    /// are still held. Until it is published, the next batch cannot
     /// be published, so batches arrive in the order they were applied, and
     /// nobody can subscribe, so subscribers only receive the batches applied
     /// after they subscribed.

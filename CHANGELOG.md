@@ -43,10 +43,11 @@ The first release.
   and `Container::component_mut` of a component that one object type has.
 - A view's parts hold their component containers already cast to their
   types, so `container_get!` and the iterators reach a component without a
-  type check: `container_get!` is about twice as fast as with type-erased
-  guards. `ObjectContainerView::split` returns the containers nested like
-  the component list; written ones as `ComponentContainerMut`, which only
-  reads until it is passed through the splitter's `untracked` or `tracked`.
+  type check (except a component that several views locked together read):
+  `container_get!` is about twice as fast as with type-erased guards.
+  `ObjectContainerView::split` returns the containers nested like the
+  component list; written ones as `ComponentContainerMut`, which only reads
+  until it is passed through the splitter's `untracked` or `tracked`.
 - `container_iter!` knows its exact length (lists without `changed` and
   `added`), and `ComponentView::len` counts a view's objects.
 - `Container::component` and `Container::component_mut` reach one object's

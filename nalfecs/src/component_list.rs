@@ -22,7 +22,7 @@ use crate::{
 /// [`OptionalWrite`] entries, nested so that it can be of any length:
 /// `type_descriptors!(<A, mut B, ?C>)` is a `ComponentList<(Read<A>,
 /// (Write<B>, (OptionalRead<C>, ())))>`, which
-/// [`component_list!`](crate::component_list)`(<A, mut B, ?C>)` writes. The
+/// [`component_list!`](macro@crate::component_list)`(<A, mut B, ?C>)` writes. The
 /// views of it have the same type parameter, which the macros check their
 /// component list against.
 pub struct ComponentList<L>(PhantomData<fn() -> L>);
@@ -267,7 +267,7 @@ impl<T: 'static> Access for OptionalWrite<T> {
 
 /// A component list: one or more [`Access`]es, nested like `(A, (B, (C,
 /// ())))`, so it can be of any length. Write it with
-/// [`component_list!`](crate::component_list).
+/// [`component_list!`](macro@crate::component_list).
 pub trait AccessList: AccessListTail {
     #[doc(hidden)]
     fn accesses() -> Vec<ComponentAccess> {

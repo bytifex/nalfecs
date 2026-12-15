@@ -20,8 +20,8 @@ same ones) at the same time.
 - **No forgotten changes.** Objects are added and removed in deferred scopes,
   and the changes are committed when the scope ends, so they cannot be
   forgotten. They are applied right away, or, if a view is in the way, by the
-  next access. Neither queuing nor ending a scope ever waits, so changes can be
-  queued while iterating.
+  next access. Neither queuing nor ending a scope waits for a view, so changes
+  can be queued while iterating.
 - **Compile-time safety.** Component references cannot outlive their locks or
   alias each other: the borrow checker rejects it. A view's component list is
   part of its type, so a macro whose list does not match the view's does not

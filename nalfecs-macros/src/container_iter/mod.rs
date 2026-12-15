@@ -90,8 +90,8 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
 
     // Bound by `match`, not `let`: temporaries in the view expression (like
     // `&mut container.lock_view(&desc)`, or the view locked from a
-    // descriptor) then live as long as the statement using the iterator. The list must be the view's: a different one does
-    // not compile.
+    // descriptor) then live as long as the statement using the iterator.
+    // The list must be the view's: a different one does not compile.
     let per_part = quote! {
         |#object_container_view| {
             let #object_container_index = #object_container_view.object_container_index();
@@ -215,7 +215,6 @@ pub fn object_container_iter(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `<A, mut B>, argument, ...`
 /// `removed_iter!(<A, ?B>, &removed)`: the removed objects that have every
 /// non-optional component, as `(ObjectIndex, &A, Option<&B>)`.
 pub fn removed_iter(input: TokenStream) -> TokenStream {
@@ -272,6 +271,7 @@ pub fn removed_iter(input: TokenStream) -> TokenStream {
     .into()
 }
 
+/// `<A, mut B>, argument, ...`
 struct Input {
     components: Components,
     arguments: Punctuated<Expr, Token![,]>,
@@ -371,7 +371,6 @@ struct Components {
 }
 
 impl Components {
-    /// Panics if the view was made for a different number of components.
     /// The component list type, nested so it can be of any length, like
     /// `(Read<A>, (Write<B>, (OptionalRead<C>, ())))`: `changed A` reads,
     /// `track mut A` writes, and `added` is not in it.
