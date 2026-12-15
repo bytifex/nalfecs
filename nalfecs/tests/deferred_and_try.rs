@@ -1060,3 +1060,82 @@ fn pending_operations_are_counted_per_object_type() {
     assert_eq!(container.pending_operations::<Bx>().unwrap(), 0);
     assert_eq!(pos_count(&container), 2);
 }
+
+/// Locking a view applies the operations pending on its object types
+/// before it takes any lock: the destructors of removed components then run
+/// while the thread holds nothing, so they can use the container too.
+mod destructors_run_before_the_view_is_locked {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    use nalfecs::Container;
+
+    pub struct A(pub u32);
+
+    static CONTAINER: OnceLock<Container> = OnceLock::new();
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Writes every `A` when dropped.
+    pub struct WritesOnDrop;
+
+    impl Drop for WritesOnDrop {
+        fn drop(&mut self) {
+            if let Some(container) = CONTAINER.get() {
+                container.component_iter_mut::<A, _>(|a| a.for_each(|a| a.0 += 1));
+                DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[nalfecs::object]
+    pub struct Plain {
+        a: A,
+    }
+
+    #[nalfecs::object]
+    pub struct Noisy {
+        a: A,
+        writes_on_drop: WritesOnDrop,
+    }
+
+    #[test]
+    fn a_destructor_can_lock_while_a_view_is_being_locked() {
+        let container =
+            CONTAINER.get_or_init(|| Container::builder().with::<Plain>().with::<Noisy>().build());
+        let noisy = container.deferred(|deferred| {
+            let _ = deferred.add(Plain { a: A(0) });
+            deferred
+                .add(Noisy {
+                    a: A(0),
+                    writes_on_drop: WritesOnDrop,
+                })
+                .unwrap()
+        });
+        let desc = container.view_descriptor(nalfecs::type_descriptors!(<A>));
+
+        // Runs on another thread, so that a deadlock fails the test instead
+        // of hanging it.
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let blocker = container.lock_view(&desc);
+            container.deferred(|deferred| assert!(deferred.remove(noisy)));
+            // The view kept the removal pending.
+            drop(blocker);
+            // Applies it: the destructor writes every `A`, which the view
+            // locks too.
+            let total: u32 = nalfecs::container_iter!(<A>, desc, container)
+                .map(|(_, a)| a.0)
+                .sum();
+            let _ = done.send(total);
+        });
+        let total = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("locking the view finished (no self-deadlock)");
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        assert_eq!(total, 1, "the view sees the destructor's write");
+    }
+}

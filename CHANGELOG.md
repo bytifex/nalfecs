@@ -59,6 +59,8 @@ The first release.
 - `Deferred::add` fails with `ObjectNotAdded`, which gives the object back,
   if the container does not store its type.
 - `Deferred::remove` takes just the index, whatever the object's type.
+- Locking a view applies the pending operations before taking any lock, so
+  the destructors of removed components run while the thread holds none.
 - `Container::pending_operations` counts the operations a view keeps from
   being applied.
 

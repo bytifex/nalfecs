@@ -1,7 +1,10 @@
 //! What [`Container::lock_view`] locks: one view descriptor, or several
 //! together.
 
-use crate::{ComponentView, ComponentViewDescriptor, Container, component_list::AccessList};
+use crate::{
+    ComponentView, ComponentViewDescriptor, Container, component_list::AccessList,
+    lock_tracking::ViewAcquisition,
+};
 
 mod sealed {
     pub trait Sealed {}
@@ -45,6 +48,9 @@ macro_rules! view_descriptor_tuples {
                     let $parts = container.view_descriptor_if_foreign($desc);
                     let $desc = $parts.as_ref().unwrap_or($desc);
                 )+
+                // Before any lock is taken (see `Container::try_apply_pending_of`).
+                $(container.try_apply_pending_of($desc.positions());)+
+                let _acquisition = ViewAcquisition::start();
                 let [$($parts,)+] =
                     container.lock_parts_of_views([$(&$desc.view_descriptors[..],)+]);
                 ($(container.view_of_parts($parts, $desc),)+)

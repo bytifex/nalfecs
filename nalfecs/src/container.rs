@@ -392,7 +392,7 @@ impl Container {
     #[track_caller]
     #[must_use]
     pub fn lock_view<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
-        let _acquisition = ViewAcquisition::start();
+        assert_can_block_on_locks("locking a component view");
         view_descs.lock(self)
     }
 
@@ -404,6 +404,8 @@ impl Container {
     ) -> ComponentView<'_, L> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
+        self.try_apply_pending_of(view_desc.positions());
+        let _acquisition = ViewAcquisition::start();
 
         let views = view_desc
             .view_descriptors
@@ -435,6 +437,7 @@ impl Container {
     ) -> Result<ComponentView<'_, L>, WouldBlock> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
+        self.try_apply_pending_of(view_desc.positions());
 
         let views = view_desc
             .view_descriptors
@@ -462,14 +465,19 @@ impl Container {
         view_desc: &ComponentViewDescriptor<L>,
         object_index: ObjectIndex,
     ) -> ComponentView<'_, L> {
+        assert_can_block_on_locks("locking a component view");
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
+        let object_container_index = object_index.object_container_index;
+        if object_container_index.container_id == self.0.id {
+            self.try_apply_pending_of([object_container_index.position]);
+        }
         let _acquisition = ViewAcquisition::start();
 
         let views = view_desc
             .view_descriptors
             .iter()
-            .filter(|(index, _)| *index == object_index.object_container_index)
+            .filter(|(index, _)| *index == object_container_index)
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Wait)
                     .expect("waiting for locks always gets them")
@@ -513,10 +521,6 @@ impl Container {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
-        // If the locks are busy, the view sees the objects without the
-        // committed operations; a later access applies them.
-        let _ = self.apply_pending_at(index.position, LockMode::Try);
-
         // Shared, so views do not block each other; held by the view, so the
         // objects stay where they are.
         let objects = __private::read(container.objects(token), mode)?;
@@ -557,7 +561,6 @@ impl Container {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
 
-        let _ = self.apply_pending_at(index.position, LockMode::Try);
         let objects = Rc::new(
             __private::read(container.objects(token), LockMode::Wait)
                 .expect("waiting for locks always gets them"),
@@ -639,7 +642,8 @@ impl Container {
     /// components by ascending id. An object type several views cover is
     /// locked once for all of them (see
     /// [`Container::lock_shared_object_container`]). Returns each view's
-    /// parts, in its plan's order.
+    /// parts, in its plan's order. Pending operations must have been tried
+    /// before: nothing is applied while the locks are taken.
     ///
     /// # Panics
     ///
@@ -998,6 +1002,19 @@ impl Container {
             queue.close();
         }
         RemovalReceiver::new(queue)
+    }
+
+    /// Tries to apply the committed operations of the object containers at
+    /// `positions`, before a view of them is locked: not while it takes its
+    /// locks, so the destructors of the removed components run while this
+    /// thread holds no lock, and the detection of deadlocks is on for them.
+    /// The operations of an object container that is not free stay
+    /// committed; a later access applies them.
+    #[track_caller]
+    pub(crate) fn try_apply_pending_of(&self, positions: impl IntoIterator<Item = usize>) {
+        for position in positions {
+            let _ = self.apply_pending_at(position, LockMode::Try);
+        }
     }
 
     /// Applies the committed operations of the object container at

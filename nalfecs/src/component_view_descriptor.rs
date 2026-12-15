@@ -67,4 +67,11 @@ impl<L> ComponentViewDescriptor<L> {
     pub fn number_of_components(&self) -> usize {
         self.number_of_components
     }
+
+    /// The positions of the object types it covers, ascending.
+    pub(crate) fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.view_descriptors
+            .iter()
+            .map(|(index, _)| index.position)
+    }
 }
