@@ -1,11 +1,12 @@
 //! The conveniences around the core API: building a `Container` by object
-//! type, default container names, and removing by index alone.
+//! type, default container names, one-shot component access, and removing
+//! by index alone.
 //!
 //! Denies missing documentation, so the code `#[nalfecs::object]` generates
 //! for public objects is documented enough for crates that do.
 #![deny(missing_docs)]
 
-use nalfecs::{Container, ObjectIndex};
+use nalfecs::{ChangeTick, Container, ObjectIndex};
 
 /// Where an object is.
 #[derive(Debug, PartialEq)]
@@ -113,4 +114,64 @@ fn objects_are_removed_by_index_whatever_their_type() {
     let foreign = other.deferred(|deferred| deferred.add(self::unit(5, 5)).unwrap());
     container.deferred(|deferred| assert!(!deferred.remove(foreign)));
     assert_eq!(positions(&other), [5]);
+}
+
+#[test]
+fn one_object_s_component_without_a_view() {
+    let container = container();
+    let unit = container.deferred(|deferred| deferred.add(unit(1, 10)).unwrap());
+    let crate_ = container.deferred(|deferred| {
+        deferred
+            .add(Crate {
+                position: Position(2),
+                contents: 7u32,
+            })
+            .unwrap()
+    });
+
+    assert_eq!(container.component::<Position, _>(unit, |p| p.0), Some(1));
+    assert_eq!(container.component::<u32, _>(crate_, |c| *c), Some(7));
+    // The unit has no `u32`, the crate no `Health`.
+    assert_eq!(container.component::<u32, _>(unit, |c| *c), None);
+    assert_eq!(container.component_mut::<Health, _>(crate_, |h| h.0), None);
+
+    assert_eq!(
+        container.component_mut::<Position, _>(unit, |p| {
+            p.0 += 5;
+            p.0
+        }),
+        Some(6)
+    );
+    assert_eq!(container.component::<Position, _>(unit, |p| p.0), Some(6));
+
+    // Gone once removed.
+    container.deferred(|deferred| assert!(deferred.remove(unit)));
+    assert_eq!(container.component::<Position, _>(unit, |p| p.0), None);
+
+    // An index of another `Container` finds nothing.
+    let other = Container::builder().with::<Unit>().build();
+    let foreign = other.deferred(|deferred| deferred.add(self::unit(5, 5)).unwrap());
+    assert_eq!(container.component::<Position, _>(foreign, |p| p.0), None);
+}
+
+#[test]
+fn writing_a_tracked_component_without_a_view_records_the_change() {
+    let container = container();
+    let units: Vec<ObjectIndex> = container.deferred(|deferred| {
+        (0..3)
+            .map(|position| deferred.add(unit(position, 10)).unwrap())
+            .collect()
+    });
+    let changed = container.view_descriptor(nalfecs::type_descriptors!(<changed Health>));
+    let since = container.lock_view(&changed).change_tick();
+
+    container.component_mut::<Health, _>(units[1], |health| health.0 -= 4);
+
+    let mut view = container.lock_view(&changed).with_since(since);
+    let healths: Vec<i32> = nalfecs::container_iter!(<changed Health>, &mut view)
+        .map(|(_, health)| health.0)
+        .collect();
+    assert_eq!(healths, [6]);
+    assert!(view.change_tick() > since);
+    let _ = ChangeTick::START;
 }

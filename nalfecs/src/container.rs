@@ -228,16 +228,19 @@ impl Container {
         components: ComponentList<L>,
     ) -> ComponentViewDescriptor<L> {
         let _ = components;
-        self.view_descriptor_of(&L::accesses())
+        self.view_descriptor_of(&L::accesses(), None)
     }
 
     /// [`Container::view_descriptor`] of `component_accesses`, which must
-    /// be `L`'s. Lets [`Container::component_iter`] pass them without
-    /// allocating.
+    /// be `L`'s; only of the object type at `only`, if given. Lets
+    /// [`Container::component_iter`] and [`Container::component`] pass them
+    /// without allocating: a descriptor of one object type allocates
+    /// nothing.
     #[track_caller]
     fn view_descriptor_of<L>(
         &self,
         component_accesses: &[ComponentAccess],
+        only: Option<usize>,
     ) -> ComponentViewDescriptor<L> {
         for (position, access) in component_accesses.iter().enumerate() {
             if component_accesses[..position]
@@ -255,6 +258,7 @@ impl Container {
             .component_type_ids
             .iter()
             .enumerate()
+            .filter(|&(position, _)| only.is_none_or(|only| only == position))
             .filter_map(|(position, component_type_ids)| {
                 let desc = ComponentViewDescriptorForObjectContainer::new(
                     component_type_ids,
@@ -724,7 +728,7 @@ impl Container {
     #[track_caller]
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
         let view_desc =
-            self.view_descriptor_of::<(Read<T>, ())>(&[ComponentAccess::immutable::<T>()]);
+            self.view_descriptor_of::<(Read<T>, ())>(&[ComponentAccess::immutable::<T>()], None);
         let mut view = self.lock_view(&view_desc);
         let slices: Slices<&[T]> = view
             .object_container_views_mut()
@@ -748,7 +752,7 @@ impl Container {
         f: impl FnOnce(ComponentIterMut<'_, T>) -> R,
     ) -> R {
         let view_desc =
-            self.view_descriptor_of::<(Write<T>, ())>(&[ComponentAccess::mutable::<T>()]);
+            self.view_descriptor_of::<(Write<T>, ())>(&[ComponentAccess::mutable::<T>()], None);
         let mut view = self.lock_view(&view_desc);
         let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
@@ -758,6 +762,81 @@ impl Container {
             })
             .collect();
         f(slices.into_iter().flatten())
+    }
+
+    /// Calls `f` with the `T` component of the object at `index`, locked for
+    /// reading while `f` runs, and returns what it returns. `None` if the
+    /// object does not exist (anymore), has no `T`, or `index` was made by
+    /// another `Container`. Only the object's object type is locked.
+    ///
+    /// For an occasional lookup. Every call locks and unlocks, so for many
+    /// objects, lock a view once and use
+    /// [`container_get!`](crate::container_get).
+    ///
+    /// ```
+    /// # use nalfecs::Container;
+    /// # pub struct Health(pub i32);
+    /// # #[nalfecs::object]
+    /// # pub struct Enemy { health: Health }
+    /// let container = Container::builder().with::<Enemy>().build();
+    /// let enemy = container.deferred(|deferred| deferred.add(Enemy { health: Health(10) }).unwrap());
+    ///
+    /// container.component_mut::<Health, _>(enemy, |health| health.0 -= 3);
+    /// assert_eq!(container.component::<Health, _>(enemy, |health| health.0), Some(7));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If this thread already holds a view, like [`Container::lock_view`].
+    #[track_caller]
+    pub fn component<T: 'static, R>(
+        &self,
+        index: ObjectIndex,
+        f: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        let position = self.position_of(index)?;
+        let view_desc = self.view_descriptor_of::<(Read<T>, ())>(
+            &[ComponentAccess::immutable::<T>()],
+            Some(position),
+        );
+        let mut view = self.lock_view_for_object(&view_desc, index);
+        let part = view.object_container_view_mut(index.object_container_index)?;
+        let (split, (components, ())) = part.split();
+        let position = split.position_of(index.object_index_in_object_container)?;
+        Some(f(components.get(position)?))
+    }
+
+    /// Like [`Container::component`], with the component locked for
+    /// writing. A component marked `#[track_changes]` is recorded as
+    /// changed, like through [`Mut::change`](crate::Mut::change).
+    ///
+    /// # Panics
+    ///
+    /// If this thread already holds a view, like [`Container::lock_view`].
+    #[track_caller]
+    pub fn component_mut<T: 'static, R>(
+        &self,
+        index: ObjectIndex,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let position = self.position_of(index)?;
+        let view_desc = self.view_descriptor_of::<(Write<T>, ())>(
+            &[ComponentAccess::mutable::<T>()],
+            Some(position),
+        );
+        let mut view = self.lock_view_for_object(&view_desc, index);
+        let part = view.object_container_view_mut(index.object_container_index)?;
+        let (split, (components, ())) = part.split();
+        let position = split.position_of(index.object_index_in_object_container)?;
+        let mut component = split.tracked(components).get_mut(position)?;
+        Some(f(component.change()))
+    }
+
+    /// The position of the object type of `index`, if this container made
+    /// it.
+    fn position_of(&self, index: ObjectIndex) -> Option<usize> {
+        let index = index.object_container_index;
+        (index.container_id == self.0.id).then_some(index.position)
     }
 
     /// Runs `f` with a [`Deferred`] handle for adding and removing objects,

@@ -148,7 +148,9 @@
 //!   [`object_container_iter!`] iterates one object type's part of a view
 //!   ([`ObjectContainerView`]).
 //! - [`Container::component_iter`] and [`Container::component_iter_mut`]
-//!   iterate a single component type.
+//!   iterate a single component type; [`Container::component`] and
+//!   [`Container::component_mut`] reach one object's component, for an
+//!   occasional lookup.
 //!
 //! The borrow checker ties every component reference to its view, so
 //! references cannot outlive the locks. The component list is part of the

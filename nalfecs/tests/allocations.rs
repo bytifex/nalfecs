@@ -111,6 +111,28 @@ fn component_iter_of_one_object_type() {
     );
 }
 
+#[test]
+fn component_and_component_mut() {
+    let container = container();
+    let thing = container.deferred(|deferred| {
+        deferred
+            .add(Thing {
+                a: A(1),
+                b: B(0),
+                c: C(0),
+                d: D(0),
+            })
+            .unwrap()
+    });
+    assert_eq!(
+        allocations(|| {
+            container.component_mut::<A, _>(thing, |a| a.0 += 1);
+            assert_eq!(container.component::<A, _>(thing, |a| a.0), Some(2));
+        }),
+        0
+    );
+}
+
 /// Several object types: views keep one part inline, so the parts allocate.
 /// Documented, and checked here so the documentation stays right.
 #[test]
