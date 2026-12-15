@@ -1,10 +1,10 @@
 use std::any::TypeId;
 
 /// One component type a view needs, whether it reads or writes it, and
-/// whether it is optional. See
-/// [`Container::view_descriptor`](crate::Container::view_descriptor), and
-/// [`type_descriptors!`](crate::type_descriptors) for a shorter way to write
-/// a list of them.
+/// whether it is optional: one entry of a component list
+/// ([`Access::access`](crate::Access)), as
+/// [`Container::view_descriptor`](crate::Container::view_descriptor) works
+/// it out from the list's type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ComponentAccess {
     type_id: TypeId,

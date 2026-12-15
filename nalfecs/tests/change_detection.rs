@@ -113,13 +113,6 @@ mod plain_mut_on_a_tracked_component_panics {
     }
 
     #[test]
-    #[should_panic(expected = "is change-tracked in this object type, so it can only be written")]
-    fn in_component_iter_mut() {
-        let (container, _) = balls(1);
-        container.component_iter_mut::<Pos, _>(|positions| positions.count());
-    }
-
-    #[test]
     fn in_component_container_mut() {
         let (container, _) = balls(1);
         let desc = container.view_descriptor(type_descriptors!(<mut Pos>));
@@ -132,6 +125,42 @@ mod plain_mut_on_a_tracked_component_panics {
         let message = panic.downcast_ref::<String>().unwrap();
         assert!(message.contains(MESSAGE), "{message}");
     }
+}
+
+/// `component_iter_mut` hands out `&mut` components, which cannot tell a
+/// write from a read: every tracked component it covers counts as changed.
+#[test]
+fn component_iter_mut_records_every_tracked_component_as_changed() {
+    let (container, indices) = balls(2);
+    let moved = container.view_descriptor(type_descriptors!(<changed Pos>));
+    let last_look = container.lock_view(&moved).change_tick();
+
+    // Writes one of the two positions.
+    container.component_iter_mut::<Pos, _>(|positions| {
+        positions
+            .filter(|pos| pos.0 == 1)
+            .for_each(|pos| pos.0 = 10)
+    });
+    // Not tracked: recorded nowhere.
+    container.component_iter_mut::<Vel, _>(|velocities| velocities.count());
+
+    let mut view = container.lock_view(&moved).with_since(last_look);
+    let mut changed: Vec<ObjectIndex> = nalfecs::container_iter!(<changed Pos>, &mut view)
+        .map(|(index, _)| index)
+        .collect();
+    changed.sort();
+    let mut expected = indices.clone();
+    expected.sort();
+    assert_eq!(changed, expected);
+    let next_look = view.change_tick();
+    drop(view);
+
+    // Nothing since.
+    let mut view = container.lock_view(&moved).with_since(next_look);
+    assert_eq!(
+        nalfecs::container_iter!(<changed Pos>, &mut view).count(),
+        0
+    );
 }
 
 #[test]

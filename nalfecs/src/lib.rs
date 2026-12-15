@@ -119,9 +119,9 @@
 //! #     deferred.add(Enemy { health: Health(0) }).unwrap();
 //! #     deferred.add(Enemy { health: Health(5) }).unwrap();
 //! # });
-//! let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
+//! let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 //! container.deferred(|deferred| {
-//!     for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
+//!     for (index, health) in nalfecs::container_iter!(<Health>, healths, container) {
 //!         if health.0 <= 0 {
 //!             deferred.remove(index);
 //!         }
@@ -316,6 +316,8 @@
 //!   [`Mut::set`] replaces the value, both recording the change. Reading
 //!   through it (`position.0`) does not. Plain `mut A` on a tracked component
 //!   panics, since its writes would go unrecorded.
+//!   [`Container::component_iter_mut`] cannot tell which components it
+//!   writes, so it records every tracked component it hands out as changed.
 //! - Components that are not tracked cost nothing extra. `changed A` on one
 //!   panics, saying to mark it `#[track_changes]`.
 //! - The ticks follow the order in which the views held the locks, so a

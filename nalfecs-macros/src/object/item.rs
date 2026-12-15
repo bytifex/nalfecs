@@ -211,6 +211,15 @@ impl Item {
                 }
             }
 
+            // Names the container, so that a `Container` holding it can be
+            // printed; the objects need not be `Debug`, and printing them
+            // would need the locks.
+            impl #impl_generics ::core::fmt::Debug for #container_type #where_clause {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    f.debug_struct(::core::any::type_name::<Self>()).finish_non_exhaustive()
+                }
+            }
+
             impl #impl_generics #container_type #where_clause {
                 /// An empty container, to hand to `nalfecs::Container::new`.
                 pub fn new() -> Self {

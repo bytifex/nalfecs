@@ -749,12 +749,39 @@ impl Container {
     /// Calls `f` with an iterator over every `T` component. The components are
     /// locked for writing while `f` runs.
     ///
+    /// If `T` is marked `#[track_changes]` in an object type, every `T` of
+    /// that object type is recorded as changed, whether `f` writes it or
+    /// not: a `&mut T` does not tell. To record only the components really
+    /// written, use `track mut` in [`container_iter!`](crate::container_iter).
+    ///
+    /// ```
+    /// # use nalfecs::{ChangeTick, Container};
+    /// pub struct Position(pub f32);
+    ///
+    /// #[nalfecs::object]
+    /// pub struct Ball {
+    ///     #[track_changes]
+    ///     position: Position,
+    /// }
+    ///
+    /// let container = Container::builder().with::<Ball>().build();
+    /// container.deferred(|deferred| {
+    ///     deferred.add(Ball { position: Position(0.0) }).unwrap();
+    /// });
+    /// let moved = container.view_descriptor(nalfecs::type_descriptors!(<changed Position>));
+    /// let last_look = container.lock_view(&moved).change_tick();
+    ///
+    /// container.component_iter_mut::<Position, _>(|positions| {
+    ///     positions.for_each(|position| position.0 += 1.0)
+    /// });
+    ///
+    /// let mut view = container.lock_view(&moved).with_since(last_look);
+    /// assert_eq!(nalfecs::container_iter!(<changed Position>, &mut view).count(), 1);
+    /// ```
+    ///
     /// # Panics
     ///
-    /// - If this thread already holds a view, like [`Container::lock_view`].
-    /// - If `T` is marked `#[track_changes]` in an object type: its writes
-    ///   would go unrecorded. Write it through `track mut` in
-    ///   [`container_iter!`](crate::container_iter) instead.
+    /// If this thread already holds a view, like [`Container::lock_view`].
     #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,
@@ -767,7 +794,7 @@ impl Container {
             .object_container_views_mut()
             .map(|view| {
                 let (split, (components, ())) = view.split();
-                split.untracked(components).as_mut_slice()
+                split.all_changed(components)
             })
             .collect();
         f(slices.into_iter().flatten())

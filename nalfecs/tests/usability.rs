@@ -257,4 +257,6 @@ fn public_types_are_debug_and_descriptors_clone() {
     assert!(format!("{removals:?}").contains("received: 0"));
     container.deferred(|deferred| assert!(format!("{deferred:?}").contains("Deferred")));
     assert!(format!("{:?}", Container::builder().with::<Unit>()).contains("UnitContainer"));
+    // The generated containers too, though `Unit` is not `Debug`.
+    assert!(format!("{:?}", UnitContainer::new()).contains("UnitContainer"));
 }

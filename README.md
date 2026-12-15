@@ -109,9 +109,9 @@ container.deferred(|deferred| {
     deferred.add(Enemy { health: Health(5) }).unwrap();
 });
 
-let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
+let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 container.deferred(|deferred| {
-    for (index, health) in nalfecs::container_iter!(<Health>, health, container) {
+    for (index, health) in nalfecs::container_iter!(<Health>, healths, container) {
         if health.0 <= 0 {
             deferred.remove(index);
         }

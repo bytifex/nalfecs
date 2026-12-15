@@ -176,6 +176,14 @@ impl<'a, T> TrackedComponents<'a, T> {
         self.components.is_empty()
     }
 
+    /// Records every component as changed, and returns them all.
+    pub(crate) fn into_all_changed(self) -> &'a mut [T] {
+        if let Some(changed) = self.changed {
+            changed.fill(self.tick);
+        }
+        self.components
+    }
+
     /// The component at `position` (see
     /// [`ObjectContainerView::position_of`](crate::ObjectContainerView::position_of)).
     pub fn get_mut(self, position: usize) -> Option<Mut<'a, T>> {

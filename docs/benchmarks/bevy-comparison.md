@@ -5,6 +5,14 @@ threaded, release builds: nalfecs at commit `3102703`, bevy_ecs 0.20.1. The
 benchmark project is outside the repository, so bevy_ecs is not a dependency
 of nalfecs.
 
+> **Out of date for the arrows workload.** Commit `00b8f24`, after these
+> measurements, made `container_iter!(...).for_each(...)` call the loop body
+> directly. Before it, a body that looks up other objects made `for_each`
+> slower than a `for` loop, which is what the arrows workload below shows;
+> since then `for_each` is the fast way there too. The arrows numbers, and
+> the advice to iterate such loops with `for`, are not measured again yet.
+> The other workloads do not look up objects inside `for_each`.
+
 ## Method
 
 The same workloads are written for both libraries, with the same component

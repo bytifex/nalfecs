@@ -244,23 +244,26 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
             .unwrap_or_else(|| wrong_component_type::<T>(index, false))
     }
 
-    /// The `index`-th component of the view (in view descriptor order), if
-    /// it is a `T` locked for writing. `None` also for an optional component
-    /// this object type does not have. Only one at a time; use
-    /// [`ObjectContainerView::split`] for several.
+    /// The components of the `index`-th entry of the view (in view
+    /// descriptor order), in storage order, if it is a `T` locked for
+    /// writing. `None` also for an optional component this object type does
+    /// not have. Only one at a time; use [`ObjectContainerView::split`] for
+    /// several.
+    ///
+    /// A slice, not the [`ComponentContainer`]: the components can be
+    /// written, but not added, removed or replaced as a whole, which would
+    /// separate them from their objects.
     ///
     /// # Panics
     ///
     /// If the component is change-tracked: it can only be written through
     /// the accessors of [`Mut`](crate::Mut).
     #[track_caller]
-    pub fn component_container_mut<T: 'static>(
-        &mut self,
-        index: usize,
-    ) -> Option<&mut ComponentContainer<T>> {
-        let container = L::any_mut(&mut self.component_containers, index)?.downcast_mut()?;
+    pub fn component_container_mut<T: 'static>(&mut self, index: usize) -> Option<&mut [T]> {
+        let container: &mut ComponentContainer<T> =
+            L::any_mut(&mut self.component_containers, index)?.downcast_mut()?;
         assert_not_tracked(container);
-        Some(container)
+        Some(container.as_mut_slice())
     }
 
     /// Like [`ObjectContainerView::component_container_mut`], but panics
@@ -272,10 +275,7 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     /// optional component this object type does not have, or is
     /// change-tracked.
     #[track_caller]
-    pub fn expect_component_container_mut<T: 'static>(
-        &mut self,
-        index: usize,
-    ) -> &mut ComponentContainer<T> {
+    pub fn expect_component_container_mut<T: 'static>(&mut self, index: usize) -> &mut [T] {
         self.component_container_mut(index)
             .unwrap_or_else(|| wrong_component_type::<T>(index, true))
     }
@@ -332,20 +332,28 @@ impl<'b> ComponentContainerSplitter<'b, '_> {
         self.objects.added_since(since)
     }
 
-    /// A written component container, to write directly.
+    /// The components of a written component container, in storage order,
+    /// to write directly. A slice, so that they can be written but not
+    /// added, removed or replaced as a whole.
     ///
     /// # Panics
     ///
     /// If it is change-tracked: write it through [`Self::tracked`].
     #[inline]
     #[track_caller]
-    pub fn untracked<T>(
-        &self,
-        container: ComponentContainerMut<'b, T>,
-    ) -> &'b mut ComponentContainer<T> {
+    pub fn untracked<T>(&self, container: ComponentContainerMut<'b, T>) -> &'b mut [T] {
         let container = container.into_inner();
         assert_not_tracked(container);
-        container
+        container.as_mut_slice()
+    }
+
+    /// The components of a written component container, in storage order,
+    /// recorded as changed if they are change-tracked: every one of them,
+    /// as writes through a slice cannot be told apart from reads. For
+    /// [`Container::component_iter_mut`](crate::Container::component_iter_mut).
+    #[inline]
+    pub(crate) fn all_changed<T>(&self, container: ComponentContainerMut<'b, T>) -> &'b mut [T] {
+        self.tracked(container).into_all_changed()
     }
 
     /// A written component container, to write through

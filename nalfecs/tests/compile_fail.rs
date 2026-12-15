@@ -2,8 +2,9 @@
 //! error recorded next to it in its `.stderr` file. Among others:
 //!
 //! - component references cannot outlive or alias their locks
-//!   (`soundness_*`), and a change-tracked component cannot be written
-//!   without recording the change (`split_*`),
+//!   (`soundness_*`), a change-tracked component cannot be written
+//!   without recording the change (`split_*`), and written components
+//!   cannot be separated from their objects (`components_cannot_*`),
 //! - objects can only be added and removed in deferred scopes, and internals
 //!   are not reachable (`no_*`, `deferred_handle_cannot_escape*`,
 //!   `internals_are_not_public`),

@@ -17,7 +17,8 @@ The first release.
 - `Container::builder().with::<Ball>().with::<Wall>().build()` makes a
   container of the given object types; `Container::new` takes their
   containers.
-- The public types implement `Debug`, and view descriptors `Clone`.
+- The public types implement `Debug`, the generated containers included,
+  and view descriptors `Clone`.
 - Object indices (`ObjectIndex`) stay valid while the object exists, and
   find nothing once it is removed, even if its slot is reused.
 
@@ -49,6 +50,9 @@ The first release.
   `ObjectContainerView::split` returns the containers nested like the
   component list; written ones as `ComponentContainerMut`, which only reads
   until it is passed through the splitter's `untracked` or `tracked`.
+  Written components are handed out as slices (or `Mut`s), never as the
+  whole `ComponentContainer`, so they cannot be separated from their
+  objects.
 - `container_iter!` knows its exact length (lists without `changed` and
   `added`), and `ComponentView::len` counts a view's objects.
 - `Container::component` and `Container::component_mut` reach one object's
@@ -76,7 +80,9 @@ The first release.
 
 - Change detection for components marked `#[track_changes]`: `changed A`,
   `track mut A` (written through `Mut`) and `added`. A tracked component
-  cannot be written without recording the change.
+  cannot be written without recording the change:
+  `Container::component_iter_mut` records every one it hands out as
+  changed, and `Container::component_mut` the one it reaches.
 - Removal events for read-only view descriptors:
   `Container::subscribe_to_removals`, read with `drain`, `recv().await` or
   `removed_iter!`.
