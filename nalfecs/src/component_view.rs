@@ -9,7 +9,7 @@ use crate::{
 /// inline, so that locking a view of one object type (and always a view for
 /// one object) allocates nothing; more inline parts measured slower, as the
 /// view gets larger to move.
-pub(crate) type Parts<'a, L> = InlineVec<Option<ObjectContainerView<'a, L>>, 1>;
+pub(crate) type Parts<'a, L> = InlineVec<ObjectContainerView<'a, L>, 1>;
 
 /// Holds the component container locks of every object container matching a
 /// [`ComponentViewDescriptor`](crate::ComponentViewDescriptor). `L` is its
@@ -35,7 +35,7 @@ impl<'a, L> ComponentView<'a, L> {
         change_tick: Option<ChangeTick>,
         change_ticks: &'a ChangeTicks,
     ) -> Self {
-        for view in object_container_views.iter_mut().flatten() {
+        for view in object_container_views.iter_mut() {
             view.set_change_tick(change_tick);
         }
         let change_tick = ViewTick::new(change_tick, change_ticks);
@@ -73,7 +73,7 @@ impl<'a, L> ComponentView<'a, L> {
     /// writes them, so no change is missed.
     #[must_use]
     pub fn with_since(mut self, since: ChangeTick) -> Self {
-        for view in self.object_container_views.iter_mut().flatten() {
+        for view in self.object_container_views.iter_mut() {
             view.set_since(since);
         }
         self.since = since;
@@ -97,7 +97,7 @@ impl<'a, L> ComponentView<'a, L> {
     pub fn object_container_views_mut(
         &mut self,
     ) -> impl Iterator<Item = &mut ObjectContainerView<'a, L>> {
-        self.object_container_views.iter_mut().flatten()
+        self.object_container_views.iter_mut()
     }
 
     /// The view's part in one object type, if it has all the components.

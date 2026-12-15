@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use crate::{
     __private::{LockMode, PendingOperation, Token},
     Container, Object, ObjectContainerFor, ObjectIndex, ObjectNotAdded,
+    inline_vec::InlineVec,
 };
 
 /// Queues adds and removes inside a [`Container::deferred`] or
@@ -26,13 +27,17 @@ pub struct Deferred<'c> {
     local: Mutex<Local>,
 }
 
+/// How many object types a scope changes without allocating its list of
+/// them. An entry is small (32 bytes) and the scope is never moved, so the
+/// room costs little.
+const INLINE_OBJECT_TYPES: usize = 4;
+
 /// The operations of a scope, one entry per object container it changes.
-/// Most scopes change one, which is kept inline: that scope allocates
-/// nothing.
+/// Scopes changing up to [`INLINE_OBJECT_TYPES`] keep them inline: they
+/// allocate no list of them.
 #[derive(Default)]
 struct Local {
-    first: Option<LocalOperations>,
-    others: Vec<LocalOperations>,
+    entries: InlineVec<LocalOperations, INLINE_OBJECT_TYPES>,
 }
 
 impl Local {
@@ -43,28 +48,21 @@ impl Local {
         position: usize,
         new: impl FnOnce() -> LocalOperations,
     ) -> &mut LocalOperations {
-        let Some(first) = &self.first else {
-            return self.first.insert(new());
-        };
-        if first.position == position {
-            return self.first.as_mut().expect("checked above");
-        }
-        match self
-            .others
+        let found = self
+            .entries
+            .as_slice()
             .iter()
-            .position(|local| local.position == position)
-        {
-            Some(found) => &mut self.others[found],
-            None => {
-                self.others.push(new());
-                self.others.last_mut().expect("just pushed")
-            }
-        }
+            .position(|local| local.position == position);
+        let index = found.unwrap_or_else(|| {
+            self.entries.push(new());
+            self.entries.len() - 1
+        });
+        self.entries.get_mut(index).expect("found or just pushed")
     }
 
     /// Takes every entry, in the order they were made.
     fn take_all(&mut self) -> impl Iterator<Item = LocalOperations> + '_ {
-        self.first.take().into_iter().chain(self.others.drain(..))
+        self.entries.drain()
     }
 }
 

@@ -10,6 +10,7 @@ use crate::{
     Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
     ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
     component_access::ComponentAccess,
+    component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
     component_view::Parts,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
@@ -285,10 +286,8 @@ impl Container {
             .view_descriptors
             .iter()
             .map(|(index, desc)| {
-                Some(
-                    self.lock_object_container(*index, desc, LockMode::Wait)
-                        .expect("waiting for locks always gets them"),
-                )
+                self.lock_object_container(*index, desc, LockMode::Wait)
+                    .expect("waiting for locks always gets them")
             })
             .collect();
         self.view(views, view_desc)
@@ -318,7 +317,6 @@ impl Container {
             .iter()
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Try)
-                    .map(Some)
                     .ok_or(WouldBlock)
             })
             .collect::<Result<_, _>>()?;
@@ -348,10 +346,8 @@ impl Container {
             .iter()
             .filter(|(index, _)| *index == object_index.object_container_index)
             .map(|(index, desc)| {
-                Some(
-                    self.lock_object_container(*index, desc, LockMode::Wait)
-                        .expect("waiting for locks always gets them"),
-                )
+                self.lock_object_container(*index, desc, LockMode::Wait)
+                    .expect("waiting for locks always gets them")
             })
             .collect();
         self.view(views, view_desc)
@@ -429,11 +425,11 @@ impl Container {
         let view_desc =
             self.view_descriptor_of::<(Read<T>, ())>(&[ComponentAccess::immutable::<T>()]);
         let mut view = self.lock_view(&view_desc);
-        let slices: Vec<&[T]> = view
+        let slices: Slices<&[T]> = view
             .object_container_views_mut()
             .map(|view| view.split().next_immutable::<T>().as_slice())
             .collect();
-        f(slices.into_iter().flatten())
+        f(slices.as_slice().iter().copied().flatten())
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
