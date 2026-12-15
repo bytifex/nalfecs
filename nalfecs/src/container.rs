@@ -5,18 +5,17 @@ use std::{
 };
 
 use crate::{
-    __private::{
-        self, ChangeTicks, ComponentAccessType, ComponentContainerGuard, LockMode,
-        RemovalSubscribers, Token,
-    },
+    __private::{self, ChangeTicks, ComponentAccessType, LockMode, RemovalSubscribers, Token},
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
     Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
     ObjectContainerIndex, ObjectContainerView, ObjectIndex, Read, WouldBlock, Write,
     component_access::ComponentAccess,
     component_list::{AccessList, ReadOnlyAccessList},
+    component_view::Parts,
     component_view_descriptor_for_object_container::ComponentViewDescriptorForObjectContainer,
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
+    object_container_view::Guards,
     removal::{Queue, RemovalReceiver},
 };
 
@@ -286,8 +285,10 @@ impl Container {
             .view_descriptors
             .iter()
             .map(|(index, desc)| {
-                self.lock_object_container(*index, desc, LockMode::Wait)
-                    .expect("waiting for locks always gets them")
+                Some(
+                    self.lock_object_container(*index, desc, LockMode::Wait)
+                        .expect("waiting for locks always gets them"),
+                )
             })
             .collect();
         self.view(views, view_desc)
@@ -317,6 +318,7 @@ impl Container {
             .iter()
             .map(|(index, desc)| {
                 self.lock_object_container(*index, desc, LockMode::Try)
+                    .map(Some)
                     .ok_or(WouldBlock)
             })
             .collect::<Result<_, _>>()?;
@@ -346,8 +348,10 @@ impl Container {
             .iter()
             .filter(|(index, _)| *index == object_index.object_container_index)
             .map(|(index, desc)| {
-                self.lock_object_container(*index, desc, LockMode::Wait)
-                    .expect("waiting for locks always gets them")
+                Some(
+                    self.lock_object_container(*index, desc, LockMode::Wait)
+                        .expect("waiting for locks always gets them"),
+                )
             })
             .collect();
         self.view(views, view_desc)
@@ -359,7 +363,7 @@ impl Container {
     /// first asked for (see [`ChangeTick`](crate::ChangeTick)).
     fn view<'a, L>(
         &'a self,
-        views: Vec<ObjectContainerView<'a, L>>,
+        views: Parts<'a, L>,
         view_desc: &ComponentViewDescriptor<L>,
     ) -> ComponentView<'a, L> {
         // Views that do not write a tracked component only need a tick if
@@ -399,11 +403,11 @@ impl Container {
         // so views waiting for each other cannot deadlock. Optional
         // components this object type does not have stay `None`.
         let accesses = desc.component_container_accesses();
-        let mut guards: Vec<Option<ComponentContainerGuard>> =
-            accesses.iter().map(|_| None).collect();
+        let mut guards: Guards = accesses.iter().map(|_| None).collect();
         for &position in desc.lock_order() {
             let (id, access) = accesses[position].expect("only present components are locked");
-            guards[position] = Some(container.lock_component(token, id, access, mode)?);
+            *guards.get_mut(position).expect("one guard per component") =
+                Some(container.lock_component(token, id, access, mode)?);
         }
 
         Some(ObjectContainerView::new(

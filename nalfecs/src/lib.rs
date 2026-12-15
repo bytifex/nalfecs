@@ -498,6 +498,7 @@ mod component_view_descriptor;
 mod component_view_descriptor_for_object_container;
 mod container;
 mod deferred;
+mod inline_vec;
 mod lock_tracking;
 #[cfg(all(test, nalfecs_loom))]
 mod loom_tests;

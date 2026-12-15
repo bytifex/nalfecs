@@ -2,8 +2,14 @@ use std::marker::PhantomData;
 
 use crate::{
     __private::ChangeTicks, ChangeTick, ObjectContainerIndex, ObjectContainerView,
-    change_tick::ViewTick,
+    change_tick::ViewTick, inline_vec::InlineVec,
 };
+
+/// The parts of a view, one per object type it covers. The first is kept
+/// inline, so that locking a view of one object type (and always a view for
+/// one object) allocates nothing; more inline parts measured slower, as the
+/// view gets larger to move.
+pub(crate) type Parts<'a, L> = InlineVec<Option<ObjectContainerView<'a, L>>, 1>;
 
 /// Holds the component container locks of every object container matching a
 /// [`ComponentViewDescriptor`](crate::ComponentViewDescriptor). `L` is its
@@ -13,7 +19,7 @@ use crate::{
 /// are released when this value is dropped, and every reference obtained
 /// through it borrows from it, so references can never outlive the locks.
 pub struct ComponentView<'a, L> {
-    object_container_views: Vec<ObjectContainerView<'a, L>>,
+    object_container_views: Parts<'a, L>,
     number_of_components: usize,
     change_tick: ViewTick<'a>,
     since: ChangeTick,
@@ -24,12 +30,12 @@ impl<'a, L> ComponentView<'a, L> {
     /// `change_tick` is the tick taken when the view was locked, if it
     /// writes a tracked component; otherwise it is taken when asked for.
     pub(crate) fn new(
-        mut object_container_views: Vec<ObjectContainerView<'a, L>>,
+        mut object_container_views: Parts<'a, L>,
         number_of_components: usize,
         change_tick: Option<ChangeTick>,
         change_ticks: &'a ChangeTicks,
     ) -> Self {
-        for view in &mut object_container_views {
+        for view in object_container_views.iter_mut().flatten() {
             view.set_change_tick(change_tick);
         }
         let change_tick = ViewTick::new(change_tick, change_ticks);
@@ -67,7 +73,7 @@ impl<'a, L> ComponentView<'a, L> {
     /// writes them, so no change is missed.
     #[must_use]
     pub fn with_since(mut self, since: ChangeTick) -> Self {
-        for view in &mut self.object_container_views {
+        for view in self.object_container_views.iter_mut().flatten() {
             view.set_since(since);
         }
         self.since = since;
@@ -87,19 +93,20 @@ impl<'a, L> ComponentView<'a, L> {
     }
 
     /// The view's part in each object type that has all its components.
+    #[inline]
     pub fn object_container_views_mut(
         &mut self,
-    ) -> std::slice::IterMut<'_, ObjectContainerView<'a, L>> {
-        self.object_container_views.iter_mut()
+    ) -> impl Iterator<Item = &mut ObjectContainerView<'a, L>> {
+        self.object_container_views.iter_mut().flatten()
     }
 
     /// The view's part in one object type, if it has all the components.
+    #[inline]
     pub fn object_container_view_mut(
         &mut self,
         object_container_index: ObjectContainerIndex,
     ) -> Option<&mut ObjectContainerView<'a, L>> {
-        self.object_container_views
-            .iter_mut()
+        self.object_container_views_mut()
             .find(|view| view.object_container_index() == object_container_index)
     }
 }

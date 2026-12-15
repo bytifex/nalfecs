@@ -7,8 +7,14 @@ use crate::{
     ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
     change_tick::ViewTick,
+    inline_vec::{self, InlineVec},
     lock_tracking::HeldView,
 };
+
+/// The lock guards of a view part, in view order: `None` for an optional
+/// component the object type does not have. Up to 4 are kept inline, so
+/// that locking a view of a few components allocates nothing.
+pub(crate) type Guards<'a> = InlineVec<Option<ComponentContainerGuard<'a>>, 4>;
 
 /// A locked component container, of any component type.
 pub enum ComponentContainerGuard<'a> {
@@ -72,7 +78,7 @@ pub struct ObjectContainerView<'a, L> {
     /// applying queued operations needs it exclusively.
     objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
     /// `None` for an optional component this object type does not have.
-    component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
+    component_containers: Guards<'a>,
     /// The tick of the view: changes made through it are recorded with it.
     change_tick: ViewTick<'a>,
     /// The tick `changed` and `added` entries compare against: they select
@@ -86,7 +92,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
     pub(crate) fn new(
         object_container_index: ObjectContainerIndex,
         objects: parking_lot::RwLockReadGuard<'a, ObjectPositions>,
-        component_containers: Vec<Option<ComponentContainerGuard<'a>>>,
+        component_containers: Guards<'a>,
         change_ticks: &'a ChangeTicks,
     ) -> Self {
         Self {
@@ -242,7 +248,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
 /// [`ObjectContainerView`], one per component, in view descriptor order.
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
-    guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
+    guards: std::iter::Enumerate<inline_vec::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
     /// The tick of the view.
     change_tick: &'b ViewTick<'a>,
 }
