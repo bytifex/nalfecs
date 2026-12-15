@@ -392,6 +392,7 @@ impl Components {
     ///
     /// ```text
     /// let (containers, (container_0, (container_1, ()))) = object_container_view.split();
+    /// // `container_1` is a `ComponentContainerMut`, which only reads.
     /// let container_1 = containers.untracked(container_1);
     /// ```
     fn split(&self, object_container_view: &syn::Ident) -> TokenStream2 {

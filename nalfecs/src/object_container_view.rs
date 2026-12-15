@@ -4,7 +4,7 @@ use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
 use crate::{
     __private::{self, ChangeTicks, ComponentAccessType, LockMode, ObjectPositions},
-    ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
+    ChangeTick, ComponentContainer, ComponentContainerMut, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
     change_tick::ViewTick,
     component_list::AccessListTail,
@@ -265,14 +265,16 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     /// Splits the borrow of this value so every component container can be
     /// accessed at the same time (some of them mutably): returns the object
     /// positions, and the component containers nested like the component
-    /// list, like `(&ComponentContainer<A>, (&mut ComponentContainer<B>,
+    /// list, like `(&ComponentContainer<A>, (ComponentContainerMut<B>,
     /// ()))`. Optional entries are `Option`s, `None` if this object type does
     /// not have the component.
     ///
-    /// The written containers are plain `&mut`: pass them through
-    /// [`ComponentContainerSplitter::untracked`] or
-    /// [`ComponentContainerSplitter::tracked`] before writing, as the macros
-    /// do.
+    /// A written container ([`ComponentContainerMut`]) can only be read until
+    /// it is passed through [`ComponentContainerSplitter::untracked`] (which
+    /// panics if it is change-tracked) or
+    /// [`ComponentContainerSplitter::tracked`] (whose [`Mut`](crate::Mut)s
+    /// record the changes), as the macros do. So a change-tracked component
+    /// cannot be written without recording it.
     #[inline]
     pub fn split(&mut self) -> (ComponentContainerSplitter<'_, 'a>, L::Refs<'_>) {
         (
@@ -321,8 +323,9 @@ impl<'b> ComponentContainerSplitter<'b, '_> {
     #[track_caller]
     pub fn untracked<T>(
         &self,
-        container: &'b mut ComponentContainer<T>,
+        container: ComponentContainerMut<'b, T>,
     ) -> &'b mut ComponentContainer<T> {
+        let container = container.into_inner();
         assert_not_tracked(container);
         container
     }
@@ -332,8 +335,8 @@ impl<'b> ComponentContainerSplitter<'b, '_> {
     /// component, and they record the changes. For components that are not
     /// change-tracked, they just write.
     #[inline]
-    pub fn tracked<T>(&self, container: &'b mut ComponentContainer<T>) -> TrackedComponents<'b, T> {
-        container.tracked_mut(self.change_tick)
+    pub fn tracked<T>(&self, container: ComponentContainerMut<'b, T>) -> TrackedComponents<'b, T> {
+        container.into_inner().tracked_mut(self.change_tick)
     }
 }
 

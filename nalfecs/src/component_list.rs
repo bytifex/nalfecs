@@ -9,7 +9,7 @@ use std::any::Any;
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard};
 
 use crate::{
-    ComponentContainer,
+    ComponentContainer, ComponentContainerMut,
     component_access::ComponentAccess,
     object_container_view::{ComponentContainerGuard, ReadGuard},
 };
@@ -91,7 +91,7 @@ pub trait Access: sealed::Sealed {
     #[doc(hidden)]
     type Guard<'a>;
     /// What a view's part hands out for the entry: `&ComponentContainer<T>`,
-    /// `&mut ComponentContainer<T>`, or an `Option` of them.
+    /// [`ComponentContainerMut<T>`], or an `Option` of them.
     #[doc(hidden)]
     type Ref<'b>;
 
@@ -183,7 +183,7 @@ impl<T: 'static> ReadAccess for Read<T> {}
 impl<T: 'static> sealed::Sealed for Write<T> {}
 impl<T: 'static> Access for Write<T> {
     type Guard<'a> = MappedRwLockWriteGuard<'a, ComponentContainer<T>>;
-    type Ref<'b> = &'b mut ComponentContainer<T>;
+    type Ref<'b> = ComponentContainerMut<'b, T>;
 
     fn access() -> ComponentAccess {
         ComponentAccess::mutable::<T>()
@@ -196,7 +196,7 @@ impl<T: 'static> Access for Write<T> {
 
     #[inline(always)]
     fn get<'b, 'a: 'b>(guard: &'b mut Self::Guard<'a>) -> Self::Ref<'b> {
-        guard
+        ComponentContainerMut::new(guard)
     }
 
     fn any<'b, 'a: 'b>(guard: &'b Self::Guard<'a>) -> Option<&'b dyn Any> {
@@ -240,7 +240,7 @@ impl<T: 'static> ReadAccess for OptionalRead<T> {}
 impl<T: 'static> sealed::Sealed for OptionalWrite<T> {}
 impl<T: 'static> Access for OptionalWrite<T> {
     type Guard<'a> = Option<MappedRwLockWriteGuard<'a, ComponentContainer<T>>>;
-    type Ref<'b> = Option<&'b mut ComponentContainer<T>>;
+    type Ref<'b> = Option<ComponentContainerMut<'b, T>>;
 
     fn access() -> ComponentAccess {
         ComponentAccess::mutable::<T>().optional()
@@ -253,7 +253,7 @@ impl<T: 'static> Access for OptionalWrite<T> {
 
     #[inline(always)]
     fn get<'b, 'a: 'b>(guard: &'b mut Self::Guard<'a>) -> Self::Ref<'b> {
-        guard.as_deref_mut()
+        guard.as_deref_mut().map(ComponentContainerMut::new)
     }
 
     fn any<'b, 'a: 'b>(guard: &'b Self::Guard<'a>) -> Option<&'b dyn Any> {

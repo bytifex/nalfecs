@@ -44,7 +44,8 @@ The first release.
   types, so `container_get!` and the iterators reach a component without a
   type check: `container_get!` is about twice as fast as with type-erased
   guards. `ObjectContainerView::split` returns the containers nested like
-  the component list.
+  the component list; written ones as `ComponentContainerMut`, which only
+  reads until it is passed through the splitter's `untracked` or `tracked`.
 - In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as
   fast as a `for` loop over it. Its `for_each` calls the loop body directly,
   so a body that looks up other objects stays inlined too (lists without
@@ -64,7 +65,8 @@ The first release.
 ### Change detection and removal events
 
 - Change detection for components marked `#[track_changes]`: `changed A`,
-  `track mut A` (written through `Mut`) and `added`.
+  `track mut A` (written through `Mut`) and `added`. A tracked component
+  cannot be written without recording the change.
 - Removal events for read-only view descriptors:
   `Container::subscribe_to_removals`, read with `drain`, `recv().await` or
   `removed_iter!`.

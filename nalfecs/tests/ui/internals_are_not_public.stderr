@@ -23,7 +23,7 @@ error[E0432]: unresolved import `nalfecs::ComponentContainerGuard`
 help: a similar name exists in the module
   |
 2 - use nalfecs::ComponentContainerGuard;
-2 + use nalfecs::ComponentContainer;
+2 + use nalfecs::ComponentContainerMut;
   |
 
 error[E0432]: unresolved import `nalfecs::ComponentViewDescriptorForObjectContainer`

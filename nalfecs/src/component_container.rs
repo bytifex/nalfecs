@@ -140,6 +140,38 @@ impl<T> ComponentContainer<T> {
     }
 }
 
+/// A component container a view writes, as
+/// [`ObjectContainerView::split`](crate::ObjectContainerView::split) hands
+/// it out. It reads like a [`ComponentContainer`]; to write it, pass it
+/// through [`ComponentContainerSplitter::untracked`] or
+/// [`ComponentContainerSplitter::tracked`], so that a change-tracked
+/// component is never written without recording the change.
+///
+/// [`ComponentContainerSplitter::untracked`]: crate::ComponentContainerSplitter::untracked
+/// [`ComponentContainerSplitter::tracked`]: crate::ComponentContainerSplitter::tracked
+pub struct ComponentContainerMut<'a, T>(&'a mut ComponentContainer<T>);
+
+impl<'a, T> ComponentContainerMut<'a, T> {
+    #[inline(always)]
+    pub(crate) fn new(container: &'a mut ComponentContainer<T>) -> Self {
+        Self(container)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_inner(self) -> &'a mut ComponentContainer<T> {
+        self.0
+    }
+}
+
+impl<T> std::ops::Deref for ComponentContainerMut<'_, T> {
+    type Target = ComponentContainer<T>;
+
+    #[inline(always)]
+    fn deref(&self) -> &ComponentContainer<T> {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
