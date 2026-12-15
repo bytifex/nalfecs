@@ -8,18 +8,46 @@ increases the minor version (0.1 to 0.2).
 
 The first release.
 
+### Storage
+
 - Structure-of-arrays storage: `#[nalfecs::object]` stores each field of a
-  struct in its own dense array, generic objects included.
+  struct (a component) in its own dense array, generic objects included.
+- Object indices (`ObjectIndex`) stay valid while the object exists, and
+  find nothing once it is removed, even if its slot is reused.
+
+### Views
+
 - Views lock only the components they need, in a fixed order, so threads
   cannot deadlock each other; a thread that would deadlock itself panics.
-  A view's component list is part of its type: `container_iter!`,
-  `container_get!` and `object_container_iter!` must use the same list, or
-  they do not compile.
+- A view's component list is part of its type: `container_iter!`,
+  `container_get!` and `object_container_iter!` must use the same list as
+  the view, or they do not compile. `component_list!` names the type.
+- Optional components (`?A`).
+- Locking a view of one object type with up to 4 components allocates
+  nothing, and neither does `Container::component_iter`.
+- In hot loops, `container_iter!(...).for_each(...)` is about 3.5 times as
+  fast as a `for` loop over it.
+
+### Adding and removing objects
+
 - Objects are added and removed in deferred scopes (`Container::deferred`,
   `Container::deferred_async`), committed when the scope ends and applied as
   soon as their object type is free, without blocking.
-- Optional components (`?A`), change detection for components marked
-  `#[track_changes]` (`changed A`, `track mut A`, `added`), and removal
-  events for read-only view descriptors (`subscribe_to_removals`,
-  `removed_iter!`).
+- `Deferred::add` fails with `ObjectNotAdded`, which gives the object back,
+  if the container does not store its type.
+- `Container::pending_operations` counts the operations a view keeps from
+  being applied.
+
+### Change detection and removal events
+
+- Change detection for components marked `#[track_changes]`: `changed A`,
+  `track mut A` (written through `Mut`) and `added`.
+- Removal events for read-only view descriptors:
+  `Container::subscribe_to_removals`, read with `drain`, `recv().await` or
+  `removed_iter!`.
+
+### Platforms and safety
+
 - Works in the browser (`wasm32-unknown-unknown`); needs Rust 1.95.
+- The only `unsafe` code is the small buffer of `inline_vec`; the rest of
+  the crate denies `unsafe`.
