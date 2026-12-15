@@ -92,12 +92,12 @@ impl<'a> ViewTick<'a> {
 /// [`Mut::set`] to replace the value. Reading never counts as a change.
 ///
 /// ```
-/// # use nalfecs::{ChangeTick, Container, ObjectContainer};
+/// # use nalfecs::{ChangeTick, Container};
 /// # pub struct Position(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { #[track_changes] position: Position }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
-/// # container.deferred(|deferred| { let _ = deferred.add(Ball { position: Position(0.0) }); });
+/// # let container = Container::builder().with::<Ball>().build();
+/// # container.deferred(|deferred| { deferred.add(Ball { position: Position(0.0) }).unwrap(); });
 /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<track mut Position>));
 /// for (_index, mut position) in nalfecs::container_iter!(<track mut Position>, movement, container) {
 ///     if position.0 < 0.0 {

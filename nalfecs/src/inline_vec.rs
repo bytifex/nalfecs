@@ -150,6 +150,12 @@ impl<T, const N: usize> Drop for InlineVec<T, N> {
     }
 }
 
+impl<T: Clone, const N: usize> Clone for InlineVec<T, N> {
+    fn clone(&self) -> Self {
+        self.iter().cloned().collect()
+    }
+}
+
 impl<T, const N: usize> Default for InlineVec<T, N> {
     #[inline]
     fn default() -> Self {

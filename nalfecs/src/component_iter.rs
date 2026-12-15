@@ -1,12 +1,13 @@
 use crate::inline_vec::InlineVec;
 
-/// How many object types' slices are kept without allocating.
-const INLINE_SLICES: usize = 4;
+/// How many object types' slices are kept without allocating: one, like the
+/// parts of a view, which allocate for more object types anyway.
+const INLINE_SLICES: usize = 1;
 
 /// Iterator over one component type of every object container, handed out by
 /// [`Container::component_iter`](crate::Container::component_iter). Walks
-/// the dense component slices one after the other. Allocates nothing for
-/// components of up to 4 object types.
+/// the dense component slices one after the other. Allocates nothing if one
+/// object type has `T` components.
 pub type ComponentIter<'v, T> =
     std::iter::Flatten<std::iter::Copied<std::slice::Iter<'v, &'v [T]>>>;
 

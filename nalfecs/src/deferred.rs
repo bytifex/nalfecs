@@ -103,6 +103,14 @@ impl LocalOperations {
     }
 }
 
+impl std::fmt::Debug for Deferred<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deferred")
+            .field("container", self.container)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'c> Deferred<'c> {
     #[inline]
     pub(crate) fn new(container: &'c Container) -> Self {

@@ -105,8 +105,8 @@ pub struct Enemy {
 
 let container = Container::builder().with::<Enemy>().build();
 container.deferred(|deferred| {
-    let _ = deferred.add(Enemy { health: Health(0) });
-    let _ = deferred.add(Enemy { health: Health(5) });
+    deferred.add(Enemy { health: Health(0) }).unwrap();
+    deferred.add(Enemy { health: Health(5) }).unwrap();
 });
 
 let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));

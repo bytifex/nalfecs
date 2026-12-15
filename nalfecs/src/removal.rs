@@ -211,6 +211,16 @@ pub struct RemovalReceiver {
     queue: Arc<Queue>,
 }
 
+impl std::fmt::Debug for RemovalReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.queue.0.lock();
+        f.debug_struct("RemovalReceiver")
+            .field("received", &state.removed.len())
+            .field("closed", &state.closed)
+            .finish()
+    }
+}
+
 impl RemovalReceiver {
     pub(crate) fn new(queue: Arc<Queue>) -> Self {
         Self { queue }
@@ -241,12 +251,12 @@ impl RemovalReceiver {
 /// [`removed_iter!`](crate::removed_iter) does to read them like a view:
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
 /// let removals = container.subscribe_to_removals(&positions);
 /// let ball = container.deferred(|deferred| {
@@ -305,6 +315,7 @@ impl<'a> IntoIterator for &'a RemovedObjects {
 }
 
 /// The future of [`RemovalReceiver::recv`].
+#[derive(Debug)]
 pub struct RemovalRecv<'a> {
     receiver: &'a mut RemovalReceiver,
 }

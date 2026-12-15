@@ -17,6 +17,7 @@ The first release.
 - `Container::builder().with::<Ball>().with::<Wall>().build()` makes a
   container of the given object types; `Container::new` takes their
   containers.
+- The public types implement `Debug`, and view descriptors `Clone`.
 - Object indices (`ObjectIndex`) stay valid while the object exists, and
   find nothing once it is removed, even if its slot is reused.
 
@@ -66,7 +67,8 @@ The first release.
   if the container does not store its type.
 - `Deferred::remove` takes just the index, whatever the object's type.
 - Locking a view applies the pending operations before taking any lock, so
-  the destructors of removed components run while the thread holds none.
+  the destructors of removed components run while the thread holds none
+  (unless it holds another view, which `try_lock_view` allows).
 - `Container::pending_operations` counts the operations a view keeps from
   being applied.
 

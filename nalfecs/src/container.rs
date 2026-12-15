@@ -323,24 +323,21 @@ impl Container {
     /// different components.
     ///
     /// ```
-    /// # use nalfecs::{Container, ObjectContainer, ObjectIndex};
+    /// # use nalfecs::{Container, ObjectIndex};
     /// pub struct Position(pub f32);
     /// pub struct Health(pub i32);
     /// pub struct Target(pub ObjectIndex);
     ///
-    /// #[nalfecs::object(container_name = "EnemyContainer")]
+    /// #[nalfecs::object]
     /// pub struct Enemy { position: Position, health: Health }
     ///
-    /// #[nalfecs::object(container_name = "ArrowContainer")]
+    /// #[nalfecs::object]
     /// pub struct Arrow { position: Position, target: Target }
     ///
-    /// let container = Container::new([
-    ///     Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
-    ///     Box::new(ArrowContainer::new()) as Box<dyn ObjectContainer>,
-    /// ]);
+    /// let container = Container::builder().with::<Enemy>().with::<Arrow>().build();
     /// container.deferred(|deferred| {
     ///     let enemy = deferred.add(Enemy { position: Position(5.0), health: Health(10) }).unwrap();
-    ///     let _ = deferred.add(Arrow { position: Position(5.0), target: Target(enemy) }).unwrap();
+    ///     deferred.add(Arrow { position: Position(5.0), target: Target(enemy) }).unwrap();
     /// });
     ///
     /// let arrows = container.view_descriptor(nalfecs::type_descriptors!(<Position, Target>));
@@ -364,16 +361,16 @@ impl Container {
     /// descriptor, for comparing every object with every other:
     ///
     /// ```
-    /// # use nalfecs::{Container, ObjectContainer};
+    /// # use nalfecs::Container;
     /// pub struct Position(pub f32);
     ///
-    /// #[nalfecs::object(container_name = "UnitContainer")]
+    /// #[nalfecs::object]
     /// pub struct Unit { position: Position }
     ///
-    /// let container = Container::new([Box::new(UnitContainer::new()) as Box<dyn ObjectContainer>]);
+    /// let container = Container::builder().with::<Unit>().build();
     /// container.deferred(|deferred| {
     ///     for x in [0.0, 1.0, 5.0] {
-    ///         let _ = deferred.add(Unit { position: Position(x) }).unwrap();
+    ///         deferred.add(Unit { position: Position(x) }).unwrap();
     ///     }
     /// });
     ///
@@ -427,12 +424,18 @@ impl Container {
         self.view(views, view_desc)
     }
 
-    /// Like [`Container::lock_view`], but fails instead of waiting if a lock
-    /// is held by someone else. Can be called while holding another view.
+    /// Like [`Container::lock_view`], but fails instead of waiting for a
+    /// lock. Can be called while holding another view.
+    ///
+    /// Committed operations are applied first, like for
+    /// [`Container::lock_view`]; if this thread holds another view, the
+    /// destructors of the components they remove run while it is held.
     ///
     /// # Errors
     ///
-    /// [`WouldBlock`] if a lock the view needs is held by someone else.
+    /// [`WouldBlock`] if a lock the view needs is held, by another thread or
+    /// by a view of this one, or if a thread is waiting to write it (a
+    /// waiting writer goes first).
     ///
     /// # Panics
     ///
@@ -852,14 +855,12 @@ impl Container {
     /// ```
     /// # pub struct Pos(pub f32);
     /// # pub struct Vel(pub f32);
-    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # #[nalfecs::object]
     /// # pub struct Ball { pos: Pos, vel: Vel }
-    /// # let container = nalfecs::Container::new([
-    /// #     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
-    /// # ]);
+    /// # let container = nalfecs::Container::builder().with::<Ball>().build();
     /// container.deferred(|deferred| {
-    ///     let _ = deferred.add(Ball { pos: Pos(-1.0), vel: Vel(0.0) });
-    ///     let _ = deferred.add(Ball { pos: Pos(1.0), vel: Vel(0.0) });
+    ///     deferred.add(Ball { pos: Pos(-1.0), vel: Vel(0.0) }).unwrap();
+    ///     deferred.add(Ball { pos: Pos(1.0), vel: Vel(0.0) }).unwrap();
     /// });
     ///
     /// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, mut Vel>));
@@ -910,12 +911,12 @@ impl Container {
     /// waits for a lock, so it never blocks the executor.
     ///
     /// ```
-    /// # use nalfecs::{Container, ObjectContainer};
+    /// # use nalfecs::Container;
     /// # pub struct Position(pub f32);
-    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # #[nalfecs::object]
     /// # pub struct Ball { position: Position }
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-    /// let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    /// let container = Container::builder().with::<Ball>().build();
     ///
     /// // Tasks on any thread can add (and remove) objects at the same time.
     /// let tasks: Vec<_> = (0..4)
@@ -924,7 +925,7 @@ impl Container {
     ///         tokio::spawn(async move {
     ///             container
     ///                 .deferred_async(async |deferred| {
-    ///                     let _ = deferred.add(Ball { position: Position(task as f32) });
+    ///                     deferred.add(Ball { position: Position(task as f32) }).unwrap();
     ///                     // Other async work can be awaited inside the scope.
     ///                     tokio::task::yield_now().await;
     ///                 })
@@ -1006,15 +1007,15 @@ impl Container {
     /// view is held for too long.
     ///
     /// ```
-    /// # use nalfecs::{Container, ObjectContainer};
+    /// # use nalfecs::Container;
     /// # pub struct Position(pub f32);
-    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # #[nalfecs::object]
     /// # pub struct Ball { position: Position }
-    /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    /// # let container = Container::builder().with::<Ball>().build();
     /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     /// let view = container.lock_view(&positions);
     /// container.deferred(|deferred| {
-    ///     let _ = deferred.add(Ball { position: Position(0.0) });
+    ///     deferred.add(Ball { position: Position(0.0) }).unwrap();
     /// });
     /// // The view holds the balls, so the add waits.
     /// assert_eq!(container.pending_operations::<Ball>().unwrap(), 1);
@@ -1050,11 +1051,11 @@ impl Container {
     /// the objects left when the `Container` is dropped, are not.
     ///
     /// ```
-    /// # use nalfecs::{Container, ObjectContainer};
+    /// # use nalfecs::Container;
     /// # pub struct Position(pub f32);
-    /// # #[nalfecs::object(container_name = "BallContainer")]
+    /// # #[nalfecs::object]
     /// # pub struct Ball { position: Position }
-    /// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+    /// # let container = Container::builder().with::<Ball>().build();
     /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     /// let removals = container.subscribe_to_removals(&positions);
     ///
@@ -1093,8 +1094,10 @@ impl Container {
 
     /// Tries to apply the committed operations of the object containers at
     /// `positions`, before a view of them is locked: not while it takes its
-    /// locks, so the destructors of the removed components run while this
-    /// thread holds no lock, and the detection of deadlocks is on for them.
+    /// locks, so the destructors of the removed components do not run under
+    /// the new view's locks (nor under any lock, for [`Container::lock_view`],
+    /// which this thread calls holding no view), and the detection of
+    /// deadlocks is on for them.
     /// The operations of an object container that is not free stay
     /// committed; a later access applies them.
     #[track_caller]
@@ -1136,6 +1139,21 @@ impl Container {
     }
 }
 
+/// Lists the object containers, by type.
+impl std::fmt::Debug for Container {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let object_containers: Vec<&str> = self
+            .0
+            .object_containers
+            .iter()
+            .map(|container| container.type_name())
+            .collect();
+        f.debug_struct("Container")
+            .field("object_containers", &object_containers)
+            .finish_non_exhaustive()
+    }
+}
+
 fn as_any(container: &dyn ObjectContainer) -> &dyn Any {
     container
 }
@@ -1144,6 +1162,19 @@ fn as_any(container: &dyn ObjectContainer) -> &dyn Any {
 #[must_use]
 pub struct ContainerBuilder {
     object_containers: Vec<Box<dyn ObjectContainer>>,
+}
+
+impl std::fmt::Debug for ContainerBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let object_containers: Vec<&str> = self
+            .object_containers
+            .iter()
+            .map(|container| container.type_name())
+            .collect();
+        f.debug_struct("ContainerBuilder")
+            .field("object_containers", &object_containers)
+            .finish()
+    }
 }
 
 impl ContainerBuilder {

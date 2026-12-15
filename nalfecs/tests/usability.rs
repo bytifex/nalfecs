@@ -1,6 +1,6 @@
 //! The conveniences around the core API: building a `Container` by object
 //! type, default container names, one-shot component access, removing by
-//! index alone, and the exact length of `container_iter!`.
+//! index alone, the exact length of `container_iter!`, and `Debug`.
 //!
 //! Denies missing documentation, so the code `#[nalfecs::object]` generates
 //! for public objects is documented enough for crates that do.
@@ -213,4 +213,48 @@ fn container_iter_knows_its_length() {
         nalfecs::container_iter!(<added, Position>, &mut view).count(),
         8
     );
+}
+
+/// The public types can be printed, so structs holding them can derive
+/// `Debug`, and a view descriptor can be cloned.
+#[test]
+fn public_types_are_debug_and_descriptors_clone() {
+    #[derive(Debug)]
+    #[allow(dead_code, reason = "only printed")]
+    struct Game {
+        container: Container,
+        positions: nalfecs::ComponentViewDescriptor<nalfecs::component_list!(<Position>)>,
+    }
+
+    let container = container();
+    container.deferred(|deferred| {
+        deferred.add(unit(1, 10)).unwrap();
+    });
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let game = Game {
+        container: container.clone(),
+        positions: positions.clone(),
+    };
+    let printed = format!("{game:?}");
+    assert!(printed.contains("UnitContainer"), "{printed}");
+    assert!(printed.contains("read_only: true"), "{printed}");
+
+    let mut view = container.lock_view(&game.positions);
+    assert!(format!("{view:?}").contains("len: 1"));
+    // Units and crates both have positions; only a unit was added.
+    let parts: Vec<String> = view
+        .object_container_views_mut()
+        .map(|part| format!("{part:?}"))
+        .collect();
+    assert_eq!(parts.len(), 2);
+    assert!(
+        parts[0].contains("len: 1") && parts[1].contains("len: 0"),
+        "{parts:?}"
+    );
+    drop(view);
+
+    let removals = container.subscribe_to_removals(&positions);
+    assert!(format!("{removals:?}").contains("received: 0"));
+    container.deferred(|deferred| assert!(format!("{deferred:?}").contains("Deferred")));
+    assert!(format!("{:?}", Container::builder().with::<Unit>()).contains("UnitContainer"));
 }

@@ -37,6 +37,30 @@ pub struct ComponentViewDescriptor<L> {
     _list: PhantomData<fn() -> L>,
 }
 
+/// Not derived: that would require `L` to be `Clone`.
+impl<L> Clone for ComponentViewDescriptor<L> {
+    fn clone(&self) -> Self {
+        Self {
+            container_id: self.container_id,
+            read_only: self.read_only,
+            writes_tracked: self.writes_tracked,
+            view_descriptors: self.view_descriptors.clone(),
+            number_of_components: self.number_of_components,
+            _list: PhantomData,
+        }
+    }
+}
+
+impl<L> std::fmt::Debug for ComponentViewDescriptor<L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComponentViewDescriptor")
+            .field("components", &std::any::type_name::<L>())
+            .field("read_only", &self.read_only)
+            .field("object_types", &self.view_descriptors.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<L> ComponentViewDescriptor<L> {
     pub(crate) fn new(
         container_id: ContainerId,

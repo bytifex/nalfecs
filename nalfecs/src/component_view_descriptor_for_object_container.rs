@@ -13,6 +13,7 @@ pub(crate) type ComponentContainerAccess = (ComponentContainerId, ComponentAcces
 const INLINE_COMPONENTS: usize = 4;
 
 /// Which component containers of one object container a view locks.
+#[derive(Clone)]
 pub(crate) struct ComponentViewDescriptorForObjectContainer {
     /// One entry per component of the view, in view order: `None` for an
     /// optional component this object type does not have.

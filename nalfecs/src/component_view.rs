@@ -26,6 +26,17 @@ pub struct ComponentView<'a, L: AccessListTail> {
     _list: PhantomData<fn() -> L>,
 }
 
+impl<L: AccessListTail> std::fmt::Debug for ComponentView<'_, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComponentView")
+            .field("components", &std::any::type_name::<L>())
+            .field("object_types", &self.object_container_views.len())
+            .field("len", &self.len())
+            .field("since", &self.since)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a, L: AccessListTail> ComponentView<'a, L> {
     /// `change_tick` is the tick taken when the view was locked, if it
     /// writes a tracked component; otherwise it is taken when asked for.

@@ -142,6 +142,16 @@ pub struct ObjectContainerView<'a, L: AccessListTail> {
     _held_view: HeldView,
 }
 
+impl<L: AccessListTail> std::fmt::Debug for ObjectContainerView<'_, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObjectContainerView")
+            .field("object_container_index", &self.object_container_index)
+            .field("len", &self.len())
+            .field("since", &self.since)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     pub(crate) fn set_change_tick(&mut self, change_tick: Option<ChangeTick>) {
         self.change_tick.set(change_tick);
@@ -214,9 +224,9 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
         )
     }
 
-    /// The `index`-th component of the view (in view descriptor order), if
-    /// it is a `T` locked for reading. `None` also for an optional component
-    /// this object type does not have.
+    /// The `index`-th component of the view (in view descriptor order), for
+    /// reading, if it is a `T`, whether the view reads or writes it. `None`
+    /// also for an optional component this object type does not have.
     pub fn component_container<T: 'static>(&self, index: usize) -> Option<&ComponentContainer<T>> {
         L::any(&self.component_containers, index)?.downcast_ref()
     }
@@ -226,8 +236,8 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     ///
     /// # Panics
     ///
-    /// If the `index`-th component is not a `T` locked for reading, or is
-    /// an optional component this object type does not have.
+    /// If the `index`-th component is not a `T`, or is an optional
+    /// component this object type does not have.
     #[track_caller]
     pub fn expect_component_container<T: 'static>(&self, index: usize) -> &ComponentContainer<T> {
         self.component_container(index)

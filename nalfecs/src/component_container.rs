@@ -13,6 +13,7 @@ use crate::{
 /// object's component last changed (see [`ChangeTick`]).
 ///
 /// [`ObjectContainerView::object_indices`]: crate::ObjectContainerView::object_indices
+#[derive(Debug)]
 pub struct ComponentContainer<T> {
     components: Vec<T>,
     /// When each component last changed, if they are tracked. Same order
@@ -149,6 +150,7 @@ impl<T> ComponentContainer<T> {
 ///
 /// [`ComponentContainerSplitter::untracked`]: crate::ComponentContainerSplitter::untracked
 /// [`ComponentContainerSplitter::tracked`]: crate::ComponentContainerSplitter::tracked
+#[derive(Debug)]
 pub struct ComponentContainerMut<'a, T>(&'a mut ComponentContainer<T>);
 
 impl<'a, T> ComponentContainerMut<'a, T> {

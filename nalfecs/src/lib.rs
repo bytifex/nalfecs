@@ -63,29 +63,26 @@
 //! other, `'static`, `Send` and `Sync`.
 //!
 //! Generic objects are supported: every instantiation is its own object
-//! type with its own container, so `BoxContainer<u32>` and
-//! `BoxContainer<f32>` can both be in a [`Container`]. Lifetime parameters
+//! type with its own container, so `LabelContainer<String>` and
+//! `LabelContainer<u32>` can both be in a [`Container`]. Lifetime parameters
 //! are not, because components must be `'static`.
 //!
 //! ```
-//! use nalfecs::{Container, ObjectContainer};
+//! use nalfecs::Container;
 //!
 //! pub struct Position(pub f32);
 //!
 //! // `Label<String>` and `Label<u32>` are two object types.
-//! #[nalfecs::object(container_name = "LabelContainer")]
+//! #[nalfecs::object]
 //! pub struct Label<T> {
 //!     position: Position,
 //!     text: T,
 //! }
 //!
-//! let container = Container::new([
-//!     Box::new(LabelContainer::<String>::new()) as Box<dyn ObjectContainer>,
-//!     Box::new(LabelContainer::<u32>::new()) as Box<dyn ObjectContainer>,
-//! ]);
+//! let container = Container::builder().with::<Label<String>>().with::<Label<u32>>().build();
 //! container.deferred(|deferred| {
-//!     let _ = deferred.add(Label { position: Position(0.0), text: "start".to_owned() });
-//!     let _ = deferred.add(Label { position: Position(1.0), text: 42u32 });
+//!     deferred.add(Label { position: Position(0.0), text: "start".to_owned() }).unwrap();
+//!     deferred.add(Label { position: Position(1.0), text: 42u32 }).unwrap();
 //! });
 //!
 //! // Both object types have a `Position`; only one has `u32` components.
@@ -113,14 +110,14 @@
 //! iterating a view:
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! # pub struct Health(pub i32);
-//! # #[nalfecs::object(container_name = "EnemyContainer")]
+//! # #[nalfecs::object]
 //! # pub struct Enemy { health: Health }
-//! # let container = Container::new([Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>]);
+//! # let container = Container::builder().with::<Enemy>().build();
 //! # container.deferred(|deferred| {
-//! #     let _ = deferred.add(Enemy { health: Health(0) });
-//! #     let _ = deferred.add(Enemy { health: Health(5) });
+//! #     deferred.add(Enemy { health: Health(0) }).unwrap();
+//! #     deferred.add(Enemy { health: Health(5) }).unwrap();
 //! # });
 //! let health = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 //! container.deferred(|deferred| {
@@ -161,12 +158,12 @@
 //! does not match the view's is a compile error.
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! # pub struct Position(pub f32);
 //! # pub struct Velocity(pub f32);
-//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # #[nalfecs::object]
 //! # pub struct Ball { position: Position, velocity: Velocity }
-//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! # let container = Container::builder().with::<Ball>().build();
 //! let ball = container.deferred(|deferred| {
 //!     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap()
 //! });
@@ -207,24 +204,21 @@
 //! for it, `None` for those objects:
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! pub struct Position(pub f32);
 //! pub struct Velocity(pub f32);
 //!
-//! #[nalfecs::object(container_name = "BallContainer")]
+//! #[nalfecs::object]
 //! pub struct Ball { position: Position, velocity: Velocity }
 //!
 //! // Walls do not move.
-//! #[nalfecs::object(container_name = "WallContainer")]
+//! #[nalfecs::object]
 //! pub struct Wall { position: Position }
 //!
-//! # let container = Container::new([
-//! #     Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
-//! #     Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
-//! # ]);
+//! # let container = Container::builder().with::<Ball>().with::<Wall>().build();
 //! # container.deferred(|deferred| {
-//! #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
-//! #     let _ = deferred.add(Wall { position: Position(5.0) });
+//! #     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
+//! #     deferred.add(Wall { position: Position(5.0) }).unwrap();
 //! # });
 //! let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position, ?Velocity>));
 //! let mut view = container.lock_view(&positions);
@@ -249,19 +243,19 @@
 //! [`ComponentView::change_tick`] of each view and pass it next time:
 //!
 //! ```
-//! # use nalfecs::{ChangeTick, Container, ObjectContainer};
+//! # use nalfecs::{ChangeTick, Container};
 //! pub struct Position(pub f32);
 //! pub struct Sprite(pub u32);
 //!
-//! #[nalfecs::object(container_name = "BallContainer")]
+//! #[nalfecs::object]
 //! pub struct Ball {
 //!     #[track_changes]
 //!     position: Position,
 //!     sprite: Sprite,
 //! }
-//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! # let container = Container::builder().with::<Ball>().build();
 //! # container.deferred(|deferred| {
-//! #     let _ = deferred.add(Ball { position: Position(0.0), sprite: Sprite(0) });
+//! #     deferred.add(Ball { position: Position(0.0), sprite: Sprite(0) }).unwrap();
 //! # });
 //!
 //! // Moves the balls. A tracked component is written through `change()` or
@@ -295,18 +289,18 @@
 //!   yielded.
 //!
 //!   ```
-//!   # use nalfecs::{ChangeTick, Container, ObjectContainer};
+//!   # use nalfecs::{ChangeTick, Container};
 //!   # pub struct Position(pub f32);
-//!   # #[nalfecs::object(container_name = "BallContainer")]
+//!   # #[nalfecs::object]
 //!   # pub struct Ball { position: Position }
-//!   # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//!   # let container = Container::builder().with::<Ball>().build();
 //!   // Sets up each new ball once: `added` selects the balls added since the
 //!   // last look.
 //!   let new_balls = container.view_descriptor(nalfecs::type_descriptors!(<added, Position>));
 //!   let mut last_look = ChangeTick::START;
 //!
 //!   container.deferred(|deferred| {
-//!       let _ = deferred.add(Ball { position: Position(0.0) });
+//!       deferred.add(Ball { position: Position(0.0) }).unwrap();
 //!   });
 //!   let mut view = container.lock_view(&new_balls).with_since(last_look);
 //!   assert_eq!(nalfecs::container_iter!(<added, Position>, &mut view).count(), 1);
@@ -348,11 +342,11 @@
 //! the subscription.
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! # pub struct Position(pub f32);
-//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # #[nalfecs::object]
 //! # pub struct Ball { position: Position }
-//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! # let container = Container::builder().with::<Ball>().build();
 //! let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
 //! let mut removals = container.subscribe_to_removals(&positions);
 //!
@@ -387,11 +381,11 @@
 //! them.
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! # pub struct Position(pub f32);
-//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # #[nalfecs::object]
 //! # pub struct Ball { position: Position }
-//! let new_container = || Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! let new_container = || Container::builder().with::<Ball>().build();
 //! let container = new_container();
 //! let add = |at: f32| container.deferred(|deferred| deferred.add(Ball { position: Position(at) }).unwrap());
 //!
@@ -441,12 +435,12 @@
 //! without blocking the executor.
 //!
 //! ```
-//! # use nalfecs::{Container, ObjectContainer};
+//! # use nalfecs::Container;
 //! # pub struct Position(pub f32);
 //! # pub struct Velocity(pub f32);
-//! # #[nalfecs::object(container_name = "BallContainer")]
+//! # #[nalfecs::object]
 //! # pub struct Ball { position: Position, velocity: Velocity }
-//! # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! # let container = Container::builder().with::<Ball>().build();
 //! let ball = || Ball { position: Position(0.0), velocity: Velocity(1.0) };
 //! let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 //!
@@ -462,7 +456,7 @@
 //!     });
 //!     scope.spawn(|| {
 //!         container.deferred(|deferred| {
-//!             let _ = deferred.add(ball());
+//!             deferred.add(ball()).unwrap();
 //!         });
 //!     });
 //! });
@@ -474,7 +468,7 @@
 //!     async move {
 //!         container
 //!             .deferred_async(async |deferred| {
-//!                 let _ = deferred.add(ball());
+//!                 deferred.add(ball()).unwrap();
 //!                 tokio::task::yield_now().await;
 //!             })
 //!             .await;
@@ -540,15 +534,15 @@ pub use missing_container_for_object_type::{MissingContainerForObjectType, Objec
 /// Generates, next to the struct:
 /// - the object container type (`BallContainer` for `Ball`), with the
 ///   struct's visibility and generic parameters, and a `new()` function.
-///   [`Container::builder`] makes it from the struct's name, or hand it to
-///   [`Container::new`].
+///   [`Container::builder`] makes it from the object type
+///   (`.with::<Ball>()`), or hand it to [`Container::new`].
 /// - an [`Object`] implementation for the struct.
 ///
 /// # Arguments
 ///
-/// - `container_name = "BallContainer"`, or `container_name = BallContainer`
-///   (optional): the name of the generated container type. Without it,
-///   the struct's name followed by `Container`, like `BallContainer` for
+/// - `container_name = "Balls"`, or `container_name = Balls` (optional):
+///   another name for the generated container type. Without it, the
+///   struct's name followed by `Container`, like `BallContainer` for
 ///   `Ball`.
 /// - `debug`: prints the generated code while compiling.
 ///
@@ -561,7 +555,7 @@ pub use missing_container_for_object_type::{MissingContainerForObjectType, Objec
 /// pub struct Position(pub f32);
 /// pub struct Velocity(pub f32);
 ///
-/// #[nalfecs::object(container_name = "BallContainer")]
+/// #[nalfecs::object]
 /// pub struct Ball {
 ///     position: Position,
 ///     velocity: Velocity,
@@ -614,11 +608,9 @@ pub use view_descriptors::ViewDescriptors;
 /// ```
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = nalfecs::Container::new([
-/// #     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
-/// # ]);
+/// # let container = nalfecs::Container::builder().with::<Ball>().build();
 /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<
 ///     mut Position,
 ///     Velocity,
@@ -644,12 +636,12 @@ pub use nalfecs_macros::type_descriptors;
 /// check aliases.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// type Movement = nalfecs::component_list!(<mut Position, Velocity>);
 ///
 /// fn movement(view: &mut nalfecs::ComponentView<'_, Movement>) {
@@ -681,14 +673,14 @@ pub use nalfecs_macros::component_list;
 /// the change.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// # container.deferred(|deferred| {
-/// #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
+/// #     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
 /// # });
 /// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 /// let mut view = container.lock_view(&view_desc);
@@ -709,14 +701,14 @@ pub use nalfecs_macros::component_list;
 /// [`Container::lock_view`] there, and pass them.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// # container.deferred(|deferred| {
-/// #     let _ = deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) });
+/// #     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
 /// # });
 /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 /// for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, movement, container) {
@@ -736,12 +728,12 @@ pub use nalfecs_macros::component_list;
 /// [`object_container_iter!`] is as fast as `for_each`.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// # let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
 /// nalfecs::container_iter!(<mut Position, Velocity>, view_desc, container).for_each(
 ///     |(_index, position, velocity)| position.0 += velocity.0,
@@ -766,12 +758,12 @@ pub use nalfecs_macros::container_iter;
 /// objects to iterate.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// let ball = container.deferred(|deferred| {
 ///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(0.0) }).unwrap()
 /// });
@@ -800,11 +792,11 @@ pub use nalfecs_macros::container_get;
 /// view's [`ObjectContainerView::since`] tick.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position }
-/// # let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+/// # let container = Container::builder().with::<Ball>().build();
 /// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
 /// let mut view = container.lock_view(&view_desc);
 /// for object_container_view in view.object_container_views_mut() {
@@ -836,17 +828,14 @@ pub use nalfecs_macros::object_container_iter;
 /// `added` are compile errors.
 ///
 /// ```
-/// # use nalfecs::{Container, ObjectContainer};
+/// # use nalfecs::Container;
 /// # pub struct Position(pub f32);
 /// # pub struct Velocity(pub f32);
-/// # #[nalfecs::object(container_name = "BallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Ball { position: Position, velocity: Velocity }
-/// # #[nalfecs::object(container_name = "WallContainer")]
+/// # #[nalfecs::object]
 /// # pub struct Wall { position: Position }
-/// # let container = Container::new([
-/// #     Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
-/// #     Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
-/// # ]);
+/// # let container = Container::builder().with::<Ball>().with::<Wall>().build();
 /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
 /// let mut removals = container.subscribe_to_removals(&positions);
 /// let (ball, wall) = container.deferred(|deferred| {
