@@ -45,6 +45,12 @@ same ones) at the same time.
   every removed object it covers, shared between the subscribers and dropped
   once all of them are done with it; `drain()` or `recv().await`, and
   `removed_iter!(<Position, ?Velocity>, &removed)` reads them like a view.
+- **Fixed object types, on purpose.** An object's components are the fields
+  of its struct: unlike in an ECS, they are not added to or removed from a
+  single object at runtime. In exchange, every component of an object type
+  stays in one dense array, with no archetype moves. To change what an
+  object has, replace it with an object of another type, or use an `Option`
+  field.
 - **Generic objects.** `Ball<T>` works; each instantiation is its own object
   type.
 

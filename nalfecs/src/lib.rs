@@ -62,6 +62,15 @@
 //! ([`Container::builder`]). The component types of an object must be different from each
 //! other, `'static`, `Send` and `Sync`.
 //!
+//! An object's components are fixed by its type, on purpose: unlike in an
+//! ECS, components are not added to or removed from a single object at
+//! runtime. Knowing every object type's components up front is what keeps
+//! each component in one dense array per object type, with no archetype
+//! moves. An object that would gain or lose a component is a different
+//! object type: remove it and add the other one, or model what varies as
+//! an `Option` field, or as another object type that refers to it by its
+//! [`ObjectIndex`].
+//!
 //! Generic objects are supported: every instantiation is its own object
 //! type with its own container, so `LabelContainer<String>` and
 //! `LabelContainer<u32>` can both be in a [`Container`]. Lifetime parameters
