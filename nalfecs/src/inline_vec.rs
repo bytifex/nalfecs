@@ -1,16 +1,16 @@
-//! A vector that keeps its first `N` items inline: views use it for their
-//! parts and their lock guards, so that locking a view of a few object
-//! types and components allocates nothing.
+//! A vector that keeps up to `N` items inline: views use it for their parts
+//! and their lock guards, so that locking a view of one object type with a
+//! few components allocates nothing.
 
-/// The items of an [`InlineVec`], in order.
-pub(crate) type IterMut<'s, T> =
-    std::iter::Chain<std::slice::IterMut<'s, T>, std::slice::IterMut<'s, T>>;
-
-/// The first `N` items are kept inline, the others in a `Vec`. Unused inline
-/// slots hold `T::default()`, which keeps it free of `unsafe`.
+/// Up to `N` items are kept inline; once there are more, all of them are
+/// moved to a `Vec`. Either way they are one slice, which iterates as fast
+/// as a `Vec`'s. Unused inline slots hold `T::default()`, which keeps it free
+/// of `unsafe`.
 pub(crate) struct InlineVec<T, const N: usize> {
-    len: usize,
+    /// The number of inline items; unused once the items are in `spilled`.
+    inline_len: usize,
     inline: [T; N],
+    /// Every item, once there were more than `N`.
     spilled: Vec<T>,
 }
 
@@ -18,7 +18,7 @@ impl<T: Default, const N: usize> InlineVec<T, N> {
     #[inline]
     pub(crate) fn new() -> Self {
         Self {
-            len: 0,
+            inline_len: 0,
             inline: std::array::from_fn(|_| T::default()),
             spilled: Vec::new(),
         }
@@ -26,48 +26,65 @@ impl<T: Default, const N: usize> InlineVec<T, N> {
 
     #[inline]
     pub(crate) fn push(&mut self, item: T) {
-        if self.len < N {
-            self.inline[self.len] = item;
-        } else {
+        if !self.spilled.is_empty() {
             self.spilled.push(item);
-        }
-        self.len += 1;
-    }
-
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<&T> {
-        if index >= self.len {
-            None
-        } else if index < N {
-            Some(&self.inline[index])
+        } else if self.inline_len < N {
+            self.inline[self.inline_len] = item;
+            self.inline_len += 1;
         } else {
-            self.spilled.get(index - N)
+            self.spill(item);
         }
     }
 
+    /// Moves every item to `spilled`, then adds `item`.
+    #[cold]
+    fn spill(&mut self, item: T) {
+        let mut spilled = Vec::with_capacity(N * 2);
+        spilled.extend(self.inline.iter_mut().map(std::mem::take));
+        spilled.push(item);
+        self.spilled = spilled;
+        self.inline_len = 0;
+    }
+
+    /// The items, in order.
     #[inline]
-    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        if index >= self.len {
-            None
-        } else if index < N {
-            Some(&mut self.inline[index])
+    pub(crate) fn as_slice(&self) -> &[T] {
+        if self.spilled.is_empty() {
+            &self.inline[..self.inline_len]
         } else {
-            self.spilled.get_mut(index - N)
+            &self.spilled
         }
     }
 
     /// The items, in order.
     #[inline]
-    pub(crate) fn iter_mut(&mut self) -> IterMut<'_, T> {
-        let inline = self.len.min(N);
-        self.inline[..inline]
-            .iter_mut()
-            .chain(self.spilled.iter_mut())
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        if self.spilled.is_empty() {
+            &mut self.inline[..self.inline_len]
+        } else {
+            &mut self.spilled
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, index: usize) -> Option<&T> {
+        self.as_slice().get(index)
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.as_mut_slice().get_mut(index)
+    }
+
+    /// The items, in order.
+    #[inline]
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.as_mut_slice().iter_mut()
     }
 }
 
@@ -87,21 +104,21 @@ mod tests {
     use super::InlineVec;
 
     #[test]
-    fn keeps_the_first_items_inline_and_the_others_in_order() {
+    fn keeps_every_item_in_order_when_it_outgrows_its_inline_slots() {
         let mut vec: InlineVec<u32, 2> = (1..=5).collect();
         assert_eq!(vec.len(), 5);
         assert_eq!(vec.get(0), Some(&1));
         assert_eq!(vec.get(4), Some(&5));
         assert_eq!(vec.get(5), None);
         *vec.get_mut(3).unwrap() = 40;
-        let items: Vec<u32> = vec.iter_mut().map(|item| *item).collect();
-        assert_eq!(items, [1, 2, 3, 40, 5]);
+        assert_eq!(vec.as_slice(), [1, 2, 3, 40, 5]);
+        assert_eq!(vec.iter_mut().count(), 5);
     }
 
     #[test]
     fn short_ones_stay_inline() {
-        let mut vec: InlineVec<u32, 4> = (1..=2).collect();
+        let vec: InlineVec<u32, 4> = (1..=4).collect();
         assert!(vec.spilled.is_empty());
-        assert_eq!(vec.iter_mut().count(), 2);
+        assert_eq!(vec.as_slice(), [1, 2, 3, 4]);
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
     change_tick::ViewTick,
-    inline_vec::{self, InlineVec},
+    inline_vec::InlineVec,
     lock_tracking::HeldView,
 };
 
@@ -248,7 +248,7 @@ impl<'a, L> ObjectContainerView<'a, L> {
 /// [`ObjectContainerView`], one per component, in view descriptor order.
 pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
-    guards: std::iter::Enumerate<inline_vec::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
+    guards: std::iter::Enumerate<std::slice::IterMut<'b, Option<ComponentContainerGuard<'a>>>>,
     /// The tick of the view.
     change_tick: &'b ViewTick<'a>,
 }
