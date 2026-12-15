@@ -8,7 +8,7 @@ mod sealed {
 }
 
 /// What [`Container::lock_view`] locks: a reference to a view descriptor,
-/// whose view it returns, or a tuple of two or three, whose views it
+/// whose view it returns, or a tuple of two to twelve, whose views it
 /// returns as a tuple in the same order.
 pub trait ViewDescriptors: sealed::Sealed {
     /// The view, or the views in the order of the descriptors.
@@ -55,3 +55,12 @@ macro_rules! view_descriptor_tuples {
 
 view_descriptor_tuples!(A a parts_a, B b parts_b);
 view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g, H h parts_h);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g, H h parts_h, I i parts_i);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g, H h parts_h, I i parts_i, J j parts_j);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g, H h parts_h, I i parts_i, J j parts_j, K k parts_k);
+view_descriptor_tuples!(A a parts_a, B b parts_b, C c parts_c, D d parts_d, E e parts_e, F f parts_f, G g parts_g, H h parts_h, I i parts_i, J j parts_j, K k parts_k, L l parts_l);

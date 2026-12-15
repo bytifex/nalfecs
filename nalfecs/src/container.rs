@@ -279,7 +279,7 @@ impl Container {
     /// A thread can hold only one view at a time (see [`Container`]'s
     /// locking notes). To use several, such as iterating one object type
     /// while looking up objects of another, lock them together: pass a
-    /// tuple of two or three view descriptors, and get a tuple of their
+    /// tuple of two to twelve view descriptors, and get a tuple of their
     /// views. Their locks are taken together, in the order a single view
     /// takes its own, so this cannot deadlock either.
     ///

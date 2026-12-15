@@ -273,3 +273,20 @@ fn other_threads_wait_for_what_the_views_lock() {
     holder.join().unwrap();
     assert!(container.try_lock_view(&healths).is_ok());
 }
+
+/// Up to twelve views at once.
+#[test]
+fn twelve_views() {
+    let container = container();
+    let _ = battle(&container);
+    let p = container.view_descriptor(type_descriptors!(<Pos>));
+    let h = container.view_descriptor(type_descriptors!(<mut Health>));
+    let l = container.view_descriptor(type_descriptors!(<mut Label>));
+    let (mut p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, mut h, mut l) =
+        container.lock_view((&p, &p, &p, &p, &p, &p, &p, &p, &p, &p, &h, &l));
+    assert_eq!(nalfecs::container_iter!(<Pos>, &mut p1).count(), 5);
+    nalfecs::container_iter!(<mut Health>, &mut h).for_each(|(_, health)| health.0 = 3);
+    assert_eq!(nalfecs::container_iter!(<mut Label>, &mut l).count(), 0);
+    drop((p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, h, l));
+    assert_eq!(healths(&container), [3, 3]);
+}
