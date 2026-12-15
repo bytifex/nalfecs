@@ -28,7 +28,7 @@
 
 use std::time::{Duration, Instant};
 
-use nalfecs::{Container, ObjectContainer, ObjectIndex};
+use nalfecs::{Container, ObjectIndex};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Position {
@@ -53,7 +53,7 @@ pub struct Damage(pub i32);
 /// Frames until the projectile fizzles out.
 pub struct Lifetime(pub u32);
 
-#[nalfecs::object(container_name = "UnitContainer")]
+#[nalfecs::object]
 pub struct Unit {
     position: Position,
     velocity: Velocity,
@@ -63,7 +63,7 @@ pub struct Unit {
     target: Target,
 }
 
-#[nalfecs::object(container_name = "ProjectileContainer")]
+#[nalfecs::object]
 pub struct Projectile {
     position: Position,
     velocity: Velocity,
@@ -162,10 +162,10 @@ struct Timings {
 }
 
 fn run(lookups: Lookups) {
-    let container = Container::new([
-        Box::new(UnitContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(ProjectileContainer::new()) as Box<dyn ObjectContainer>,
-    ]);
+    let container = Container::builder()
+        .with::<Unit>()
+        .with::<Projectile>()
+        .build();
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     container.deferred(|deferred| {
         for team in 0..2 {

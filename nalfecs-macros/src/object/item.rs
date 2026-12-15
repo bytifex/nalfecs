@@ -1,5 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 
 /// The struct `#[nalfecs::object]` is applied to. Each field is a component.
 pub struct Item {
@@ -42,6 +43,12 @@ impl syn::parse::Parse for Item {
 }
 
 impl Item {
+    /// `BallContainer` for `Ball`, spanned like the struct's name.
+    pub fn default_container_name(&self) -> syn::Ident {
+        let name = &self.item.ident;
+        syn::Ident::new(&format!("{}Container", name.unraw()), name.span())
+    }
+
     /// The struct itself, its object container, and the trait implementations
     /// connecting them to nalfecs.
     pub fn to_tokens(&self, krate: &TokenStream, container_name: &syn::Ident) -> TokenStream {

@@ -1,13 +1,14 @@
 use crate::object::arg::{Arg, ArgKind};
 
 pub struct Args {
-    container_name: syn::Ident,
+    container_name: Option<syn::Ident>,
     debug: bool,
 }
 
 impl Args {
-    pub fn container_name(&self) -> &syn::Ident {
-        &self.container_name
+    /// The name given with `container_name`, if any.
+    pub fn container_name(&self) -> Option<&syn::Ident> {
+        self.container_name.as_ref()
     }
 
     pub fn debug(&self) -> bool {
@@ -17,7 +18,6 @@ impl Args {
 
 impl syn::parse::Parse for Args {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        let span = input.span();
         let args = syn::punctuated::Punctuated::<Arg, syn::Token![,]>::parse_terminated(input)?;
 
         // checking for mutual exclusions
@@ -46,8 +46,7 @@ impl syn::parse::Parse for Args {
 
         Ok(Self {
             debug,
-            container_name: container_name
-                .ok_or_else(|| syn::Error::new(span, "missing argument = `container_name`"))?,
+            container_name,
         })
     }
 }

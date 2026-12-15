@@ -47,7 +47,8 @@ use crate::{
 /// Ending a scope, queuing with [`Deferred`] and [`Container::try_lock_view`]
 /// never wait.
 ///
-/// Clones share the same objects.
+/// Make one with [`Container::builder`], or [`Container::new`]. Clones
+/// share the same objects.
 #[derive(Clone)]
 pub struct Container(Arc<Inner>);
 
@@ -66,7 +67,20 @@ struct Inner {
 
 impl Container {
     /// A container of the given object containers, one for each object type
-    /// it stores.
+    /// it stores. [`Container::builder`] names the object types instead.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, ObjectContainer};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ball { position: Position }
+    /// # #[nalfecs::object]
+    /// # pub struct Wall { position: Position }
+    /// let container = Container::new([
+    ///     Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
+    ///     Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
+    /// ]);
+    /// ```
     ///
     /// # Panics
     ///
@@ -168,6 +182,25 @@ impl Container {
         as_any(self.object_container_at(position))
             .downcast_ref::<T::Container>()
             .expect("the object container at this position stores `T`")
+    }
+
+    /// A container that stores objects of each of the object types `with`
+    /// names:
+    ///
+    /// ```
+    /// # pub struct Position(pub f32);
+    /// #[nalfecs::object]
+    /// pub struct Ball { position: Position }
+    ///
+    /// #[nalfecs::object]
+    /// pub struct Wall { position: Position }
+    ///
+    /// let container = nalfecs::Container::builder().with::<Ball>().with::<Wall>().build();
+    /// ```
+    pub fn builder() -> ContainerBuilder {
+        ContainerBuilder {
+            object_containers: Vec::new(),
+        }
     }
 
     /// The object container of the `T` object at `index`, if `index` was
@@ -1008,4 +1041,34 @@ impl Container {
 
 fn as_any(container: &dyn ObjectContainer) -> &dyn Any {
     container
+}
+
+/// Builds a [`Container`]: see [`Container::builder`].
+#[must_use]
+pub struct ContainerBuilder {
+    object_containers: Vec<Box<dyn ObjectContainer>>,
+}
+
+impl ContainerBuilder {
+    /// Also stores `T` objects, in a new object container.
+    pub fn with<T>(mut self) -> Self
+    where
+        T: Object + 'static,
+        T::Container: Default,
+    {
+        self.object_containers
+            .push(Box::new(T::Container::default()));
+        self
+    }
+
+    /// The container.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Container::new`]: if an object type is given twice, or a
+    /// generic object has two components of the same type.
+    #[track_caller]
+    pub fn build(self) -> Container {
+        Container::new(self.object_containers)
+    }
 }

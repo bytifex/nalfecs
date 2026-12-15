@@ -10,20 +10,20 @@
 //! # Example
 //!
 //! ```
-//! use nalfecs::{Container, ObjectContainer};
+//! use nalfecs::Container;
 //!
 //! pub struct Position(pub f32);
 //! pub struct Velocity(pub f32);
 //!
 //! // Generates `BallContainer`, which stores the components of `Ball`s.
-//! #[nalfecs::object(container_name = "BallContainer")]
+//! #[nalfecs::object]
 //! pub struct Ball {
 //!     position: Position,
 //!     velocity: Velocity,
 //! }
 //!
-//! // A `Container` holds one object container for each object type.
-//! let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+//! // A `Container` stores the objects of the object types it is built with.
+//! let container = Container::builder().with::<Ball>().build();
 //!
 //! // Objects are added (and removed) in a deferred scope, and appear when
 //! // it ends.
@@ -54,10 +54,12 @@
 //!
 //! # Objects
 //!
-//! [`#[nalfecs::object]`](object) is applied to a struct with named fields;
-//! each field is a component. It generates an object container type (named
-//! by `container_name`) storing the objects, and implements [`Object`] for
-//! the struct. The component types of an object must be different from each
+//! [`#[nalfecs::object]`](object) is applied to a struct with named
+//! fields; each field is a component. It generates an object container type
+//! storing the objects (`BallContainer` for `Ball`, or the name given with
+//! `container_name`), and implements [`Object`] for the struct. A
+//! [`Container`] is built with the object types it stores
+//! ([`Container::builder`]). The component types of an object must be different from each
 //! other, `'static`, `Send` and `Sync`.
 //!
 //! Generic objects are supported: every instantiation is its own object
@@ -532,15 +534,18 @@ pub use missing_container_for_object_type::{MissingContainerForObjectType, Objec
 /// Makes a struct an object: each of its named fields is a component.
 ///
 /// Generates, next to the struct:
-/// - the object container type named by `container_name`, with the struct's
-///   visibility and generic parameters, and a `new()` function. Hand it to
+/// - the object container type (`BallContainer` for `Ball`), with the
+///   struct's visibility and generic parameters, and a `new()` function.
+///   [`Container::builder`] makes it from the struct's name, or hand it to
 ///   [`Container::new`].
 /// - an [`Object`] implementation for the struct.
 ///
 /// # Arguments
 ///
 /// - `container_name = "BallContainer"`, or `container_name = BallContainer`
-///   (required): the name of the generated container type.
+///   (optional): the name of the generated container type. Without it,
+///   the struct's name followed by `Container`, like `BallContainer` for
+///   `Ball`.
 /// - `debug`: prints the generated code while compiling.
 ///
 /// Mark a field `#[track_changes]` to record when each object's component
@@ -558,18 +563,19 @@ pub use missing_container_for_object_type::{MissingContainerForObjectType, Objec
 ///     velocity: Velocity,
 /// }
 ///
-/// // Generic objects: each instantiation is its own object type.
-/// #[nalfecs::object(container_name = "MarkerContainer")]
+/// // Generic objects: each instantiation is its own object type. Its
+/// // container is `MarkerContainer<T>`.
+/// #[nalfecs::object]
 /// pub struct Marker<T> {
 ///     position: Position,
 ///     label: T,
 /// }
 ///
-/// let container = nalfecs::Container::new([
-///     Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>,
-///     Box::new(MarkerContainer::<&'static str>::new()) as Box<dyn nalfecs::ObjectContainer>,
-///     Box::new(MarkerContainer::<u32>::new()) as Box<dyn nalfecs::ObjectContainer>,
-/// ]);
+/// let container = nalfecs::Container::builder()
+///     .with::<Ball>()
+///     .with::<Marker<&'static str>>()
+///     .with::<Marker<u32>>()
+///     .build();
 /// ```
 ///
 /// # Compile errors

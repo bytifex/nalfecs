@@ -49,20 +49,20 @@ same ones) at the same time.
 ## Example
 
 ```rust
-use nalfecs::{Container, ObjectContainer};
+use nalfecs::Container;
 
 pub struct Position(pub f32);
 pub struct Velocity(pub f32);
 
 // Generates `BallContainer`, which stores the components of `Ball`s.
-#[nalfecs::object(container_name = "BallContainer")]
+#[nalfecs::object]
 pub struct Ball {
     position: Position,
     velocity: Velocity,
 }
 
-// A `Container` holds one object container for each object type.
-let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
+// A `Container` stores the objects of the object types it is built with.
+let container = Container::builder().with::<Ball>().build();
 
 // Objects are added (and removed) in a deferred scope, and appear when it ends.
 let ball = container.deferred(|deferred| {
@@ -94,16 +94,16 @@ Objects can also be removed while iterating: the removal is queued, and applied
 when the scope ends if the view is dropped by then, so lock it inside the scope:
 
 ```rust
-use nalfecs::{Container, ObjectContainer};
+use nalfecs::Container;
 
 pub struct Health(pub i32);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     health: Health,
 }
 
-let container = Container::new([Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>]);
+let container = Container::builder().with::<Enemy>().build();
 container.deferred(|deferred| {
     let _ = deferred.add(Enemy { health: Health(0) });
     let _ = deferred.add(Enemy { health: Health(5) });

@@ -12,6 +12,11 @@ The first release.
 
 - Structure-of-arrays storage: `#[nalfecs::object]` stores each field of a
   struct (a component) in its own dense array, generic objects included.
+  The generated container is named after the struct (`BallContainer` for
+  `Ball`) unless `container_name` says otherwise.
+- `Container::builder().with::<Ball>().with::<Wall>().build()` makes a
+  container of the given object types; `Container::new` takes their
+  containers.
 - Object indices (`ObjectIndex`) stay valid while the object exists, and
   find nothing once it is removed, even if its slot is reused.
 
