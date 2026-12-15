@@ -6,7 +6,7 @@ use crate::{
     __private::{
         ChangeTicks, ComponentAccessType, ComponentContainerGuard, ComponentContainerId,
         LocalOperations, LockMode, ObjectIndices, ObjectPositions, PendingQueue,
-        RemovalSubscribers, Token,
+        RemovalSubscribers, Token, Tries,
     },
     Object, ObjectIndexInObjectContainer, WouldBlock,
 };
@@ -64,9 +64,12 @@ pub trait ObjectContainer: Any + Send + Sync {
     #[doc(hidden)]
     fn local_operations(&self, token: &Token) -> LocalOperations;
 
-    /// Applies the committed adds and removes in order. Fails only if `mode`
-    /// is [`LockMode::Try`] and a lock is held; the operations then stay
-    /// queued.
+    /// Applies the committed adds and removes in order. `Ok(true)` if there
+    /// were any, so it took every lock of the object type (and released
+    /// them by now), `Ok(false)` if there were none. Fails only if `mode` is
+    /// [`LockMode::Try`] and a lock is held; the operations then stay
+    /// queued. A try is serialized with `tries` until the locks are
+    /// released, before the removed components are dropped.
     #[doc(hidden)]
     fn apply_pending(
         &self,
@@ -74,7 +77,8 @@ pub trait ObjectContainer: Any + Send + Sync {
         mode: LockMode,
         change_ticks: &ChangeTicks,
         removals: &RemovalSubscribers,
-    ) -> Result<(), WouldBlock>;
+        tries: &Tries,
+    ) -> Result<bool, WouldBlock>;
 }
 
 /// Implemented by the container generated for the object `T`. Used as a

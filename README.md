@@ -30,7 +30,9 @@ same ones) at the same time.
   deadlock each other, and a thread that would deadlock itself panics instead.
 - **Async and web support.** Scopes end without waiting for locks or spawning
   threads, so `Container::deferred_async` never blocks the executor and works
-  in the browser.
+  in the browser. `Container::lock_view_async` waits for locks by yielding
+  to the executor, so tasks can hold views across `.await`s, even several
+  tasks on one thread.
 - **Stable indices.** An object's index stays valid while the object exists, and
   finds nothing once it is removed, even if its slot is reused.
 - **Optional components.** `<Position, ?Velocity>` covers every object with a

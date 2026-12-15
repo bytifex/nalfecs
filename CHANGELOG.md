@@ -35,6 +35,11 @@ The first release.
   looking up objects of another; a thread holds only one view otherwise.
   The views may cover the same object types, sharing their locks, unless
   one writes a component another one uses there.
+- `Container::lock_view_async` locks views in async code: it waits for
+  the locks by yielding to the executor, never by blocking the thread, so
+  tasks can hold views across `.await`s, even several tasks on one thread
+  (single-threaded executors, the web), where `lock_view` panics. It takes
+  one view descriptor, or a tuple of them; so does `try_lock_view`.
 - The macros take a view locked in their argument
   (`container_iter!(<A>, &mut container.lock_view(&desc))`): it lives as long
   as the statement using it.

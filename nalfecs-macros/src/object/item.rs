@@ -129,6 +129,8 @@ impl Item {
             publishing,
             requested,
             index,
+            tries,
+            serial,
         ] = [
             "container",
             "token",
@@ -145,6 +147,8 @@ impl Item {
             "publishing",
             "requested",
             "index",
+            "tries",
+            "serial",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -317,10 +321,13 @@ impl Item {
                         #mode: #private::LockMode,
                         #change_ticks: &#private::ChangeTicks,
                         #removals: &#private::RemovalSubscribers,
-                    ) -> #result<(), #krate::WouldBlock> {
+                        #tries: &#private::Tries,
+                    ) -> #result<bool, #krate::WouldBlock> {
                         if self.pending.is_empty() {
-                            return #result::Ok(());
+                            return #result::Ok(false);
                         }
+                        // Held until the locks are released (see `Tries`).
+                        let #serial = #tries.serialize(#mode);
                         let mut #locked = __NalfecsLocked::lock(self, #token, #mode).ok_or(#krate::WouldBlock)?;
                         // Taken once every lock is held (see `ChangeTick`).
                         let #tick = #change_ticks.next(#token);
@@ -331,6 +338,7 @@ impl Item {
                         // The subscribers and the destructors run without
                         // holding the locks.
                         ::core::mem::drop(#locked);
+                        ::core::mem::drop(#serial);
                         // Published first: a panicking destructor must not
                         // keep the subscribers from receiving the batch.
                         match #publishing {
@@ -338,7 +346,7 @@ impl Item {
                             #option::None => ::core::mem::drop(#removed.stored),
                         }
                         ::core::mem::drop(#removed.never_stored);
-                        #result::Ok(())
+                        #result::Ok(true)
                     }
                 }
 

@@ -17,6 +17,7 @@ fn main() {
     let mut view = container.lock_view(&desc);
     for part in view.object_container_views_mut() {
         let (_, (positions, ())) = part.split();
-        positions.as_mut_slice()[0].0 = 1.0;
+        // It derefs to the container only for reading.
+        let _: &mut nalfecs::ComponentContainer<Pos> = &mut *positions;
     }
 }

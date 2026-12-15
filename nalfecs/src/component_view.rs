@@ -1,8 +1,12 @@
 use std::marker::PhantomData;
 
 use crate::{
-    __private::ChangeTicks, ChangeTick, ObjectContainerIndex, ObjectContainerView,
-    change_tick::ViewTick, component_list::AccessListTail, inline_vec::InlineVec,
+    __private::ChangeTicks,
+    ChangeTick, ObjectContainerIndex, ObjectContainerView,
+    change_tick::ViewTick,
+    component_list::AccessListTail,
+    inline_vec::InlineVec,
+    lock_async::{NotifyOnDrop, Waiters},
 };
 
 /// The parts of a view, one per object type it covers. The first is kept
@@ -24,6 +28,9 @@ pub struct ComponentView<'a, L: AccessListTail> {
     change_tick: ViewTick<'a>,
     since: ChangeTick,
     _list: PhantomData<fn() -> L>,
+    /// Wakes the tasks waiting in `Container::lock_view_async`. Last, so
+    /// that it is dropped after the lock guards of `object_container_views`.
+    _notify: NotifyOnDrop<'a>,
 }
 
 impl<L: AccessListTail> std::fmt::Debug for ComponentView<'_, L> {
@@ -45,6 +52,7 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         number_of_components: usize,
         change_tick: Option<ChangeTick>,
         change_ticks: &'a ChangeTicks,
+        waiters: &'a Waiters,
     ) -> Self {
         for view in object_container_views.iter_mut() {
             view.set_change_tick(change_tick);
@@ -56,6 +64,7 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
             change_tick,
             since: ChangeTick::START,
             _list: PhantomData,
+            _notify: NotifyOnDrop(waiters),
         }
     }
 
@@ -118,7 +127,8 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         self.len() == 0
     }
 
-    /// The view's part in each object type that has all its components.
+    /// The view's part in each object type it covers: those that have all
+    /// its components, apart from the optional ones.
     #[inline]
     pub fn object_container_views_mut(
         &mut self,
@@ -126,7 +136,8 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         self.object_container_views.iter_mut()
     }
 
-    /// The view's part in one object type, if it has all the components.
+    /// The view's part in one object type, if the view covers it (see
+    /// [`ComponentView::object_container_views_mut`]).
     #[inline]
     pub fn object_container_view_mut(
         &mut self,

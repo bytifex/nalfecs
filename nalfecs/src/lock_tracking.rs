@@ -6,8 +6,8 @@
 //! own view or together with other threads. Those operations panic instead of
 //! risking a silent hang, in every build profile: the bookkeeping is a
 //! thread-local counter, negligible next to acquiring the locks. Deferred
-//! scopes and `try_lock_view` never wait for component locks, so they stay
-//! allowed.
+//! scopes, `try_lock_view` and `lock_view_async` never block on component
+//! locks, so they stay allowed.
 
 use std::cell::Cell;
 
@@ -74,7 +74,9 @@ pub fn assert_can_block_on_locks(operation: &str) {
         panic!(
             "nalfecs: {operation} while this thread holds a component view can deadlock. \
              Drop the view first, lock the views together \
-             (`container.lock_view((&a, &b))`), or use `Container::try_lock_view`."
+             (`container.lock_view((&a, &b))`), or use `Container::try_lock_view`. \
+             In async code, the view may be held by another task on this thread: \
+             use `Container::lock_view_async`."
         );
     }
 }

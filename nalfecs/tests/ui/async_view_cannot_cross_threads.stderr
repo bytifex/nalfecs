@@ -1,0 +1,71 @@
+error: future cannot be sent between threads safely
+  --> tests/ui/async_view_cannot_cross_threads.rs:17:5
+   |
+17 | /     spawn(async {
+18 | |         let view = container.lock_view_async(&desc).await;
+19 | |         std::future::ready(()).await;
+20 | |         drop(view);
+21 | |     });
+   | |______^ future created by async block is not `Send`
+   |
+   = help: within `{async block@$DIR/tests/ui/async_view_cannot_cross_threads.rs:17:11: 17:16}`, the trait `Send` is not implemented for `Rc<nalfecs::__private::parking_lot::lock_api::RwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, nalfecs::__private::ObjectPositions>>`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/async_view_cannot_cross_threads.rs:19:32
+   |
+18 |         let view = container.lock_view_async(&desc).await;
+   |             ---- has type `ComponentView<'_, (nalfecs::Read<Pos>, ())>` which is not `Send`
+19 |         std::future::ready(()).await;
+   |                                ^^^^^ await occurs here, with `view` maybe used later
+note: required by a bound in `spawn`
+  --> tests/ui/async_view_cannot_cross_threads.rs:12:35
+   |
+12 | fn spawn<F: std::future::Future + Send>(_task: F) {}
+   |                                   ^^^^ required by this bound in `spawn`
+
+error: future cannot be sent between threads safely
+  --> tests/ui/async_view_cannot_cross_threads.rs:17:5
+   |
+17 | /     spawn(async {
+18 | |         let view = container.lock_view_async(&desc).await;
+19 | |         std::future::ready(()).await;
+20 | |         drop(view);
+21 | |     });
+   | |______^ future created by async block is not `Send`
+   |
+   = help: within `{async block@$DIR/tests/ui/async_view_cannot_cross_threads.rs:17:11: 17:16}`, the trait `Send` is not implemented for `Rc<nalfecs::__private::parking_lot::lock_api::MappedRwLockReadGuard<'_, nalfecs::__private::parking_lot::RawRwLock, (dyn Any + 'static)>>`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/async_view_cannot_cross_threads.rs:19:32
+   |
+18 |         let view = container.lock_view_async(&desc).await;
+   |             ---- has type `ComponentView<'_, (nalfecs::Read<Pos>, ())>` which is not `Send`
+19 |         std::future::ready(()).await;
+   |                                ^^^^^ await occurs here, with `view` maybe used later
+note: required by a bound in `spawn`
+  --> tests/ui/async_view_cannot_cross_threads.rs:12:35
+   |
+12 | fn spawn<F: std::future::Future + Send>(_task: F) {}
+   |                                   ^^^^ required by this bound in `spawn`
+
+error: future cannot be sent between threads safely
+  --> tests/ui/async_view_cannot_cross_threads.rs:17:5
+   |
+17 | /     spawn(async {
+18 | |         let view = container.lock_view_async(&desc).await;
+19 | |         std::future::ready(()).await;
+20 | |         drop(view);
+21 | |     });
+   | |______^ future created by async block is not `Send`
+   |
+   = help: within `{async block@$DIR/tests/ui/async_view_cannot_cross_threads.rs:17:11: 17:16}`, the trait `Send` is not implemented for `*mut ()`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/async_view_cannot_cross_threads.rs:19:32
+   |
+18 |         let view = container.lock_view_async(&desc).await;
+   |             ---- has type `ComponentView<'_, (nalfecs::Read<Pos>, ())>` which is not `Send`
+19 |         std::future::ready(()).await;
+   |                                ^^^^^ await occurs here, with `view` maybe used later
+note: required by a bound in `spawn`
+  --> tests/ui/async_view_cannot_cross_threads.rs:12:35
+   |
+12 | fn spawn<F: std::future::Future + Send>(_task: F) {}
+   |                                   ^^^^ required by this bound in `spawn`

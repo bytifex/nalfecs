@@ -233,8 +233,10 @@ impl RemovalReceiver {
         RemovedObjects(std::mem::take(&mut self.queue.0.lock().removed))
     }
 
-    /// Waits for the next removed object. `None` once the `Container` is
-    /// gone (every handle to it dropped) and nothing is left to receive.
+    /// Waits for the next removed object. `None` once nothing is left to
+    /// receive and nothing more can come: the `Container` is gone (every
+    /// handle to it dropped), or the subscription's view descriptor covers
+    /// no object type (then right away).
     ///
     /// Takes `&mut self`: one task waits on a receiver at a time. Subscribe
     /// again for another task.

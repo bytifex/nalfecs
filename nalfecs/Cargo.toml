@@ -16,7 +16,7 @@ parking_lot.workspace = true
 nalfecs-macros.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 rand.workspace = true
 trybuild.workspace = true
 criterion.workspace = true

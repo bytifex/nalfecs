@@ -9,8 +9,8 @@ of nalfecs.
 > measurements, made `container_iter!(...).for_each(...)` call the loop body
 > directly. Before it, a body that looks up other objects made `for_each`
 > slower than a `for` loop, which is what the arrows workload below shows;
-> since then `for_each` is the fast way there too. The arrows numbers, and
-> the advice to iterate such loops with `for`, are not measured again yet.
+> since then `for_each` is the fast way there too. The arrows numbers are
+> not measured again yet.
 > The other workloads do not look up objects inside `for_each`.
 
 ## Method
@@ -72,14 +72,14 @@ cost.
 **Lookups by index are 1.3× faster in nalfecs, when one view or query is
 reused.**
 
-**Iterating while looking up is 1.6× faster in bevy_ecs in this workload,
-because of how nalfecs iterates.** The same 1000 lookups take about 5 µs in
-nalfecs inside a `for` loop over `container_iter!`, or part by part with
-`object_container_iter!`, which would make the two libraries about equal.
-Inside `container_iter!(...).for_each(...)` they take about 8.6 µs: with a
-lookup in the loop body, the compiler optimises `for_each` over the view's
-parts worse than a `for` loop, the opposite of plain iteration, where
-`for_each` is the faster one. Locking both views costs about 0.35 µs of it.
+**Iterating while looking up was 1.6× slower in nalfecs, as measured then
+(out of date, see the note at the top).** At the time, `for_each` over
+`container_iter!` called the loop body through a closure of the standard
+library, which kept a body that looks up other objects from being inlined:
+8.6 µs, against about 5 µs with a `for` loop or `object_container_iter!`,
+which would have made the two libraries about equal. Commit `00b8f24` made
+`for_each` call the body directly, which is meant to remove that cost; it is
+not measured again yet. Locking both views costs about 0.35 µs of it.
 
 **A view per lookup is not the same thing as `World::get`.** nalfecs takes
 the locks of the object type for every view, so that other threads can work
@@ -115,7 +115,7 @@ that stay valid; bevy_ecs changes the world directly, through `&mut World`.
 nalfecs is 2–10× faster at iterating and writing components that are not
 change-tracked, 1.6× faster at the change detection workload, and 1.3× faster
 at lookups through one view. bevy_ecs is 1.4× faster at adding and removing,
-1.6× faster at the arrows workload as nalfecs iterates it with `for_each`
-(about equal with a `for` loop), and much faster at single lookups, because
+1.6× faster at the arrows workload as measured then (before `00b8f24`, see
+the note at the top), and much faster at single lookups, because
 nalfecs locks for concurrent access where bevy_ecs relies on exclusive access
 to the world.

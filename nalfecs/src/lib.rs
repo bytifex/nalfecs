@@ -141,6 +141,8 @@
 //!   of them, until the returned [`ComponentView`] is dropped.
 //!   [`Container::lock_view_for_object`] only locks the object type of one
 //!   object, and [`Container::try_lock_view`] fails instead of waiting.
+//!   In async code, [`Container::lock_view_async`] waits without blocking
+//!   the thread.
 //! - [`container_iter!`] iterates every object of a view, with its index;
 //!   in hot loops, through `for_each` (see its Performance section).
 //!   [`container_get!`] gets one object by its index.
@@ -433,8 +435,12 @@
 //! `container.lock_view((&arrows, &enemies))`; or use
 //! [`Container::try_lock_view`], which never waits.
 //!
-//! In async code, [`Container::deferred_async`] ends its scope the same way,
-//! without blocking the executor.
+//! In async code, lock views with [`Container::lock_view_async`]: it waits
+//! for the locks by yielding to the executor, never by blocking the thread,
+//! so it works while other tasks hold views, even tasks on the same thread
+//! (on a single-threaded executor, and on the web), where
+//! [`Container::lock_view`] panics. [`Container::deferred_async`] ends its
+//! scope without blocking the executor either.
 //!
 //! ```
 //! # use nalfecs::Container;
@@ -503,6 +509,7 @@ mod component_view_descriptor_for_object_container;
 mod container;
 mod deferred;
 mod inline_vec;
+mod lock_async;
 mod lock_tracking;
 #[cfg(all(test, nalfecs_loom))]
 mod loom_tests;
@@ -530,6 +537,7 @@ pub use component_view::*;
 pub use component_view_descriptor::*;
 pub use container::*;
 pub use deferred::*;
+pub use lock_async::LockView;
 pub use missing_container_for_object_type::{MissingContainerForObjectType, ObjectNotAdded};
 /// Makes a struct an object: each of its named fields is a component.
 ///

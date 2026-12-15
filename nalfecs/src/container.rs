@@ -19,6 +19,7 @@ use crate::{
         ComponentContainerId, ComponentViewDescriptorForObjectContainer,
     },
     inline_vec::InlineVec,
+    lock_async::{LockView, Waiters},
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
     object_container_view::{ComponentContainerGuard, Guards, LockedPart, Objects},
@@ -41,12 +42,14 @@ use crate::{
 /// # Locking
 ///
 /// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
-/// [`Container::apply_pending`] wait for the component locks they need. Never
-/// do either while the same thread holds a view: that can deadlock, so it
-/// panics instead (in every build). To hold several views, lock them
-/// together: [`Container::lock_view`] takes a tuple of view descriptors.
-/// Ending a scope, queuing with [`Deferred`] and [`Container::try_lock_view`]
-/// never wait.
+/// [`Container::apply_pending`] wait for the component locks they need,
+/// blocking the thread. Never do either while the same thread holds a view:
+/// that can deadlock, so it panics instead (in every build). To hold several
+/// views, lock them together: [`Container::lock_view`] takes a tuple of view
+/// descriptors. Ending a scope, queuing with [`Deferred`] and
+/// [`Container::try_lock_view`] never wait, and
+/// [`Container::lock_view_async`] waits by yielding to the executor, never
+/// by blocking the thread.
 ///
 /// Make one with [`Container::builder`], or [`Container::new`]. Clones
 /// share the same objects.
@@ -64,6 +67,8 @@ struct Inner {
     change_ticks: ChangeTicks,
     /// The subscribers to the removals of each object container.
     removal_subscribers: Vec<RemovalSubscribers>,
+    /// The tasks waiting in `Container::lock_view_async`.
+    waiters: Waiters,
 }
 
 impl Container {
@@ -143,6 +148,7 @@ impl Container {
             tracked_components,
             change_ticks: ChangeTicks::default(),
             removal_subscribers,
+            waiters: Waiters::default(),
         }))
     }
 
@@ -398,34 +404,41 @@ impl Container {
     #[must_use]
     pub fn lock_view<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
         assert_can_block_on_locks("locking a component view");
-        view_descs.lock(self)
+        view_descs
+            .lock(self, LockMode::Wait)
+            .expect("waiting for locks always gets them")
     }
 
-    /// Locks the view of one descriptor, for [`Container::lock_view`].
+    /// Locks the view of one descriptor, for [`ViewDescriptors`]. `None` only
+    /// if `mode` is [`LockMode::Try`] and a lock is held.
     #[track_caller]
     pub(crate) fn lock_one_view<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
-    ) -> ComponentView<'_, L> {
+        mode: LockMode,
+    ) -> Option<ComponentView<'_, L>> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
         self.try_apply_pending_of(view_desc.positions());
-        let _acquisition = ViewAcquisition::start();
+        // Only waiting needs it, and it checks that no view is held.
+        let _acquisition = (mode == LockMode::Wait).then(ViewAcquisition::start);
+        // Held until the locks are released, if the try fails (see `Tries`).
+        let _serial = self.0.waiters.tries.serialize(mode);
 
         let views = view_desc
             .view_descriptors
             .iter()
             .map(|(index, desc)| {
-                self.lock_object_container(*index, desc, LockMode::Wait)
-                    .expect("waiting for locks always gets them")
-                    .into_view(&self.0.change_ticks)
+                self.lock_object_container(*index, desc, mode)
+                    .map(|part| part.into_view(&self.0.change_ticks))
             })
-            .collect();
-        self.view(views, view_desc)
+            .collect::<Option<_>>()?;
+        Some(self.view(views, view_desc))
     }
 
     /// Like [`Container::lock_view`], but fails instead of waiting for a
-    /// lock. Can be called while holding another view.
+    /// lock. Can be called while holding another view. Takes a view
+    /// descriptor, or a tuple of them, like [`Container::lock_view`].
     ///
     /// Committed operations are applied first, like for
     /// [`Container::lock_view`]; if this thread holds another view, the
@@ -433,33 +446,74 @@ impl Container {
     ///
     /// # Errors
     ///
-    /// [`WouldBlock`] if a lock the view needs is held, by another thread or
+    /// [`WouldBlock`] if a lock the views need is held, by another thread or
     /// by a view of this one, or if a thread is waiting to write it (a
     /// waiting writer goes first).
     ///
     /// # Panics
     ///
-    /// If the destructor of a component removed by a committed operation
-    /// panics.
+    /// - If one of the views writes a component that another one uses in
+    ///   the same object type.
+    /// - If the destructor of a component removed by a committed operation
+    ///   panics.
     #[track_caller]
-    pub fn try_lock_view<L: AccessList>(
+    pub fn try_lock_view<D: ViewDescriptors>(
         &self,
-        view_desc: &ComponentViewDescriptor<L>,
-    ) -> Result<ComponentView<'_, L>, WouldBlock> {
-        let foreign = self.view_descriptor_if_foreign(view_desc);
-        let view_desc = foreign.as_ref().unwrap_or(view_desc);
-        self.try_apply_pending_of(view_desc.positions());
+        view_descs: D,
+    ) -> Result<D::Views<'_>, WouldBlock> {
+        view_descs.lock(self, LockMode::Try).ok_or(WouldBlock)
+    }
 
-        let views = view_desc
-            .view_descriptors
-            .iter()
-            .map(|(index, desc)| {
-                self.lock_object_container(*index, desc, LockMode::Try)
-                    .map(|part| part.into_view(&self.0.change_ticks))
-                    .ok_or(WouldBlock)
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(self.view(views, view_desc))
+    /// Like [`Container::lock_view`], for async code: waits for the locks by
+    /// yielding to the executor, never by blocking the thread. Takes a view
+    /// descriptor, or a tuple of them.
+    ///
+    /// So it works on any executor, while other tasks hold views, even tasks
+    /// on the same thread (on a single-threaded executor, and every task on
+    /// the web), where [`Container::lock_view`] panics: waiting there would
+    /// block the thread their views can only be dropped on. The task is
+    /// woken when a view is dropped, or committed operations are applied, and
+    /// tries again.
+    ///
+    /// ```
+    /// # use nalfecs::Container;
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ball { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with::<Ball>().build();
+    /// # container.deferred(|deferred| {
+    /// #     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
+    /// # });
+    /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let mut view = container.lock_view_async(&movement).await;
+    /// for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
+    ///     position.0 += velocity.0;
+    /// }
+    /// # });
+    /// ```
+    ///
+    /// A view still cannot move between threads: a task that can (like one
+    /// from `tokio::spawn`) cannot hold it across an `.await`. A task that
+    /// stays on its thread (like one from `tokio::task::spawn_local`) can.
+    ///
+    /// A task that holds a view, and awaits a view it conflicts with, waits
+    /// for itself forever: lock such views together.
+    ///
+    /// # Panics
+    ///
+    /// - If one of the views writes a component that another one uses in
+    ///   the same object type.
+    /// - If the destructor of a component removed by a committed operation
+    ///   panics.
+    pub fn lock_view_async<D: ViewDescriptors>(&self, view_descs: D) -> LockView<'_, D> {
+        LockView::new(self, view_descs)
+    }
+
+    /// The tasks waiting in [`Container::lock_view_async`].
+    pub(crate) fn waiters(&self) -> &Waiters {
+        &self.0.waiters
     }
 
     /// Like [`Container::lock_view`], but only locks the object container
@@ -518,6 +572,7 @@ impl Container {
             view_desc.number_of_components(),
             tick,
             &self.0.change_ticks,
+            &self.0.waiters,
         )
     }
 
@@ -543,8 +598,12 @@ impl Container {
         let mut guards: Guards = accesses.iter().map(|_| None).collect();
         for &position in desc.lock_order() {
             let (id, access) = accesses[position].expect("only present components are locked");
-            *guards.get_mut(position).expect("one guard per component") =
-                Some(container.lock_component(token, id, access, mode)?);
+            let Some(guard) = container.lock_component(token, id, access, mode) else {
+                #[cfg(test)]
+                crate::lock_async::test_hooks::failed_halfway();
+                return None;
+            };
+            *guards.get_mut(position).expect("one guard per component") = Some(guard);
         }
 
         Some(LockedPart {
@@ -557,25 +616,23 @@ impl Container {
     /// Locks the parts of several views locked together in one object
     /// container: like [`Container::lock_object_container`], but every lock
     /// is taken once, and the views share the ones they all read. Returns
-    /// the parts in the order of `descs`.
+    /// the parts in the order of `descs`; `None` only if `mode` is
+    /// [`LockMode::Try`] and a lock is held.
     ///
     /// # Panics
     ///
     /// If one of the views writes a component another one uses: they would
-    /// alias it.
+    /// alias it. Checked before the object type's locks are taken, so
+    /// whether they are free does not matter.
     #[track_caller]
     fn lock_shared_object_container(
         &self,
         index: ObjectContainerIndex,
         descs: &[&ComponentViewDescriptorForObjectContainer],
-    ) -> Vec<LockedPart<'_>> {
+        mode: LockMode,
+    ) -> Option<Vec<LockedPart<'_>>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
-
-        let objects = Rc::new(
-            __private::read(container.objects(token), LockMode::Wait)
-                .expect("waiting for locks always gets them"),
-        );
 
         // Every component the views use, once, with how many use it.
         let mut components: Vec<(ComponentContainerId, ComponentAccessType, usize)> = Vec::new();
@@ -599,6 +656,9 @@ impl Container {
             }
         }
 
+        // Shared, like a single view's.
+        let objects = Rc::new(__private::read(container.objects(token), mode)?);
+
         // Locked in the order single views lock them: by ascending id. A
         // guard several views read is shared.
         components.sort_unstable_by_key(|&(id, ..)| id);
@@ -606,20 +666,18 @@ impl Container {
             components
                 .into_iter()
                 .map(|(id, access, users)| {
-                    let guard = container
-                        .lock_component(token, id, access, LockMode::Wait)
-                        .expect("waiting for locks always gets them");
+                    let guard = container.lock_component(token, id, access, mode)?;
                     let guard = match guard {
                         ComponentContainerGuard::Immutable(guard) if users > 1 => {
                             ComponentContainerGuard::Shared(Rc::new(guard))
                         }
                         guard => guard,
                     };
-                    (id, Some(guard))
+                    Some((id, Some(guard)))
                 })
-                .collect();
+                .collect::<Option<_>>()?;
 
-        descs
+        let parts = descs
             .iter()
             .map(|desc| {
                 let view_guards: Guards<'_> = desc
@@ -645,7 +703,8 @@ impl Container {
                     guards: view_guards,
                 }
             })
-            .collect()
+            .collect();
+        Some(parts)
     }
 
     /// Locks the parts of several views at once, in the order single views
@@ -653,8 +712,9 @@ impl Container {
     /// components by ascending id. An object type several views cover is
     /// locked once for all of them (see
     /// [`Container::lock_shared_object_container`]). Returns each view's
-    /// parts, in its plan's order. Pending operations must have been tried
-    /// before: nothing is applied while the locks are taken.
+    /// parts, in its plan's order; `None` only if `mode` is
+    /// [`LockMode::Try`] and a lock is held. Pending operations must have
+    /// been tried before: nothing is applied while the locks are taken.
     ///
     /// # Panics
     ///
@@ -667,7 +727,8 @@ impl Container {
             ObjectContainerIndex,
             ComponentViewDescriptorForObjectContainer,
         )]; K],
-    ) -> [Vec<LockedPart<'_>>; K] {
+        mode: LockMode,
+    ) -> Option<[Vec<LockedPart<'_>>; K]> {
         let mut parts: [Vec<LockedPart<'_>>; K] = std::array::from_fn(|_| Vec::new());
         // Each plan lists its object types by ascending position.
         let mut next = [0usize; K];
@@ -685,10 +746,7 @@ impl Container {
                 [] => {}
                 [view] => {
                     let (index, desc) = &plans[view][next[view]];
-                    parts[view].push(
-                        self.lock_object_container(*index, desc, LockMode::Wait)
-                            .expect("waiting for locks always gets them"),
-                    );
+                    parts[view].push(self.lock_object_container(*index, desc, mode)?);
                 }
                 _ => {
                     let covering = covering.as_slice();
@@ -697,7 +755,8 @@ impl Container {
                         .iter()
                         .map(|&view| &plans[view][next[view]].1)
                         .collect();
-                    let shared = self.lock_shared_object_container(index, descs.as_slice());
+                    let shared =
+                        self.lock_shared_object_container(index, descs.as_slice(), mode)?;
                     for (&view, part) in covering.iter().zip(shared) {
                         parts[view].push(part);
                     }
@@ -707,7 +766,7 @@ impl Container {
                 next[view] += 1;
             }
         }
-        parts
+        Some(parts)
     }
 
     /// A view of the locked `parts` of `view_desc`'s plan: like
@@ -968,9 +1027,12 @@ impl Container {
     /// # });
     /// ```
     ///
-    /// A view's locks cannot move between threads, so a task that can (like
-    /// one from `tokio::spawn`) cannot hold a view across an `await`: lock
-    /// views between `await`s.
+    /// In async code, lock views with [`Container::lock_view_async`], which
+    /// waits for the locks by yielding to the executor.
+    /// [`Container::lock_view`] (and every other call that waits for locks)
+    /// would block the thread, and panics if a task holds a view on it, as
+    /// can happen on a single-threaded executor and on the web: waiting
+    /// would block the only thread that view can be dropped on.
     ///
     /// If the returned future is dropped before it completes (for example a
     /// cancelled task), the operations queued so far are still committed. If
@@ -1073,6 +1135,11 @@ impl Container {
     /// drops it. Read the returned receiver regularly: its queue is
     /// unbounded, and keeps the objects alive until then.
     ///
+    /// A descriptor that covers no object type (none has all its
+    /// non-optional components) receives nothing:
+    /// [`RemovalReceiver::recv`](crate::RemovalReceiver::recv) returns `None`
+    /// right away.
+    ///
     /// Only removals applied after subscribing are received. Objects whose
     /// removal was applied before their add (so no view ever saw them), and
     /// the objects left when the `Container` is dropped, are not.
@@ -1141,12 +1208,30 @@ impl Container {
         position: usize,
         mode: LockMode,
     ) -> Result<(), WouldBlock> {
-        self.0.object_containers[position].apply_pending(
-            &Token::new(),
-            mode,
-            &self.0.change_ticks,
-            &self.0.removal_subscribers[position],
-        )
+        let apply = || {
+            self.0.object_containers[position].apply_pending(
+                &Token::new(),
+                mode,
+                &self.0.change_ticks,
+                &self.0.removal_subscribers[position],
+                &self.0.waiters.tries,
+            )
+        };
+        match catch_unwind(AssertUnwindSafe(apply)) {
+            // It held every lock of the object type, released by now.
+            Ok(Ok(true)) => {
+                self.0.waiters.notify();
+                Ok(())
+            }
+            Ok(Ok(false)) => Ok(()),
+            Ok(Err(WouldBlock)) => Err(WouldBlock),
+            // A destructor of a removed component panicked, after the locks
+            // were released: the waiting tasks must still try again.
+            Err(panic) => {
+                self.0.waiters.notify();
+                resume_unwind(panic)
+            }
+        }
     }
 
     /// Runs `f` with the position of every object container, even if it
