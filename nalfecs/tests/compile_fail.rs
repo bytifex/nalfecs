@@ -6,8 +6,9 @@
 //!   component cannot be written without recording the change (`split_*`),
 //!   and written components cannot be separated from their objects
 //!   (`components_cannot_*`),
-//! - views only read (`views_only_read`), and `update_later` closures are
-//!   `Send + 'static` (`update_later_needs_*`),
+//! - views only read (`views_only_read`), `update_later` closures are
+//!   `Send + 'static` (`update_later_needs_*`), and bulk updates' closures
+//!   `Fn` too (`update_all_later_needs_fn`),
 //! - objects can only be added and removed by queuing, and internals are
 //!   not reachable (`no_*`, `internals_are_not_public`),
 //! - bad `#[nalfecs::object]` input is a compile error (`duplicate_*`,

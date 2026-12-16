@@ -98,6 +98,24 @@ compiler cannot rule out a type that is both.
 - `object.remove_later()` on an `ObjectRef`, and
   `container.remove_later(index)` for an index without a view.
 
+### Bulk updates
+
+`container.update_all_later(&desc, |(object, a, mut b)| ...)` queues one
+closure, applied to every object of the object types `desc` covers when
+their queues are applied, as a loop over their components. It gets the
+object's index, the components it reads as `&A`, and those it writes as
+`Mut<A>`: a tracked component is recorded as changed only if the closure
+writes it (`Mut::change`, `Mut::set`), and `Mut::set_if_changed` records it
+only if the value differs. It applies to the objects that exist when it is
+applied, after the operations queued before it.
+
+The closure is `Fn + Send + Sync + 'static`, shared between the object types
+(one `Arc`, the only allocation), and runs under the object type's locks, so
+it cannot look up other objects: what it needs from them is collected
+before, and moved in. It is the way to write every object of a type without
+waiting; the handles' `set_later` and `update_later` are for writes to a
+few objects, decided elsewhere.
+
 ### The escape hatch: writing in place
 
 `container.write(view_descs, |views| ...)` locks the views for writing,
@@ -125,10 +143,11 @@ order, and applied together, as one batch, holding every lock of the object
 type for writing.
 
 Nobody waits to apply. Operations are applied by the next access of their
-object type. A view being dropped tries right away, and so does
-`Container::remove_later`, so that subscribers to removals receive them as
-soon as the object type is free (an add can only be seen by an access, which
-applies it first). Then:
+object type: whatever reads it applies them first, so nothing can see an
+object type without its queued operations. Removals are also tried right
+away, when a view is dropped and by `Container::remove_later`, if anyone
+subscribes to removals of that type, so that they receive them as soon as
+the object type is free. Then:
 
 - **Threads** (`lock_view`, `container.write`, `component_iter`, ...)
   apply the queue of every object type they are about to lock, *waiting*
@@ -217,6 +236,17 @@ time*. When the write is applied, if the object is still at that position
 When the view is dropped, each non-empty buffer is boxed (one allocation
 per written component and object type, not per write) and committed.
 
+### Reusing the buffers
+
+Each object type keeps a pool of emptied buffers: the per-component write
+buffers (with their closure lists), the lists of removals, and the lists of
+batches applied together; its queue keeps the list of removed objects. A
+view takes a buffer at its first write (or removal) of a component, so a
+view that writes nothing costs nothing more. After a batch is applied, once
+the locks are released, its buffers are emptied (dropping the values they
+replaced) and returned. A frame that queues the same amounts as the last one
+allocates nothing (tested in `tests/allocations.rs`).
+
 ### The queue
 
 `PendingOperation` (per object type, in `PendingQueue`) gets a third kind
@@ -268,11 +298,13 @@ component list types gain the buffer per read component.
   them. Keep views short, as before.
 - `update_later` closures run on whichever thread applies the batch, under
   the object type's locks: keep them short.
-- Queuing costs more than writing in place, most for loops that write every
-  object. Measured (release, `cargo bench -- single_thread`), writing two
-  components of every object of a 3-component view: 75,000 objects take
-  2.9 ms queued against 68 µs in place, 750 objects 12 µs against 0.6 µs;
-  1,000 lookups by index writing one component take 11 µs queued against
-  9 µs in place. Hence `Container::write` for such loops. Much of the large
-  loops' cost is the buffers growing from empty every frame: reusing them
-  (a pool per object type and component) is the next step.
+- Queuing per object costs more than writing in place: about 20 ns per
+  write, to record it and apply it. Measured (release,
+  `cargo bench -- single_thread`), writing two components of every object
+  of 75,000: 45-70 µs in place, 240-290 µs as a bulk update, about 3 ms
+  through the handles; 1,000 lookups writing one component: 15 µs in place,
+  35 µs through the handles. Hence bulk updates for loops that write every
+  object, and the handles for a few objects.
+- A view per lookup pays for applying the previous lookup's writes: about
+  0.9 ms for 1,000, against 0.26 ms writing in place before. Lock the views
+  once, and look up through them.

@@ -207,15 +207,18 @@ fn a_panicking_update_does_not_stop_the_other_writes() {
             .unwrap();
     }
     let balls = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut view = container.lock_view(&balls);
-        for (_, position) in nalfecs::container_iter!(<Position>, &mut view) {
-            if position.0 == 2 {
-                position.update_later(|_| panic!("boom"));
-            } else {
-                position.update_later(|position| position.0 *= 10);
-            }
+    let mut view = container.lock_view(&balls);
+    for (_, position) in nalfecs::container_iter!(<Position>, &mut view) {
+        if position.0 == 2 {
+            position.update_later(|_| panic!("boom"));
+        } else {
+            position.update_later(|position| position.0 *= 10);
         }
+    }
+    drop(view);
+    // The next access applies the writes, and gets the panic.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        container.apply_pending();
     }));
     assert!(result.is_err(), "the panic is resumed");
     assert_eq!(positions(&container), [2, 10, 30]);
@@ -252,6 +255,7 @@ fn replaced_values_are_dropped() {
         counted.set_later(Counted(drops.clone()));
     }
     drop(view);
+    container.apply_pending();
     assert_eq!(drops.load(Ordering::SeqCst), 2, "two values were replaced");
     drop(container);
     assert_eq!(drops.load(Ordering::SeqCst), 3);

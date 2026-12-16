@@ -81,6 +81,13 @@ impl RemovalSubscribers {
         }
     }
 
+    /// Whether anyone may be waiting for removals of this object type: no
+    /// lock taken. It can still say so after the last receiver is dropped,
+    /// until the next batch is published.
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.has_subscribers.load(Ordering::Acquire)
+    }
+
     pub(crate) fn subscribe(&self, queue: &Arc<Queue>) {
         let mut subscribers = self.subscribers.lock();
         // Also here, not only when publishing: an object type without

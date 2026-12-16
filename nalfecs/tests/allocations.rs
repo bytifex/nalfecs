@@ -176,3 +176,54 @@ fn several_object_types_allocate() {
         0
     );
 }
+
+/// Writing later reuses its buffers: once they have grown to fit, a frame
+/// that queues writes, removals and adds, and applies them, allocates
+/// nothing.
+#[test]
+fn a_steady_frame_of_queued_writes_allocates_nothing() {
+    let container = container();
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<A, B>));
+    let frame = |id: u32| {
+        let mut view = container.lock_view(&view_desc);
+        let mut removed = 0;
+        for (thing, a, b) in nalfecs::container_iter!(<A, B>, &mut view) {
+            a.set_later(A(a.0 + 1));
+            let step = b.0 % 3;
+            b.update_later(move |b| b.0 += step);
+            if (a.0 + id).is_multiple_of(4) {
+                thing.remove_later();
+                removed += 1;
+            }
+        }
+        drop(view);
+        for _ in 0..removed {
+            container
+                .add_later(Thing {
+                    a: A(id),
+                    b: B(1),
+                    c: C(0),
+                    d: D(0),
+                })
+                .unwrap();
+        }
+        container.apply_pending();
+    };
+    for id in 0..20 {
+        frame(id);
+    }
+    assert_eq!(allocations(|| frame(20)), 0);
+}
+
+/// A bulk update costs one allocation, whatever the number of objects.
+#[test]
+fn a_bulk_update_allocates_once() {
+    let container = container();
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut A, B>));
+    let update = || {
+        container.update_all_later(&view_desc, |(_thing, mut a, b)| a.change().0 += b.0);
+        container.apply_pending();
+    };
+    update();
+    assert_eq!(allocations(update), 1);
+}

@@ -108,6 +108,12 @@ impl<T> ComponentContainer<T> {
     /// The components with change detection: written through
     /// [`Mut`](crate::Mut)s, which record the changes with the view's tick.
     /// The tick is only taken if the components are tracked.
+    /// Every component, as a [`Mut`](crate::Mut) that records a change at
+    /// `tick` (if the component is tracked) when it is written.
+    pub(crate) fn iter_tracked(&mut self, tick: ChangeTick) -> crate::TrackedIterMut<'_, T> {
+        TrackedComponents::new(&mut self.components, self.changed.as_deref_mut(), tick).into_iter()
+    }
+
     pub(crate) fn tracked_mut(&mut self, tick: &ViewTick) -> TrackedComponents<'_, T> {
         let tick = if self.is_tracked() {
             tick.get()

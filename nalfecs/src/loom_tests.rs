@@ -50,8 +50,11 @@ impl LockedObjects<u32> for Stored {
         self.values.swap_remove(position)
     }
 
-    fn component_by_type(&mut self, _type_id: TypeId) -> Option<(&ObjectPositions, &mut dyn Any)> {
-        None
+    fn with_components(
+        &mut self,
+        f: &mut dyn FnMut(&ObjectPositions, &mut crate::bulk::ComponentSlots<'_>),
+    ) {
+        f(&self.positions, &mut []);
     }
 }
 
@@ -91,10 +94,13 @@ impl Objects {
             self.locks.lock()
         };
         let token = &Token::new();
-        drop(
-            self.pending
-                .apply(token, &self.indices, &mut *locked, ChangeTick::START),
-        );
+        drop(self.pending.apply(
+            token,
+            &self.indices,
+            &mut *locked,
+            ChangeTick::START,
+            Vec::new(),
+        ));
     }
 
     fn stored_values(&self) -> Vec<u32> {

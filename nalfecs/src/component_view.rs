@@ -161,23 +161,29 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
 
 impl<L: AccessListTail> Drop for ComponentView<'_, L> {
     /// Commits the writes and removals made through its handles, releases
-    /// its locks, and tries to apply the queued operations of its object
-    /// types, its own included. Then (`_notify`) wakes the tasks waiting
-    /// for its locks.
+    /// its locks, and, if it removed objects that someone subscribes to the
+    /// removals of, tries to apply them. Then (`_notify`) wakes the tasks
+    /// waiting for its locks, or for its operations.
     fn drop(&mut self) {
         // Forgotten before the locks are released: a released lock is never
         // taken for held.
         drop(self.holding.take());
-        let positions: InlineVec<usize, 4> = self
+        // The object types it removed objects from: applied right away if
+        // anyone subscribes to the removals, so they receive them as soon as
+        // possible. Everything else waits for the next access, which applies
+        // it before it can be seen.
+        let removed_from: InlineVec<usize, 4> = self
             .object_container_views
             .iter()
+            .filter(|view| view.has_removals())
             .map(|view| view.object_container_index().position)
             .collect();
         drop(std::mem::take(&mut self.object_container_views));
         // A destructor that panics while applying would abort an unwinding
         // thread: the next access applies them instead.
-        if !std::thread::panicking() {
-            self.container.try_apply_queues(positions.iter().copied());
+        if !removed_from.is_empty() && !std::thread::panicking() {
+            self.container
+                .apply_removals_for_subscribers(removed_from.iter().copied());
         }
     }
 }

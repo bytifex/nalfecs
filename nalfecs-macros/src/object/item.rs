@@ -134,6 +134,7 @@ impl Item {
             serial,
             writes,
             panic,
+            slots,
         ] = [
             "container",
             "token",
@@ -154,6 +155,7 @@ impl Item {
             "serial",
             "writes",
             "panic",
+            "slots",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -201,9 +203,10 @@ impl Item {
                 objects: #private::Sealed<#rw_lock<#private::ObjectPositions>>,
                 /// Reserves an index for each added object.
                 indices: #private::ObjectIndices,
-                /// Adds and removes committed by deferred scopes, waiting to be
-                /// applied.
+                /// Queued operations, waiting to be applied.
                 pending: #private::PendingQueue<#item_type>,
+                /// The buffers of the writes and removals of its views, reused.
+                write_pool: #private::WritePool,
                 #(#containers: #private::Sealed<#rw_lock<#krate::ComponentContainer<#types>>>,)*
             }
 
@@ -215,6 +218,7 @@ impl Item {
                         objects: #default::default(),
                         indices: #default::default(),
                         pending: #default::default(),
+                        write_pool: #default::default(),
                         #(#containers: #empty_containers,)*
                     }
                 }
@@ -289,16 +293,17 @@ impl Item {
                         }
                     }
 
-                    fn component_by_type(
+                    fn with_components(
                         &mut self,
-                        #requested: #type_id,
-                    ) -> #option<(&#private::ObjectPositions, &mut dyn ::core::any::Any)> {
-                        #(
-                            if #requested == #type_id::of::<#types>() {
-                                return #option::Some((&*self.objects, &mut *self.#containers));
-                            }
-                        )*
-                        #option::None
+                        #requested: &mut dyn ::core::ops::FnMut(&#private::ObjectPositions, &mut #private::ComponentSlots<'_>),
+                    ) {
+                        let mut #slots = [#(
+                            (
+                                #type_id::of::<#types>(),
+                                #option::Some(&mut *self.#containers as &mut dyn ::core::any::Any),
+                            ),
+                        )*];
+                        #requested(&*self.objects, &mut #slots);
                     }
                 }
 
@@ -317,6 +322,10 @@ impl Item {
 
                     fn is_in_use(&self, _: &#private::Token, #index: #krate::ObjectIndexInObjectContainer) -> bool {
                         self.indices.is_in_use(#index)
+                    }
+
+                    fn write_pool(&self, _: &#private::Token) -> &#private::WritePool {
+                        &self.write_pool
                     }
 
                     fn has_pending(&self, _: &#private::Token) -> bool {
@@ -339,6 +348,15 @@ impl Item {
                                 .map(#private::PendingOperation::Write)
                                 .chain(#removals.map(#private::PendingOperation::Remove)),
                         );
+                    }
+
+                    fn commit_bulk(
+                        &self,
+                        #token: &#private::Token,
+                        #writes: ::std::sync::Arc<dyn #krate::BulkUpdate>,
+                        #index: #krate::ObjectContainerIndex,
+                    ) {
+                        self.pending.commit(#token, [#private::PendingOperation::Bulk(#writes, #index)]);
                     }
 
                     fn lock_component(
@@ -370,7 +388,13 @@ impl Item {
                         let mut #locked = __NalfecsLocked::lock(self, #token, #mode).ok_or(#krate::WouldBlock)?;
                         // Taken once every lock is held (see `ChangeTick`).
                         let #tick = #change_ticks.next(#token);
-                        let #removed = self.pending.apply(#token, &self.indices, &mut #locked, #tick);
+                        let #removed = self.pending.apply(
+                            #token,
+                            &self.indices,
+                            &mut #locked,
+                            #tick,
+                            self.write_pool.take_list(),
+                        );
                         // Started under the locks, so that batches are
                         // published in the order they were applied.
                         let #publishing = #removals.start_publishing(#token, !#removed.stored.is_empty());
@@ -382,11 +406,12 @@ impl Item {
                         // keep the subscribers from receiving the batch.
                         match #publishing {
                             #option::Some(#publishing) => #publishing.publish(#token, #removed.stored),
-                            #option::None => ::core::mem::drop(#removed.stored),
+                            #option::None => self.pending.recycle_removed(#token, #removed.stored),
                         }
                         ::core::mem::drop(#removed.never_stored);
-                        // With the values the writes replaced.
-                        ::core::mem::drop(#removed.writes);
+                        // Drops the values the writes replaced, and keeps the
+                        // buffers for the next views.
+                        self.write_pool.recycle(#removed.writes);
                         if let #option::Some(#panic) = #removed.panic {
                             ::std::panic::resume_unwind(#panic);
                         }

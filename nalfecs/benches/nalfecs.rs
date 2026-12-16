@@ -148,6 +148,23 @@ fn single_thread(c: &mut Criterion) {
             },
         );
 
+        // The same as one bulk update: one closure, applied to every object
+        // when the queue is applied (by the next `b.iter`, or here).
+        let bulk_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C1, mut C2>));
+        group.bench_with_input(
+            BenchmarkId::new("container_iter_3_components_bulk_update", bodies),
+            &bodies,
+            |b, _| {
+                b.iter(|| {
+                    container.update_all_later(&bulk_desc, |(_object, c0, mut c1, mut c2)| {
+                        c1.change().0 = c1.0.wrapping_add(c0.0);
+                        c2.change().0 = c2.0.wrapping_add(1);
+                    });
+                    container.apply_pending();
+                })
+            },
+        );
+
         // Iterates the markers too, since they also have C1.
         group.throughput(Throughput::Elements(indices.len() as u64 + bodies / 4));
         group.bench_with_input(
@@ -241,15 +258,14 @@ fn single_thread(c: &mut Criterion) {
         b.iter(|| {
             let index = container.add_later(body(id)).unwrap();
             container.remove_later(index);
+            container.apply_pending();
             id += 1;
         })
     });
 
     const BATCH: u64 = 1_000;
     group.throughput(Throughput::Elements(BATCH));
-    // `remove_later` on the container tries to apply each removal right
-    // away; through a view's handles, they are applied together when it is
-    // dropped.
+    // Queued, then applied together, as the next access of a frame would.
     group.bench_function("add_1000_remove_1000_by_index", |b| {
         b.iter(|| {
             let indices: Vec<_> = (0..BATCH)
@@ -258,6 +274,7 @@ fn single_thread(c: &mut Criterion) {
             for index in indices {
                 container.remove_later(index);
             }
+            container.apply_pending();
         })
     });
     let bodies = container.view_descriptor(nalfecs::type_descriptors!(<C3>));

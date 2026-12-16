@@ -757,8 +757,8 @@ mod panicking_destructor {
         fuse: Fuse,
     }
 
-    /// `remove_later` applies the removal right away, so the destructor's
-    /// panic reaches it.
+    /// The removal is applied by `apply_pending`, whose panic reaches the
+    /// caller once the other object types' operations are applied.
     #[test]
     fn other_object_types_are_still_applied() {
         let container = nalfecs::Container::new([
@@ -767,14 +767,16 @@ mod panicking_destructor {
         ]);
         let mine = container.add_later(Mine { fuse: Fuse }).unwrap();
         container.apply_pending();
+        // Without subscribers, queued for the next access.
+        container.remove_later(mine);
         container.add_later(bx(1)).unwrap();
 
-        let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            container.remove_later(mine);
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            container.apply_pending();
         }));
 
         assert!(
-            removed.is_err(),
+            applied.is_err(),
             "the destructor's panic reaches the caller"
         );
         assert_eq!(container.pending_operations::<Mine>().unwrap(), 0);

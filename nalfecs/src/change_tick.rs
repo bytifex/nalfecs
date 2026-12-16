@@ -130,6 +130,20 @@ impl<T> Mut<'_, T> {
     pub fn set(&mut self, value: T) {
         *self.change() = value;
     }
+
+    /// Replaces the component with `value`, and records the change only if
+    /// the value is different: a component set to what it already was does
+    /// not count as changed. Returns whether it changed.
+    pub fn set_if_changed(&mut self, value: T) -> bool
+    where
+        T: PartialEq,
+    {
+        if *self.value == value {
+            return false;
+        }
+        self.set(value);
+        true
+    }
 }
 
 impl<T> Deref for Mut<'_, T> {

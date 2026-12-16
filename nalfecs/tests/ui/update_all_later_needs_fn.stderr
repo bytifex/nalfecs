@@ -1,0 +1,65 @@
+warning: variable does not need to be mutable
+  --> tests/ui/update_all_later_needs_fn.rs:14:9
+   |
+14 |     let mut count = 0;
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error[E0594]: cannot assign to `count`, as it is a captured variable in a `Fn` closure
+  --> tests/ui/update_all_later_needs_fn.rs:17:9
+   |
+15 |       container.update_all_later(&all, move |(_, mut pos)| {
+   |                 -                      ------------------- in this closure
+   |  _______________|
+   | |
+16 | |         pos.change().0 += 1.0;
+17 | |         count += 1;
+   | |         ^^^^^^^^^^ cannot assign
+18 | |     });
+   | |______- expects `Fn` instead of `FnMut`
+
+error[E0373]: closure may outlive the current function, but it borrows `step`, which is owned by the current function
+  --> tests/ui/update_all_later_needs_fn.rs:20:38
+   |
+20 |     container.update_all_later(&all, |(_, mut pos)| pos.change().0 += step);
+   |                                      ^^^^^^^^^^^^^^                   ---- `step` is borrowed here
+   |                                      |
+   |                                      may outlive borrowed value `step`
+   |
+note: function requires argument type to outlive `'static`
+  --> tests/ui/update_all_later_needs_fn.rs:20:5
+   |
+20 |     container.update_all_later(&all, |(_, mut pos)| pos.change().0 += step);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: to force the closure to take ownership of `step` (and any other referenced variables), use the `move` keyword
+   |
+20 |     container.update_all_later(&all, move |(_, mut pos)| pos.change().0 += step);
+   |                                      ++++
+
+warning: value captured by `count` is never read
+  --> tests/ui/update_all_later_needs_fn.rs:17:9
+   |
+17 |         count += 1;
+   |         ^^^^^
+   |
+   = help: did you mean to capture by reference instead?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `count` is never read
+  --> tests/ui/update_all_later_needs_fn.rs:17:9
+   |
+17 |         count += 1;
+   |         ^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+
+warning: unused variable: `count`
+  --> tests/ui/update_all_later_needs_fn.rs:14:9
+   |
+14 |     let mut count = 0;
+   |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_count`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default

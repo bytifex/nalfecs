@@ -41,7 +41,9 @@ use crate::{
 /// the next access of their object type; a view does not start while
 /// operations of its object types are queued (see
 /// [the crate's documentation](crate#when-operations-are-applied)).
-/// [`Container::write`] writes in place, for loops that write every object.
+/// [`Container::update_all_later`] queues one update of every object of
+/// some object types, and [`Container::write`] writes in place, right
+/// away.
 ///
 /// # Locking
 ///
@@ -1038,15 +1040,16 @@ impl Container {
 
     /// Queues the removal of the object at `index`, like
     /// [`ObjectRef::remove_later`](crate::ObjectRef::remove_later) does for an
-    /// object of a view, and tries to apply it right away, without waiting,
-    /// so that subscribers to removals receive it as soon as the object
-    /// type is free. Nothing happens if there is no such object (any more),
-    /// or if another `Container` made `index`.
+    /// object of a view. If anyone subscribes to the removals of its object
+    /// type, it also tries to apply it right away, without waiting, so that
+    /// they receive it as soon as the object type is free; otherwise the
+    /// next access of the object type applies it. Nothing happens if there
+    /// is no such object (any more), or if another `Container` made `index`.
     ///
     /// # Panics
     ///
-    /// If applying runs a destructor (of the removed components, or of
-    /// another queued operation) that panics.
+    /// If it applies, and a destructor (of the removed components, or of
+    /// another queued operation) or an `update_later` closure panics.
     #[track_caller]
     pub fn remove_later(&self, index: ObjectIndex) {
         let Some(object_container) = self.object_container_of(index) else {
@@ -1061,7 +1064,7 @@ impl Container {
                 &mut std::iter::empty(),
                 &mut std::iter::once(index),
             );
-            self.try_apply_queues([position]);
+            self.apply_removals_for_subscribers([position]);
         }
     }
 
@@ -1105,6 +1108,67 @@ impl Container {
     ) -> R {
         let mut views = self.lock_views(view_descs);
         f(&mut views)
+    }
+
+    /// Queues one update of every object of the object types `view_desc`
+    /// covers: when their queued operations are applied, `update` is called
+    /// for each object, with its index and its components, in the order of
+    /// the descriptor's list: `&A` for a component it reads, and
+    /// [`Mut<A>`](crate::Mut) for one it writes (`mut A`), `Option`s for
+    /// optional ones.
+    ///
+    /// Writing through [`Mut::change`](crate::Mut::change) or
+    /// [`Mut::set`](crate::Mut::set) records a change of a tracked
+    /// component; [`Mut::set_if_changed`](crate::Mut::set_if_changed) only
+    /// if the value is different. Components the closure does not write are
+    /// not marked changed.
+    ///
+    /// The update applies to the objects that exist when it is applied, and
+    /// sees their components as they are then, after the operations queued
+    /// before it. It costs one allocation, whatever the number of objects,
+    /// and runs like a loop over the components: the way to write every
+    /// object of a type without waiting for its locks.
+    ///
+    /// ```
+    /// # use nalfecs::Container;
+    /// pub struct Position(pub f32);
+    /// pub struct Velocity(pub f32);
+    ///
+    /// #[nalfecs::object]
+    /// pub struct Ball { position: Position, velocity: Velocity }
+    ///
+    /// # let container = Container::builder().with::<Ball>().build();
+    /// # container.add_later(Ball { position: Position(0.0), velocity: Velocity(2.0) }).unwrap();
+    /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+    /// container.update_all_later(&movement, |(_ball, mut position, velocity)| {
+    ///     if velocity.0 != 0.0 {
+    ///         position.change().0 += velocity.0;
+    ///     }
+    /// });
+    /// # assert_eq!(container.component_iter::<Position, _>(|p| p.map(|p| p.0).sum::<f32>()), 2.0);
+    /// ```
+    ///
+    /// The closure runs on whichever thread applies the queue, while the
+    /// object type is locked: it cannot look up other objects. Collect what
+    /// it needs before, and move it in. If it panics, the rest of its
+    /// objects are skipped, and the panic is resumed once the locks are
+    /// released, in the access applying it.
+    pub fn update_all_later<L, F>(&self, view_desc: &ComponentViewDescriptor<L>, update: F)
+    where
+        L: crate::BulkList,
+        F: for<'x> Fn(L::Item<'x>) + Send + Sync + 'static,
+    {
+        let foreign = self.view_descriptor_if_foreign(view_desc);
+        let view_desc = foreign.as_ref().unwrap_or(view_desc);
+        let update: Arc<dyn crate::BulkUpdate> = Arc::new(crate::bulk::Bulk::<L, F>::new(update));
+        let token = &Token::new();
+        for (index, _) in view_desc.view_descriptors.iter() {
+            self.0.object_containers[index.position].commit_bulk(
+                token,
+                Arc::clone(&update),
+                *index,
+            );
+        }
     }
 
     /// Applies every queued operation, waiting for the locks. Waiting in line,
@@ -1293,17 +1357,22 @@ impl Container {
     }
 
     /// Tries to apply the queued operations of the object types at
-    /// `positions`, after a view of them was dropped.
+    /// `positions`, which removals were queued on, if anyone subscribes to
+    /// their removals: so that they receive them as soon as possible.
+    /// Without subscribers, removals are only seen by accesses, which apply
+    /// them first.
     ///
     /// # Panics
     ///
-    /// If the destructor of a removed component (or a replaced value)
-    /// panics, or an `update_later` closure.
+    /// If applying panics: a destructor of a removed component or a
+    /// replaced value, or an `update_later` closure.
     #[track_caller]
-    pub(crate) fn try_apply_queues(&self, positions: impl IntoIterator<Item = usize>) {
-        let token = &Token::new();
+    pub(crate) fn apply_removals_for_subscribers(
+        &self,
+        positions: impl IntoIterator<Item = usize>,
+    ) {
         for position in positions {
-            if self.0.object_containers[position].has_pending(token) {
+            if self.0.removal_subscribers[position].has_subscribers() {
                 let _ = self.apply_pending_at(position, LockMode::Try);
             }
         }

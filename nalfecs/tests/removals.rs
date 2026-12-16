@@ -136,11 +136,19 @@ fn the_object_is_dropped_once_every_subscriber_dropped_it() {
     assert_eq!(world.drops(), 1);
 }
 
+/// Without subscribers, a removal waits for the next access of its object
+/// type, which applies it before it could see the object, and drops it.
 #[test]
-fn without_subscribers_the_object_is_dropped_right_away() {
+fn without_subscribers_the_object_is_dropped_by_the_next_access() {
     let world = World::new();
     let ball = world.add_ball(1);
+    world.container.apply_pending();
     world.remove_ball(ball);
+    assert_eq!(world.drops(), 0, "not applied yet");
+    let positions = world
+        .container
+        .component_iter::<Pos, _>(|positions| positions.count());
+    assert_eq!(positions, 0);
     assert_eq!(world.drops(), 1);
 }
 

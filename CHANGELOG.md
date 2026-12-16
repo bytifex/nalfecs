@@ -35,9 +35,19 @@ The first release.
   anything; a write to an object removed meanwhile is dropped. The closures
   of one closure type are stored in a list of their own, so a write costs a
   push, not an allocation.
-- `Container::write` writes in place, for loops that write every object: it
-  locks the components a list marks `mut` (or `track mut`) for writing, and
-  hands them out as `&mut` (or `Mut`) for the length of a closure.
+- `Container::update_all_later` queues a bulk update: one closure, applied
+  to every object of the object types a view descriptor covers, as a loop
+  over their components, when their queue is applied. It gets read
+  components as `&A` and written ones as `Mut<A>`, so a tracked component
+  is recorded as changed only if the closure writes it;
+  `Mut::set_if_changed` only if the value differs. One allocation, whatever
+  the number of objects.
+- The buffers of queued writes and removals are reused (a pool per object
+  type), so a steady frame of queued writes, removals and adds allocates
+  nothing.
+- `Container::write` writes in place, right away: it locks the components a
+  list marks `mut` (or `track mut`) for writing, and hands them out as
+  `&mut` (or `Mut`) for the length of a closure.
   `Container::component_iter_mut` and `component_mut` write in place too.
 - Neither writers nor readers starve, in threads or in async tasks: a view
   does not start while operations of its object types are queued, and a
@@ -104,9 +114,9 @@ The first release.
 - `ObjectRef::remove_later` removes an object of a view, and
   `Container::remove_later` an object by its index, whatever its type.
 - Queuing never waits. Queued operations are applied in order, by the next
-  access of their object type; a view being dropped, and
-  `Container::remove_later`, try right away, so removal events arrive as
-  soon as the object type is free.
+  access of their object type. Removals are also tried right away (when a
+  view is dropped, and by `Container::remove_later`) if anyone subscribes to
+  them, so removal events arrive as soon as the object type is free.
 - Locking a view applies the queued operations before taking any lock, so
   the destructors of removed components (and of the values `set_later`
   replaced) run while the thread holds none (unless it holds another view,

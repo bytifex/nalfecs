@@ -69,6 +69,20 @@ pub trait ObjectContainer: Any + Send + Sync {
     #[doc(hidden)]
     fn applied_batches(&self, token: &Token) -> u64;
 
+    /// The buffers of the writes and removals of its views.
+    #[doc(hidden)]
+    fn write_pool(&self, token: &Token) -> &crate::writes::WritePool;
+
+    /// Queues a bulk update of the objects of this object type, which is at
+    /// `index` in its `Container`.
+    #[doc(hidden)]
+    fn commit_bulk(
+        &self,
+        token: &Token,
+        update: std::sync::Arc<dyn crate::BulkUpdate>,
+        index: crate::ObjectContainerIndex,
+    );
+
     /// Queues the writes and then the removals of a view part.
     #[doc(hidden)]
     fn commit_view(

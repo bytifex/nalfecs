@@ -7,8 +7,7 @@
 //! 2. steering and shooting: units move towards their target, and fire when
 //!    their cooldown allows (adding projectiles while iterating);
 //! 3. moving and ticking: positions, cooldowns and projectile lifetimes,
-//!    written in place on three threads at once (they write different
-//!    components);
+//!    as three bulk updates, applied by the next system that reads them;
 //! 4. projectiles: each looks up its target, steers towards it, and hurts it
 //!    on contact; spent projectiles are removed;
 //! 5. deaths: units out of health are removed;
@@ -22,8 +21,9 @@
 //! with a tuple of descriptors), which views of the same object type always
 //! can. Damage is an `update_later`, so two projectiles hitting a unit in the
 //! same frame both count; whether it died is only known once the damage is
-//! applied, by the next system. The hot loops that write every object (3.)
-//! write in place, with `Container::write`.
+//! applied, by the next system. The loops that write every object (3.) are
+//! bulk updates (`Container::update_all_later`): one closure each, run over
+//! the components when they are applied.
 //!
 //! For comparison, the projectiles run three ways: with both views locked
 //! together, through one view at a time, and through a fresh view per
@@ -268,33 +268,29 @@ fn run(lookups: Lookups) {
         drop((steerers, targets));
         timings.steering += start.elapsed();
 
-        // 3. Moving and ticking, in place and in parallel: different
-        // components.
+        // 3. Moving and ticking: queued without waiting, and applied by the
+        // next system that reads these components. Only the components a
+        // closure writes are marked changed.
         let start = Instant::now();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                container.write(&moving, |view| {
-                    nalfecs::container_iter!(<mut Position, Velocity>, view).for_each(
-                        |(_, position, velocity)| {
-                            position.x += velocity.x;
-                            position.y += velocity.y;
-                        },
-                    );
-                });
-            });
-            scope.spawn(|| {
-                container.write(&cooling, |view| {
-                    nalfecs::container_iter!(<mut Cooldown>, view)
-                        .for_each(|(_, cooldown)| cooldown.0 = cooldown.0.saturating_sub(1));
-                });
-            });
-            scope.spawn(|| {
-                container.write(&aging, |view| {
-                    nalfecs::container_iter!(<mut Lifetime>, view)
-                        .for_each(|(_, lifetime)| lifetime.0 = lifetime.0.saturating_sub(1));
-                });
-            });
+        container.update_all_later(&moving, |(_, mut position, velocity)| {
+            if velocity.x != 0.0 || velocity.y != 0.0 {
+                let position = position.change();
+                position.x += velocity.x;
+                position.y += velocity.y;
+            }
         });
+        container.update_all_later(&cooling, |(_, mut cooldown)| {
+            if cooldown.0 > 0 {
+                cooldown.change().0 -= 1;
+            }
+        });
+        container.update_all_later(&aging, |(_, mut lifetime)| {
+            if lifetime.0 > 0 {
+                lifetime.change().0 -= 1;
+            }
+        });
+        // Applied here, so the time is this system's.
+        container.apply_pending();
         timings.moving += start.elapsed();
 
         // 4. Projectiles: each looks up its target, steers towards it, and

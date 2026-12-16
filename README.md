@@ -22,9 +22,16 @@ components they change, and applied between two accesses.
   queued, so neither writers nor readers starve, in threads or in async tasks.
   `update_later` runs on the value as it is then, so concurrent updates are
   never lost.
-- **Writing in place, for hot loops.** `Container::write` locks components for
-  writing and hands them out as `&mut` for the length of a closure, for loops
-  that write every object.
+- **Bulk updates.** `Container::update_all_later` queues one closure, applied
+  to every object of the object types a view descriptor covers, as a loop over
+  their components: one allocation, whatever the number of objects. A tracked
+  component is marked changed only if the closure writes it.
+- **Writing in place.** `Container::write` locks components for writing and
+  hands them out as `&mut` for the length of a closure, when writes must be
+  done right away.
+- **No allocations in steady frames.** The buffers of queued writes and
+  removals are reused, so a frame that writes, removes and adds the same
+  amounts as the last one allocates nothing.
 - **Compile-time safety.** Component references cannot outlive their locks:
   the borrow checker rejects it. A view's component list is part of its type,
   so a macro whose list does not match the view's does not compile.
@@ -126,7 +133,7 @@ for (enemy, health) in nalfecs::container_iter!(<Health>, healths, container) {
 assert_eq!(container.component_iter::<Health, _>(|healths| healths.map(|h| h.0).sum::<i32>()), 4);
 ```
 
-For loops that write every object, write in place:
+Writes that every object gets by the same rule are one bulk update:
 
 ```rust
 # use nalfecs::Container;
@@ -136,9 +143,8 @@ For loops that write every object, write in place:
 # pub struct Ball { position: Position, velocity: Velocity }
 # let container = Container::builder().with::<Ball>().build();
 let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
-container.write(&movement, |view| {
-    nalfecs::container_iter!(<mut Position, Velocity>, view)
-        .for_each(|(_ball, position, velocity)| position.0 += velocity.0);
+container.update_all_later(&movement, |(_ball, mut position, velocity)| {
+    position.change().0 += velocity.0;
 });
 ```
 

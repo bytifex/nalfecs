@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use std::{any::Any, cell::RefCell};
+use std::any::Any;
 
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard};
 
@@ -13,7 +13,7 @@ use crate::{
     ComponentContainer, ComponentContainerMut, ObjectIndexInObjectContainer,
     component_access::ComponentAccess,
     object_container_view::{ComponentContainerGuard, ReadGuard},
-    writes::{ComponentWrites, ReadComponents},
+    writes::{ComponentBuffer, ComponentWrites, ReadComponents, WritePool},
 };
 
 /// The components of a view, as a type: what
@@ -117,6 +117,7 @@ pub trait Access: sealed::Sealed {
     fn get<'b, 'a: 'b>(
         guard: &'b mut Self::Guard<'a>,
         writes: &'b Self::Writes,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Ref<'b>;
 
@@ -169,14 +170,14 @@ impl<T: Send + 'static> sealed::Sealed for Read<T> {}
 impl<T: Send + 'static> Access for Read<T> {
     type Guard<'a> = ReadGuard<'a, T>;
     type Ref<'b> = ReadComponents<'b, T>;
-    type Writes = RefCell<ComponentWrites<T>>;
+    type Writes = ComponentBuffer<T>;
 
     fn access() -> ComponentAccess {
         ComponentAccess::immutable::<T>()
     }
 
     fn take_writes(writes: &mut Self::Writes) -> Option<WriteBatchBox> {
-        writes.get_mut().take()
+        ComponentWrites::take(writes)
     }
 
     #[inline]
@@ -188,9 +189,10 @@ impl<T: Send + 'static> Access for Read<T> {
     fn get<'b, 'a: 'b>(
         guard: &'b mut Self::Guard<'a>,
         writes: &'b Self::Writes,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Ref<'b> {
-        ReadComponents::new(guard.get(), writes, indices)
+        ReadComponents::new(guard.get(), writes, pool, indices)
     }
 
     fn any<'b, 'a: 'b>(guard: &'b Self::Guard<'a>) -> Option<&'b dyn Any> {
@@ -226,6 +228,7 @@ impl<T: Send + 'static> Access for Write<T> {
     fn get<'b, 'a: 'b>(
         guard: &'b mut Self::Guard<'a>,
         _writes: &'b (),
+        _pool: &'b WritePool,
         _indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Ref<'b> {
         ComponentContainerMut::new(guard)
@@ -244,14 +247,14 @@ impl<T: Send + 'static> sealed::Sealed for OptionalRead<T> {}
 impl<T: Send + 'static> Access for OptionalRead<T> {
     type Guard<'a> = Option<ReadGuard<'a, T>>;
     type Ref<'b> = Option<ReadComponents<'b, T>>;
-    type Writes = RefCell<ComponentWrites<T>>;
+    type Writes = ComponentBuffer<T>;
 
     fn access() -> ComponentAccess {
         ComponentAccess::immutable::<T>().optional()
     }
 
     fn take_writes(writes: &mut Self::Writes) -> Option<WriteBatchBox> {
-        writes.get_mut().take()
+        ComponentWrites::take(writes)
     }
 
     #[inline]
@@ -263,11 +266,12 @@ impl<T: Send + 'static> Access for OptionalRead<T> {
     fn get<'b, 'a: 'b>(
         guard: &'b mut Self::Guard<'a>,
         writes: &'b Self::Writes,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Ref<'b> {
         guard
             .as_ref()
-            .map(|guard| ReadComponents::new(guard.get(), writes, indices))
+            .map(|guard| ReadComponents::new(guard.get(), writes, pool, indices))
     }
 
     fn any<'b, 'a: 'b>(guard: &'b Self::Guard<'a>) -> Option<&'b dyn Any> {
@@ -303,6 +307,7 @@ impl<T: Send + 'static> Access for OptionalWrite<T> {
     fn get<'b, 'a: 'b>(
         guard: &'b mut Self::Guard<'a>,
         _writes: &'b (),
+        _pool: &'b WritePool,
         _indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Ref<'b> {
         guard.as_deref_mut().map(ComponentContainerMut::new)
@@ -357,6 +362,7 @@ pub trait AccessListTail: sealed::Sealed + 'static {
     fn refs<'b, 'a: 'b>(
         guards: &'b mut Self::Guards<'a>,
         writes: &'b Self::Writes,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Refs<'b>;
 
@@ -399,6 +405,7 @@ impl AccessListTail for () {
     fn refs<'b, 'a: 'b>(
         _guards: &'b mut (),
         _writes: &'b (),
+        _pool: &'b WritePool,
         _indices: &'b [ObjectIndexInObjectContainer],
     ) {
     }
@@ -440,11 +447,12 @@ impl<H: Access + 'static, T: AccessListTail> AccessListTail for (H, T) {
     fn refs<'b, 'a: 'b>(
         guards: &'b mut Self::Guards<'a>,
         writes: &'b Self::Writes,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self::Refs<'b> {
         (
-            H::get(&mut guards.0, &writes.0, indices),
-            T::refs(&mut guards.1, &writes.1, indices),
+            H::get(&mut guards.0, &writes.0, pool, indices),
+            T::refs(&mut guards.1, &writes.1, pool, indices),
         )
     }
 

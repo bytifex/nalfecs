@@ -16,6 +16,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
+use parking_lot::Mutex;
+
 use crate::{
     __private::ObjectPositions, ChangeTick, ComponentContainer, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer,
@@ -58,17 +60,24 @@ pub trait WriteBatch: Send {
     /// The type of the component it writes.
     fn component_type(&self) -> TypeId;
 
-    /// Writes `container`, a `ComponentContainer` of the component, whose
-    /// objects are stored as `positions` says. Tracked components record
-    /// `tick`. The first panic of an `update_later` closure goes to `panic`;
-    /// the other writes are applied.
+    /// Writes its component container, found in `slots`, whose objects are
+    /// stored as `positions` says. Tracked components record `tick`. The
+    /// first panic of an `update_later` closure goes to `panic`; the other
+    /// writes are applied.
     fn apply(
         &mut self,
         positions: &ObjectPositions,
-        container: &mut dyn Any,
+        slots: &mut crate::bulk::ComponentSlots<'_>,
         tick: ChangeTick,
         panic: &mut Panic,
     );
+
+    /// Drops the writes, and the values they replaced, keeping the room
+    /// they took for the next ones.
+    fn clear(&mut self);
+
+    /// Itself, to keep in a [`WritePool`].
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send>;
 }
 
 /// The `update_later` closures of one closure type, in the order they were
@@ -83,6 +92,9 @@ struct Updates<T, F> {
 /// [`Updates`] of any closure type.
 trait UpdateList<T>: Send {
     fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    /// Drops the closures, keeping the room they took.
+    fn clear(&mut self);
 
     /// Applies the next `count` closures. One that panics does not stop
     /// the others: the first panic goes to `panic`.
@@ -99,6 +111,11 @@ trait UpdateList<T>: Send {
 impl<T: 'static, F: FnOnce(&mut T) + Send + 'static> UpdateList<T> for Updates<T, F> {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.next = 0;
     }
 
     fn apply_run(
@@ -224,9 +241,10 @@ impl<T: Send + 'static> ComponentWrites<T> {
         list
     }
 
-    /// The writes, to commit, if there are any.
-    pub(crate) fn take(&mut self) -> Option<Box<dyn WriteBatch>> {
-        (!self.log.is_empty()).then(|| Box::new(std::mem::take(self)) as Box<dyn WriteBatch>)
+    /// The writes buffered in `buffer`, to commit, if there are any.
+    pub(crate) fn take(buffer: &mut ComponentBuffer<T>) -> Option<Box<dyn WriteBatch>> {
+        let writes = buffer.get_mut().take()?;
+        (!writes.log.is_empty()).then_some(writes as Box<dyn WriteBatch>)
     }
 }
 
@@ -235,16 +253,34 @@ impl<T: Send + 'static> WriteBatch for ComponentWrites<T> {
         TypeId::of::<T>()
     }
 
+    fn clear(&mut self) {
+        self.sets.clear();
+        self.next_set = 0;
+        for (_, list) in &mut self.updates {
+            list.clear();
+        }
+        self.log.clear();
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+
     fn apply(
         &mut self,
         positions: &ObjectPositions,
-        container: &mut dyn Any,
+        slots: &mut crate::bulk::ComponentSlots<'_>,
         tick: ChangeTick,
         panic: &mut Panic,
     ) {
-        let container: &mut ComponentContainer<T> = container
-            .downcast_mut()
-            .expect("the component container of the batch");
+        let Some(container) = slots
+            .iter_mut()
+            .find(|(type_id, _)| *type_id == TypeId::of::<T>())
+            .and_then(|(_, slot)| slot.as_deref_mut())
+            .and_then(|slot| slot.downcast_mut::<ComponentContainer<T>>())
+        else {
+            return;
+        };
         for &(list, run) in &self.log {
             let run = run as usize;
             match list {
@@ -269,8 +305,82 @@ impl<T: Send + 'static> WriteBatch for ComponentWrites<T> {
     }
 }
 
-/// The removals made through the [`ObjectRef`]s of one view part.
+/// The removals made through the [`ObjectRef`]s of one view part: a list
+/// from the [`WritePool`], taken at the first removal.
 pub(crate) type Removals = RefCell<Vec<ObjectIndexInObjectContainer>>;
+
+/// The writes made through the [`ComponentRef`]s of one component of one
+/// view part: a buffer from the [`WritePool`], taken at the first write.
+pub type ComponentBuffer<T> = RefCell<Option<Box<ComponentWrites<T>>>>;
+
+/// The most buffers of each kind a [`WritePool`] keeps.
+const MAX_POOLED: usize = 16;
+
+/// The buffers of the writes and removals of an object type's views, kept
+/// once applied for the next views, so that writing every frame allocates
+/// nothing once they have grown to fit.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WritePool {
+    /// Emptied `ComponentWrites` of any component type.
+    batches: Mutex<Vec<Box<dyn Any + Send>>>,
+    /// Emptied lists of removals.
+    removals: Mutex<Vec<Vec<ObjectIndexInObjectContainer>>>,
+    /// Emptied lists of the batches applied together.
+    lists: Mutex<Vec<Vec<Box<dyn WriteBatch>>>>,
+}
+
+impl WritePool {
+    /// An empty buffer for the writes of `T` components.
+    fn take_batch<T: Send + 'static>(&self) -> Box<ComponentWrites<T>> {
+        let mut batches = self.batches.lock();
+        let found = batches
+            .iter()
+            .position(|batch| batch.is::<ComponentWrites<T>>());
+        match found {
+            Some(found) => batches
+                .swap_remove(found)
+                .downcast()
+                .expect("checked above"),
+            None => Box::default(),
+        }
+    }
+
+    /// An empty list of removals.
+    fn take_removals(&self) -> Vec<ObjectIndexInObjectContainer> {
+        self.removals.lock().pop().unwrap_or_default()
+    }
+
+    /// Keeps `removals`, emptied.
+    pub(crate) fn put_removals(&self, mut removals: Vec<ObjectIndexInObjectContainer>) {
+        removals.clear();
+        let mut pooled = self.removals.lock();
+        if pooled.len() < MAX_POOLED && removals.capacity() > 0 {
+            pooled.push(removals);
+        }
+    }
+
+    /// An empty list for the batches applied together.
+    pub fn take_list(&self) -> Vec<Box<dyn WriteBatch>> {
+        self.lists.lock().pop().unwrap_or_default()
+    }
+
+    /// Empties the applied `batches`, dropping the values they replaced, and
+    /// keeps them and their list. Called once the locks are released.
+    pub fn recycle(&self, mut batches: Vec<Box<dyn WriteBatch>>) {
+        for mut batch in batches.drain(..) {
+            batch.clear();
+            let mut pooled = self.batches.lock();
+            if pooled.len() < MAX_POOLED {
+                pooled.push(batch.into_any());
+            }
+        }
+        let mut lists = self.lists.lock();
+        if lists.len() < MAX_POOLED && batches.capacity() > 0 {
+            lists.push(batches);
+        }
+    }
+}
 
 /// An object of a view: its index, and [`ObjectRef::remove_later`].
 /// Compares, orders and hashes like its index.
@@ -278,6 +388,7 @@ pub(crate) type Removals = RefCell<Vec<ObjectIndexInObjectContainer>>;
 pub struct ObjectRef<'v> {
     index: ObjectIndex,
     removals: &'v Removals,
+    pool: &'v WritePool,
 }
 
 impl<'v> ObjectRef<'v> {
@@ -285,10 +396,12 @@ impl<'v> ObjectRef<'v> {
         object_container_index: ObjectContainerIndex,
         index: ObjectIndexInObjectContainer,
         removals: &'v Removals,
+        pool: &'v WritePool,
     ) -> Self {
         Self {
             index: ObjectIndex::new(object_container_index, index),
             removals,
+            pool,
         }
     }
 
@@ -302,9 +415,11 @@ impl<'v> ObjectRef<'v> {
     /// [`Container::remove_later`](crate::Container::remove_later).
     #[inline]
     pub fn remove_later(&self) {
-        self.removals
-            .borrow_mut()
-            .push(self.index.object_index_in_object_container);
+        let mut removals = self.removals.borrow_mut();
+        if removals.capacity() == 0 {
+            *removals = self.pool.take_removals();
+        }
+        removals.push(self.index.object_index_in_object_container);
     }
 }
 
@@ -365,7 +480,8 @@ impl std::hash::Hash for ObjectRef<'_> {
 /// component with `.get().clone()`.
 pub struct ComponentRef<'v, T> {
     value: &'v T,
-    writes: &'v RefCell<ComponentWrites<T>>,
+    writes: &'v ComponentBuffer<T>,
+    pool: &'v WritePool,
     target: Target,
 }
 
@@ -386,6 +502,15 @@ impl<'v, T> ComponentRef<'v, T> {
 }
 
 impl<T: Send + 'static> ComponentRef<'_, T> {
+    /// Calls `write` with the view's buffer of this component, taken from
+    /// the pool at the first write.
+    #[inline]
+    fn buffer(&self, write: impl FnOnce(&mut ComponentWrites<T>)) {
+        let mut buffer = self.writes.borrow_mut();
+        let writes = buffer.get_or_insert_with(|| self.pool.take_batch());
+        write(writes);
+    }
+
     /// Replaces the component's value with `value`, once the view is
     /// dropped and the write is applied. Nothing happens if the object is
     /// removed by then.
@@ -395,7 +520,7 @@ impl<T: Send + 'static> ComponentRef<'_, T> {
     /// [`ComponentRef::update_later`] for those.
     #[inline]
     pub fn set_later(&self, value: T) {
-        self.writes.borrow_mut().set(self.target, value);
+        self.buffer(|writes| writes.set(self.target, value));
     }
 
     /// Calls `update` with the component's value as it is when the write is
@@ -407,7 +532,7 @@ impl<T: Send + 'static> ComponentRef<'_, T> {
     /// are still applied, and the panic is resumed afterwards.
     #[inline]
     pub fn update_later(&self, update: impl FnOnce(&mut T) + Send + 'static) {
-        self.writes.borrow_mut().update(self.target, update);
+        self.buffer(|writes| writes.update(self.target, update));
     }
 }
 
@@ -444,7 +569,8 @@ impl<T: PartialEq<U>, U> PartialEq<U> for ComponentRef<'_, T> {
 #[doc(hidden)]
 pub struct ReadComponents<'b, T> {
     container: &'b ComponentContainer<T>,
-    writes: &'b RefCell<ComponentWrites<T>>,
+    writes: &'b ComponentBuffer<T>,
+    pool: &'b WritePool,
     indices: &'b [ObjectIndexInObjectContainer],
 }
 
@@ -459,12 +585,14 @@ impl<T> Copy for ReadComponents<'_, T> {}
 impl<'b, T> ReadComponents<'b, T> {
     pub(crate) fn new(
         container: &'b ComponentContainer<T>,
-        writes: &'b RefCell<ComponentWrites<T>>,
+        writes: &'b ComponentBuffer<T>,
+        pool: &'b WritePool,
         indices: &'b [ObjectIndexInObjectContainer],
     ) -> Self {
         Self {
             container,
             writes,
+            pool,
             indices,
         }
     }
@@ -480,7 +608,7 @@ impl<'b, T> ReadComponents<'b, T> {
     pub fn iter(
         self,
     ) -> impl ExactSizeIterator<Item = ComponentRef<'b, T>> + DoubleEndedIterator + use<'b, T> {
-        let writes = self.writes;
+        let (writes, pool) = (self.writes, self.pool);
         self.container
             .as_slice()
             .iter()
@@ -489,6 +617,7 @@ impl<'b, T> ReadComponents<'b, T> {
             .map(move |(position, (value, &index))| ComponentRef {
                 value,
                 writes,
+                pool,
                 target: Target::new(index, position),
             })
     }
@@ -499,6 +628,7 @@ impl<'b, T> ReadComponents<'b, T> {
         Some(ComponentRef {
             value: self.container.get(position)?,
             writes: self.writes,
+            pool: self.pool,
             target: Target::new(*self.indices.get(position)?, position),
         })
     }
@@ -529,9 +659,10 @@ mod tests {
     fn apply(positions: &ObjectPositions, writes: ComponentWrites<i32>) -> (Vec<i32>, Panic) {
         let (_, mut container) = stored();
         let mut panic = None;
-        let mut writes = writes;
-        let mut batch = writes.take().expect("writes were made");
-        batch.apply(positions, &mut container, ChangeTick::START, &mut panic);
+        let mut buffer: ComponentBuffer<i32> = RefCell::new(Some(Box::new(writes)));
+        let mut batch = ComponentWrites::take(&mut buffer).expect("writes were made");
+        let mut slots = [(TypeId::of::<i32>(), Some(&mut container as &mut dyn Any))];
+        batch.apply(positions, &mut slots, ChangeTick::START, &mut panic);
         (container.as_slice().to_vec(), panic)
     }
 
@@ -595,6 +726,27 @@ mod tests {
 
     #[test]
     fn nothing_to_commit_without_writes() {
-        assert!(ComponentWrites::<i32>::default().take().is_none());
+        assert!(ComponentWrites::<i32>::take(&mut RefCell::new(None)).is_none());
+        let mut empty: ComponentBuffer<i32> = RefCell::new(Some(Box::default()));
+        assert!(ComponentWrites::take(&mut empty).is_none());
+    }
+
+    #[test]
+    fn the_pool_hands_back_emptied_buffers() {
+        let pool = WritePool::default();
+        let mut writes = pool.take_batch::<i32>();
+        writes.set(Target::new(index(0), 0), 1);
+        writes.update(Target::new(index(0), 0), |value| *value += 1);
+        let capacity = writes.sets.capacity();
+        let mut list = pool.take_list();
+        list.push(writes);
+        pool.recycle(list);
+
+        let again = pool.take_batch::<i32>();
+        assert!(again.log.is_empty() && again.sets.is_empty());
+        assert_eq!(again.sets.capacity(), capacity, "the room is kept");
+        assert_eq!(again.updates.len(), 1, "the closure list is kept");
+        // Another component type gets a buffer of its own.
+        assert!(pool.take_batch::<u8>().sets.capacity() == 0);
     }
 }

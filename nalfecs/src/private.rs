@@ -32,6 +32,8 @@ pub use parking_lot;
 /// A view's writes of one component, committed to the queue.
 pub type WriteBatchBox = Box<dyn crate::writes::WriteBatch>;
 
+pub use crate::{bulk::ComponentSlots, writes::WritePool};
+
 /// `view`, if its component list is `L`: for the macros, which check that
 /// their list is the view's. Another list does not compile.
 #[inline(always)]
@@ -374,6 +376,11 @@ pub enum PendingOperation<T> {
     Remove(ObjectIndexInObjectContainer),
     /// The writes of one component, made through a view's handles.
     Write(Box<dyn WriteBatch>),
+    /// A bulk update, for every object of the object type at the index.
+    Bulk(
+        std::sync::Arc<dyn crate::bulk::BulkUpdate>,
+        crate::ObjectContainerIndex,
+    ),
 }
 
 /// The index allocator of an object container. Only held for short moments,
@@ -434,12 +441,12 @@ pub trait LockedObjects<T> {
     /// Swap-removes the components at `position` and puts them back together.
     fn swap_remove_components(&mut self, token: &Token, position: usize) -> T;
 
-    /// Where each object is stored, and the component container of the
-    /// component type `type_id`, if the object type has it.
-    fn component_by_type(
+    /// Calls `f` with where each object is stored, and every component
+    /// container, each with its component's type.
+    fn with_components(
         &mut self,
-        type_id: std::any::TypeId,
-    ) -> Option<(&ObjectPositions, &mut dyn std::any::Any)>;
+        f: &mut dyn FnMut(&ObjectPositions, &mut crate::bulk::ComponentSlots<'_>),
+    );
 }
 
 /// The operations committed to an object container, waiting to be applied.
@@ -461,6 +468,8 @@ struct Queue<T> {
     /// committed before their add. The add drops the object instead of
     /// storing it.
     removed_before_added: Vec<ObjectIndexInObjectContainer>,
+    /// An emptied list of removed objects, for the next batch.
+    spare_removed: Vec<(ObjectIndexInObjectContainer, T)>,
 }
 
 /// The most operations the queue keeps room for once it is empty, so a
@@ -473,6 +482,7 @@ impl<T> Default for PendingQueue<T> {
             queue: Mutex::new(Queue {
                 operations: Vec::new(),
                 removed_before_added: Vec::new(),
+                spare_removed: Vec::new(),
             }),
             has_operations: AtomicBool::new(false),
             applied: AtomicU64::new(0),
@@ -492,6 +502,22 @@ impl<T> PendingQueue<T> {
         queue.operations.extend(operations);
         if queue.operations.len() > before {
             self.has_operations.store(true, Ordering::Release);
+        }
+    }
+
+    /// Drops the removed objects of a batch nobody subscribed to, and keeps
+    /// their list for the next batch. Called once the locks are released.
+    pub fn recycle_removed(
+        &self,
+        _token: &Token,
+        mut removed: Vec<(ObjectIndexInObjectContainer, T)>,
+    ) {
+        removed.clear();
+        if removed.capacity() <= MAX_KEPT_CAPACITY {
+            let mut queue = self.queue.lock();
+            if queue.spare_removed.capacity() < removed.capacity() {
+                queue.spare_removed = removed;
+            }
         }
     }
 
@@ -522,19 +548,20 @@ impl<T> PendingQueue<T> {
         indices: &ObjectIndices,
         locked: &mut impl LockedObjects<T>,
         tick: ChangeTick,
+        writes: Vec<WriteBatchBox>,
     ) -> Removed<T> {
         let mut queue = self.queue.lock();
         self.has_operations.store(false, Ordering::Relaxed);
         let Queue {
             operations,
             removed_before_added,
-            ..
+            spare_removed,
         } = &mut *queue;
 
         let mut removed = Removed {
-            stored: Vec::new(),
+            stored: std::mem::take(spare_removed),
             never_stored: Vec::new(),
-            writes: Vec::new(),
+            writes,
             panic: None,
         };
         for operation in operations.drain(..) {
@@ -562,12 +589,17 @@ impl<T> PendingQueue<T> {
                     }
                 }
                 PendingOperation::Write(mut batch) => {
-                    if let Some((positions, container)) =
-                        locked.component_by_type(batch.component_type())
-                    {
-                        batch.apply(positions, container, tick, &mut removed.panic);
-                    }
+                    let panic = &mut removed.panic;
+                    locked.with_components(&mut |positions, slots| {
+                        batch.apply(positions, slots, tick, panic);
+                    });
                     removed.writes.push(batch);
+                }
+                PendingOperation::Bulk(update, object_container_index) => {
+                    let panic = &mut removed.panic;
+                    locked.with_components(&mut |positions, slots| {
+                        update.apply(object_container_index, positions, slots, tick, panic);
+                    });
                 }
             }
         }
@@ -601,11 +633,11 @@ mod tests {
             self.values.swap_remove(position)
         }
 
-        fn component_by_type(
+        fn with_components(
             &mut self,
-            _type_id: std::any::TypeId,
-        ) -> Option<(&ObjectPositions, &mut dyn std::any::Any)> {
-            None
+            f: &mut dyn FnMut(&ObjectPositions, &mut crate::bulk::ComponentSlots<'_>),
+        ) {
+            f(&self.positions, &mut []);
         }
     }
 
@@ -633,7 +665,7 @@ mod tests {
         commit_adds(&queue, &indices, &[4, 5]);
         assert!(!queue.is_empty());
         assert_eq!(queue.applied(), 0);
-        queue.apply(token, &indices, &mut stored, ChangeTick::START);
+        queue.apply(token, &indices, &mut stored, ChangeTick::START, Vec::new());
         assert!(queue.is_empty());
         assert_eq!(queue.applied(), 1);
         assert_eq!(stored.values, [1, 2, 3, 4, 5]);
@@ -649,7 +681,7 @@ mod tests {
         );
         let large: Vec<u32> = (0..10 * MAX_KEPT_CAPACITY as u32).collect();
         commit_adds(&queue, &indices, &large);
-        queue.apply(token, &indices, &mut stored, ChangeTick::START);
+        queue.apply(token, &indices, &mut stored, ChangeTick::START, Vec::new());
         assert_eq!(stored.values.len(), large.len());
         assert!(queue.queue.lock().operations.capacity() <= MAX_KEPT_CAPACITY);
     }

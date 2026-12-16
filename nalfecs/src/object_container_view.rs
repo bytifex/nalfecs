@@ -320,14 +320,26 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
                 object_container_index: self.object_container_index,
                 objects: &self.objects,
                 removals: &self.removals,
+                pool: self
+                    .object_container
+                    .write_pool(&crate::__private::Token::new()),
                 change_tick: &self.change_tick,
             },
             L::refs(
                 &mut self.component_containers,
                 &self.writes,
+                self.object_container
+                    .write_pool(&crate::__private::Token::new()),
                 self.objects.indices(),
             ),
         )
+    }
+}
+
+impl<L: AccessListTail> ObjectContainerView<'_, L> {
+    /// Whether objects were removed through its handles.
+    pub(crate) fn has_removals(&self) -> bool {
+        !self.removals.borrow().is_empty()
     }
 }
 
@@ -337,15 +349,16 @@ impl<L: AccessListTail> Drop for ObjectContainerView<'_, L> {
     fn drop(&mut self) {
         let mut batches: InlineVec<crate::__private::WriteBatchBox, 4> = InlineVec::new();
         L::take_writes(&mut self.writes, &mut |batch| batches.push(batch));
-        let removals = std::mem::take(self.removals.get_mut());
+        let mut removals = std::mem::take(self.removals.get_mut());
         if batches.is_empty() && removals.is_empty() {
             return;
         }
-        self.object_container.commit_view(
-            &crate::__private::Token::new(),
-            &mut batches.drain(),
-            &mut removals.into_iter(),
-        );
+        let token = &crate::__private::Token::new();
+        self.object_container
+            .commit_view(token, &mut batches.drain(), &mut removals.drain(..));
+        self.object_container
+            .write_pool(token)
+            .put_removals(removals);
     }
 }
 
@@ -356,6 +369,8 @@ pub struct ComponentContainerSplitter<'b, 'a> {
     objects: &'b ObjectPositions,
     /// The removals made through the view's object handles.
     removals: &'b Removals,
+    /// Where those come from.
+    pool: &'b crate::writes::WritePool,
     /// The tick of the view.
     change_tick: &'b ViewTick<'a>,
 }
@@ -365,7 +380,7 @@ impl<'b> ComponentContainerSplitter<'b, '_> {
     #[doc(hidden)]
     #[inline(always)]
     pub fn object_ref(&self, index: ObjectIndexInObjectContainer) -> ObjectRef<'b> {
-        ObjectRef::new(self.object_container_index, index, self.removals)
+        ObjectRef::new(self.object_container_index, index, self.removals, self.pool)
     }
 
     /// See [`ObjectContainerView::object_indices`].
