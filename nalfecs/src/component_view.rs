@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use crate::{
     __private::ChangeTicks,
-    ChangeTick, ObjectContainerIndex, ObjectContainerView,
+    ChangeTick, Container, ObjectContainerIndex, ObjectContainerView,
     change_tick::ViewTick,
     component_list::AccessListTail,
     deadlock::HoldingGuard,
@@ -27,7 +27,9 @@ pub struct ComponentView<'a, L: AccessListTail> {
     /// The record of its locks in the deadlock detection's graph, if a task
     /// locked it. First, so that it is forgotten before the locks are
     /// released: a released lock is never taken for held.
-    _holding: Option<HoldingGuard<'a>>,
+    holding: Option<HoldingGuard<'a>>,
+    /// Applies the operations it committed, once it is dropped.
+    container: &'a Container,
     object_container_views: Parts<'a, L>,
     number_of_components: usize,
     change_tick: ViewTick<'a>,
@@ -59,13 +61,15 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         change_ticks: &'a ChangeTicks,
         waiters: &'a Waiters,
         holding: Option<HoldingGuard<'a>>,
+        container: &'a Container,
     ) -> Self {
         for view in object_container_views.iter_mut() {
             view.set_change_tick(change_tick);
         }
         let change_tick = ViewTick::new(change_tick, change_ticks);
         Self {
-            _holding: holding,
+            holding,
+            container,
             object_container_views,
             number_of_components,
             change_tick,
@@ -152,5 +156,28 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
     ) -> Option<&mut ObjectContainerView<'a, L>> {
         self.object_container_views_mut()
             .find(|view| view.object_container_index() == object_container_index)
+    }
+}
+
+impl<L: AccessListTail> Drop for ComponentView<'_, L> {
+    /// Commits the writes and removals made through its handles, releases
+    /// its locks, and tries to apply the queued operations of its object
+    /// types, its own included. Then (`_notify`) wakes the tasks waiting
+    /// for its locks.
+    fn drop(&mut self) {
+        // Forgotten before the locks are released: a released lock is never
+        // taken for held.
+        drop(self.holding.take());
+        let positions: InlineVec<usize, 4> = self
+            .object_container_views
+            .iter()
+            .map(|view| view.object_container_index().position)
+            .collect();
+        drop(std::mem::take(&mut self.object_container_views));
+        // A destructor that panics while applying would abort an unwinding
+        // thread: the next access applies them instead.
+        if !std::thread::panicking() {
+            self.container.try_apply_queues(positions.iter().copied());
+        }
     }
 }

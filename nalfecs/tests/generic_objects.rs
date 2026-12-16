@@ -37,27 +37,27 @@ fn container_with_two_box_types() -> nalfecs::Container {
 #[test]
 fn each_instantiation_has_its_own_objects() {
     let container = container_with_two_box_types();
-    let (integer, float) = container.deferred(|deferred| {
-        let integer = deferred
-            .add(Bx {
+    let (integer, float) = {
+        let integer = container
+            .add_later(Bx {
                 pos: Pos(7u32),
                 tag: 1,
             })
             .unwrap();
-        let float = deferred
-            .add(Bx {
+        let float = container
+            .add_later(Bx {
                 pos: Pos(0.5f32),
                 tag: 2,
             })
             .unwrap();
-        let _ = deferred
-            .add(Bx {
+        let _ = container
+            .add_later(Bx {
                 pos: Pos(8u32),
                 tag: 3,
             })
             .unwrap();
         (integer, float)
-    });
+    };
 
     assert_eq!(
         container.component_iter::<Pos<u32>, _>(|iter| iter.count()),
@@ -71,19 +71,19 @@ fn each_instantiation_has_its_own_objects() {
     assert_eq!(container.component_iter::<u8, _>(|iter| iter.count()), 3);
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos<f32>, mut u8>));
-    {
-        let floats: Vec<_> = nalfecs::container_iter!(<Pos<f32>, mut u8>, view_desc, container)
-            .map(|(index, pos, tag)| {
+    let floats: Vec<_> = container.write(&view_desc, |view| {
+        nalfecs::container_iter!(<Pos<f32>, mut u8>, view)
+            .map(|(object, pos, tag)| {
                 *tag += 10;
-                (index, pos.0, *tag)
+                (object.index(), pos.0, *tag)
             })
-            .collect();
-        assert_eq!(floats, [(float, 0.5, 12)]);
-    }
+            .collect()
+    });
+    assert_eq!(floats, [(float, 0.5, 12)]);
 
     // Its index knows its object type.
-    assert!(container.deferred(|deferred| deferred.remove(integer)));
-    assert!(!container.deferred(|deferred| deferred.remove(integer)));
+    container.remove_later(integer);
+    container.remove_later(integer);
     assert_eq!(
         container.component_iter::<Pos<u32>, _>(|iter| iter.count()),
         1
@@ -95,20 +95,18 @@ fn bounds_where_clauses_and_const_parameters() {
     let container = nalfecs::Container::new([
         Box::new(PairContainer::<String, u64, 3>::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    let index = container.deferred(|deferred| {
-        deferred
-            .add(Pair {
-                a: "a".to_owned(),
-                b: 2u64,
-                cells: [1, 2, 3],
-            })
-            .unwrap()
-    });
+    let index = container
+        .add_later(Pair {
+            a: "a".to_owned(),
+            b: 2u64,
+            cells: [1, 2, 3],
+        })
+        .unwrap();
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<String, [u8; 3]>));
     let mut view = container.lock_view_for_object(&view_desc, index);
     let found = nalfecs::container_get!(<String, [u8; 3]>, &mut view, index)
-        .map(|(a, cells)| (a.clone(), *cells));
+        .map(|(a, cells)| (a.get().clone(), *cells));
     assert_eq!(found, Some(("a".to_owned(), [1, 2, 3])));
 }
 
@@ -129,7 +127,7 @@ fn default_type_parameters_carry_over_to_the_container() {
         Box::new(<BallContainer>::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
     let ball: Ball = Ball { pos: Pos(3) };
-    let _ = container.deferred(|deferred| deferred.add(ball).unwrap());
+    let _ = container.add_later(ball).unwrap();
     assert_eq!(
         container.component_iter::<Pos<u32>, _>(|iter| iter.count()),
         1

@@ -59,43 +59,74 @@ pub struct Other {
 
 fn container() -> Container {
     let container = Container::builder().with::<Thing>().build();
-    container.deferred(|deferred| {
-        for i in 0..10 {
-            let _ = deferred.add(Thing {
-                a: A(i),
-                b: B(i),
-                c: C(i),
-                d: D(i),
-            });
-        }
-    });
+    for i in 0..10 {
+        let _ = container.add_later(Thing {
+            a: A(i),
+            b: B(i),
+            c: C(i),
+            d: D(i),
+        });
+    }
+    // Applied now, not by the first access that is measured.
+    container.apply_pending();
     container
 }
 
 #[test]
 fn locking_a_view_of_one_object_type_with_up_to_4_components() {
     let container = container();
-    let desc = container.view_descriptor(nalfecs::type_descriptors!(<mut A, B, C, D>));
-    let thing = container.deferred(|deferred| {
-        deferred
-            .add(Thing {
-                a: A(0),
-                b: B(0),
-                c: C(0),
-                d: D(0),
-            })
-            .unwrap()
-    });
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<A, B, C, D>));
+    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut A, B, C, D>));
+    let thing = container
+        .add_later(Thing {
+            a: A(0),
+            b: B(0),
+            c: C(0),
+            d: D(0),
+        })
+        .unwrap();
+    container.apply_pending();
     assert_eq!(
         allocations(|| {
-            let mut view = container.lock_view(&desc);
-            nalfecs::container_iter!(<mut A, B, C, D>, &mut view)
-                .for_each(|(_, a, b, c, d)| a.0 += b.0 + c.0 + d.0);
-            let _ = nalfecs::container_get!(<mut A, B, C, D>, &mut view, thing);
+            let mut view = container.lock_view(&reading);
+            let sum: u32 = nalfecs::container_iter!(<A, B, C, D>, &mut view)
+                .map(|(_, a, b, c, d)| a.0 + b.0 + c.0 + d.0)
+                .sum();
+            assert!(sum > 0);
+            let _ = nalfecs::container_get!(<A, B, C, D>, &mut view, thing);
             drop(view);
-            drop(container.lock_view_for_object(&desc, thing));
+            drop(container.lock_view_for_object(&reading, thing));
+            container.write(&writing, |view| {
+                nalfecs::container_iter!(<mut A, B, C, D>, view)
+                    .for_each(|(_, a, b, c, d)| a.0 += b.0 + c.0 + d.0);
+                let _ = nalfecs::container_get!(<mut A, B, C, D>, view, thing);
+            });
         }),
         0
+    );
+}
+
+/// Each `set_later` costs a push into the view's buffer; committing it
+/// allocates the box of the batch, and the buffer's growth.
+#[test]
+fn writing_later_allocates_per_batch_not_per_write() {
+    let container = container();
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<A>));
+    container.apply_pending();
+    let counted = |writes: u32| {
+        allocations(|| {
+            let mut view = container.lock_view(&reading);
+            for (_, a) in nalfecs::container_iter!(<A>, &mut view).take(writes as usize) {
+                let amount = writes;
+                a.update_later(move |a| a.0 += amount);
+            }
+        })
+    };
+    let few = counted(2);
+    let many = counted(10);
+    assert!(
+        many <= few + 4,
+        "allocations grow with the buffers, not with every write: {few} for 2, {many} for 10"
     );
 }
 
@@ -114,16 +145,15 @@ fn component_iter_of_one_object_type() {
 #[test]
 fn component_and_component_mut() {
     let container = container();
-    let thing = container.deferred(|deferred| {
-        deferred
-            .add(Thing {
-                a: A(1),
-                b: B(0),
-                c: C(0),
-                d: D(0),
-            })
-            .unwrap()
-    });
+    let thing = container
+        .add_later(Thing {
+            a: A(1),
+            b: B(0),
+            c: C(0),
+            d: D(0),
+        })
+        .unwrap();
+    container.apply_pending();
     assert_eq!(
         allocations(|| {
             container.component_mut::<A, _>(thing, |a| a.0 += 1);
@@ -138,9 +168,7 @@ fn component_and_component_mut() {
 #[test]
 fn several_object_types_allocate() {
     let container = Container::builder().with::<Thing>().with::<Other>().build();
-    container.deferred(|deferred| {
-        let _ = deferred.add(Other { a: A(1) });
-    });
+    let _ = container.add_later(Other { a: A(1) });
     assert_ne!(
         allocations(|| {
             container.component_iter::<A, _>(|a| a.count());

@@ -132,6 +132,8 @@ impl Item {
             index,
             tries,
             serial,
+            writes,
+            panic,
         ] = [
             "container",
             "token",
@@ -150,6 +152,8 @@ impl Item {
             "index",
             "tries",
             "serial",
+            "writes",
+            "panic",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -284,6 +288,18 @@ impl Item {
                             #(#fields: self.#containers.__swap_remove(#token, #position),)*
                         }
                     }
+
+                    fn component_by_type(
+                        &mut self,
+                        #requested: #type_id,
+                    ) -> #option<(&#private::ObjectPositions, &mut dyn ::core::any::Any)> {
+                        #(
+                            if #requested == #type_id::of::<#types>() {
+                                return #option::Some((&*self.objects, &mut *self.#containers));
+                            }
+                        )*
+                        #option::None
+                    }
                 }
 
                 impl #bounded_impl_generics #krate::ObjectContainer for #container_type #bounded_where_clause {
@@ -303,8 +319,26 @@ impl Item {
                         self.indices.is_in_use(#index)
                     }
 
-                    fn local_operations(&self, #token: &#private::Token) -> #private::LocalOperations {
-                        #private::LocalOperations::new::<#item_type>(self, #token)
+                    fn has_pending(&self, _: &#private::Token) -> bool {
+                        !self.pending.is_empty()
+                    }
+
+                    fn applied_batches(&self, _: &#private::Token) -> u64 {
+                        self.pending.applied()
+                    }
+
+                    fn commit_view(
+                        &self,
+                        #token: &#private::Token,
+                        #writes: &mut dyn ::core::iter::Iterator<Item = #private::WriteBatchBox>,
+                        #removals: &mut dyn ::core::iter::Iterator<Item = #krate::ObjectIndexInObjectContainer>,
+                    ) {
+                        self.pending.commit(
+                            #token,
+                            #writes
+                                .map(#private::PendingOperation::Write)
+                                .chain(#removals.map(#private::PendingOperation::Remove)),
+                        );
                     }
 
                     fn lock_component(
@@ -351,6 +385,11 @@ impl Item {
                             #option::None => ::core::mem::drop(#removed.stored),
                         }
                         ::core::mem::drop(#removed.never_stored);
+                        // With the values the writes replaced.
+                        ::core::mem::drop(#removed.writes);
+                        if let #option::Some(#panic) = #removed.panic {
+                            ::std::panic::resume_unwind(#panic);
+                        }
                         #result::Ok(true)
                     }
                 }

@@ -32,21 +32,21 @@ fn container() -> (Container, ObjectIndex, ObjectIndex) {
         Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
         Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
     ]);
-    let (ball, wall) = container.deferred(|deferred| {
-        let ball = deferred
-            .add(Ball {
+    let (ball, wall) = {
+        let ball = container
+            .add_later(Ball {
                 pos: Pos(0),
                 vel: Vel(2),
             })
             .unwrap();
-        let wall = deferred
-            .add(Wall {
+        let wall = container
+            .add_later(Wall {
                 pos: Pos(10),
                 health: Health(5),
             })
             .unwrap();
         (ball, wall)
-    });
+    };
     (container, ball, wall)
 }
 
@@ -62,12 +62,14 @@ fn view_covers_object_types_without_optional_components() {
 
     let view_desc = container.view_descriptor(type_descriptors!(<mut Pos, ?Vel>));
     let mut seen = Vec::new();
-    for (index, pos, vel) in nalfecs::container_iter!(<mut Pos, ?Vel>, view_desc, container) {
-        if let Some(vel) = vel {
-            pos.0 += vel.0;
+    container.write(&view_desc, |view| {
+        for (object, pos, vel) in nalfecs::container_iter!(<mut Pos, ?Vel>, view) {
+            if let Some(vel) = vel {
+                pos.0 += vel.0;
+            }
+            seen.push((object.index(), pos.0, vel.map(|vel| vel.0)));
         }
-        seen.push((index, pos.0, vel.map(|vel| vel.0)));
-    }
+    });
     seen.sort_by_key(|(_, pos, _)| *pos);
     assert_eq!(seen, [(ball, 2, Some(2)), (wall, 10, None)]);
 }
@@ -79,7 +81,7 @@ fn required_components_still_select_object_types() {
     // Only walls have `Health`.
     let view_desc = container.view_descriptor(type_descriptors!(<Health, ?Vel>));
     let found: Vec<_> = nalfecs::container_iter!(<Health, ?Vel>, view_desc, container)
-        .map(|(index, health, vel)| (index, health.0, vel.is_some()))
+        .map(|(object, health, vel)| (object.index(), health.0, vel.is_some()))
         .collect();
     assert_eq!(found, [(wall, 5, false)]);
 }
@@ -88,14 +90,14 @@ fn required_components_still_select_object_types() {
 fn only_optional_components_cover_every_object() {
     let (container, ball, wall) = container();
 
-    let view_desc = container.view_descriptor(type_descriptors!(<?mut Vel, ?Health>));
+    let view_desc = container.view_descriptor(type_descriptors!(<?Vel, ?Health>));
     let mut view = container.lock_view(&view_desc);
-    let mut found: Vec<_> = nalfecs::container_iter!(<?mut Vel, ?Health>, &mut view)
-        .map(|(index, vel, health)| {
+    let mut found: Vec<_> = nalfecs::container_iter!(<?Vel, ?Health>, &mut view)
+        .map(|(object, vel, health)| {
             if let Some(vel) = vel {
-                vel.0 *= 10;
+                vel.update_later(|vel| vel.0 *= 10);
             }
-            (index, health.map(|health| health.0))
+            (object.index(), health.map(|health| health.0))
         })
         .collect();
     found.sort();
@@ -114,14 +116,25 @@ fn only_optional_components_cover_every_object() {
 fn get_yields_none_for_missing_optional_components() {
     let (container, ball, wall) = container();
 
-    let view_desc = container.view_descriptor(type_descriptors!(<Pos, ?mut Vel>));
+    let view_desc = container.view_descriptor(type_descriptors!(<Pos, ?Vel>));
     let mut view = container.lock_view(&view_desc);
-    let ball_components = nalfecs::container_get!(<Pos, ?mut Vel>, &mut view, ball)
+    let ball_components = nalfecs::container_get!(<Pos, ?Vel>, &mut view, ball)
         .map(|(pos, vel)| (pos.0, vel.map(|vel| vel.0)));
     assert_eq!(ball_components, Some((0, Some(2))));
-    let wall_components = nalfecs::container_get!(<Pos, ?mut Vel>, &mut view, wall)
+    let wall_components = nalfecs::container_get!(<Pos, ?Vel>, &mut view, wall)
         .map(|(pos, vel)| (pos.0, vel.map(|vel| vel.0)));
     assert_eq!(wall_components, Some((10, None)));
+    drop(view);
+
+    let writing = container.view_descriptor(type_descriptors!(<Pos, ?mut Vel>));
+    let ball_components = container.write(&writing, |view| {
+        nalfecs::container_get!(<Pos, ?mut Vel>, view, ball).map(|(pos, vel)| {
+            let vel = vel.expect("balls have a `Vel`");
+            vel.0 += 1;
+            (pos.0, vel.0)
+        })
+    });
+    assert_eq!(ball_components, Some((0, 3)));
 }
 
 #[test]
@@ -146,10 +159,11 @@ fn object_container_views_and_try_lock() {
 fn an_optional_component_does_not_lock_object_types_without_it() {
     let (container, _ball, _wall) = container();
 
-    // Writes `Health` (only walls have it) while another view writes
-    // the balls' `Vel`: they do not overlap.
+    // Writes `Health` (only walls have it) while another view reads the
+    // balls' `Vel`: they do not overlap.
     let health_desc = container.view_descriptor(type_descriptors!(<?mut Health, Pos>));
-    let vel_desc = container.view_descriptor(type_descriptors!(<mut Vel>));
-    let _health_view = container.lock_view(&health_desc);
-    assert!(container.try_lock_view(&vel_desc).is_ok());
+    let vel_desc = container.view_descriptor(type_descriptors!(<Vel>));
+    container.write(&health_desc, |_| {
+        assert!(container.try_lock_view(&vel_desc).is_ok());
+    });
 }

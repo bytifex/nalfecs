@@ -1,11 +1,11 @@
 error[E0308]: mismatched types
-  --> tests/ui/view_lists_must_match.rs:21:52
+  --> tests/ui/view_lists_must_match.rs:20:56
    |
-21 |     for _ in nalfecs::container_iter!(<Pos, ?Vel>, &mut view) {}
-   |              --------------------------------------^^^^^^^^^-
-   |              |                                     |
-   |              |                                     expected `&mut ComponentView<'_, (Read<Pos>, _)>`, found `&mut ComponentView<'_, (Write<Pos>, _)>`
-   |              arguments to this function are incorrect
+20 |         for _ in nalfecs::container_iter!(<Pos, ?Vel>, view) {}
+   |                  --------------------------------------^^^^-
+   |                  |                                     |
+   |                  |                                     expected `&mut ComponentView<'_, (Read<Pos>, _)>`, found `&mut ComponentView<'_, (Write<Pos>, _)>`
+   |                  arguments to this function are incorrect
    |
    = note: expected mutable reference `&mut ComponentView<'_, (nalfecs::Read<Pos>, (OptionalRead<Vel>, ()))>`
               found mutable reference `&mut ComponentView<'_, (nalfecs::Write<Pos>, (OptionalRead<Vel>, ()))>`
@@ -16,13 +16,13 @@ note: function defined here
    |        ^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/ui/view_lists_must_match.rs:23:53
+  --> tests/ui/view_lists_must_match.rs:22:57
    |
-23 |     let _ = nalfecs::container_get!(<mut Pos, Vel>, &mut view, ball);
-   |             ----------------------------------------^^^^^^^^^-------
-   |             |                                       |
-   |             |                                       expected `nalfecs::Read<Vel>`, found `OptionalRead<Vel>`
-   |             arguments to this function are incorrect
+22 |         let _ = nalfecs::container_get!(<mut Pos, Vel>, view, ball);
+   |                 ----------------------------------------^^^^-------
+   |                 |                                       |
+   |                 |                                       expected `nalfecs::Read<Vel>`, found `OptionalRead<Vel>`
+   |                 arguments to this function are incorrect
    |
    = note: expected mutable reference `&mut ComponentView<'_, (Write<Pos>, (nalfecs::Read<Vel>, ()))>`
               found mutable reference `&mut ComponentView<'_, (Write<Pos>, (OptionalRead<Vel>, ()))>`
@@ -33,13 +33,13 @@ note: function defined here
    |        ^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/ui/view_lists_must_match.rs:26:67
+  --> tests/ui/view_lists_must_match.rs:25:71
    |
-26 |         for _ in nalfecs::object_container_iter!(<?Vel, mut Pos>, part) {}
-   |                  -------------------------------------------------^^^^-
-   |                  |                                                |
-   |                  |                                                expected `&mut ObjectContainerView<'_, (_, _)>`, found `&mut ObjectContainerView<'_, _>`
-   |                  arguments to this function are incorrect
+25 |             for _ in nalfecs::object_container_iter!(<?Vel, mut Pos>, part) {}
+   |                      -------------------------------------------------^^^^-
+   |                      |                                                |
+   |                      |                                                expected `&mut ObjectContainerView<'_, (_, _)>`, found `&mut ObjectContainerView<'_, _>`
+   |                      arguments to this function are incorrect
    |
    = note: expected mutable reference `&mut ObjectContainerView<'_, (OptionalRead<Vel>, (nalfecs::Write<Pos>, ()))>`
               found mutable reference `&mut ObjectContainerView<'_, (nalfecs::Write<Pos>, (OptionalRead<Vel>, ()))>`
@@ -50,16 +50,33 @@ note: function defined here
    |        ^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/ui/view_lists_must_match.rs:29:50
+  --> tests/ui/view_lists_must_match.rs:28:54
    |
-29 |     for _ in nalfecs::container_iter!(<mut Pos>, &mut view) {}
-   |              ------------------------------------^^^^^^^^^-
-   |              |                                   |
-   |              |                                   expected `&mut ComponentView<'_, (Write<Pos>, ())>`, found `&mut ComponentView<'_, (Write<Pos>, _)>`
-   |              arguments to this function are incorrect
+28 |         for _ in nalfecs::container_iter!(<mut Pos>, view) {}
+   |                  ------------------------------------^^^^-
+   |                  |                                   |
+   |                  |                                   expected `&mut ComponentView<'_, (Write<Pos>, ())>`, found `&mut ComponentView<'_, (Write<Pos>, _)>`
+   |                  arguments to this function are incorrect
    |
    = note: expected mutable reference `&mut ComponentView<'_, (Write<Pos>, ())>`
               found mutable reference `&mut ComponentView<'_, (Write<Pos>, (OptionalRead<Vel>, ()))>`
+note: function defined here
+  --> src/private.rs
+   |
+   | pub fn view_of<'v, 'a, L: crate::AccessListTail>(
+   |        ^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/view_lists_must_match.rs:34:46
+   |
+34 |     for _ in nalfecs::container_iter!(<Vel>, &mut view) {}
+   |              --------------------------------^^^^^^^^^-
+   |              |                               |
+   |              |                               expected `&mut ComponentView<'_, (Read<Vel>, ())>`, found `&mut ComponentView<'_, (Read<Pos>, ())>`
+   |              arguments to this function are incorrect
+   |
+   = note: expected mutable reference `&mut ComponentView<'_, (Read<Vel>, ())>`
+              found mutable reference `&mut ComponentView<'_, (Read<Pos>, ())>`
 note: function defined here
   --> src/private.rs
    |

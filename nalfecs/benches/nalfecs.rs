@@ -6,11 +6,10 @@
 //! - `single_thread`: the cost of each operation without any contention.
 //! - `contended`: one thread's operation is timed while background threads
 //!   run a competing workload on the same container. These show how well
-//!   views and deferred scopes get along. They
+//!   views, writes and queued operations get along. They
 //!   depend on the number of cores and on scheduling, so expect more noise.
 
 use std::{
-    hint::black_box,
     sync::{
         Arc, Barrier,
         atomic::{AtomicBool, Ordering},
@@ -64,28 +63,26 @@ fn new_container() -> Container {
 /// Returns the indices of the remaining bodies.
 fn populated(bodies: u64) -> (Container, Vec<nalfecs::ObjectIndex>) {
     let container = new_container();
-    let all: Vec<_> = container.deferred(|deferred| {
-        (0..bodies)
-            .map(|id| deferred.add(body(id)).unwrap())
-            .collect()
-    });
+    let all: Vec<_> = (0..bodies)
+        .map(|id| container.add_later(body(id)).unwrap())
+        .collect();
+    container.apply_pending();
 
     let mut indices = Vec::new();
-    container.deferred(|deferred| {
-        for (id, index) in (0..bodies).zip(all) {
-            if id % 4 == 3 {
-                assert!(deferred.remove(index));
-                let _ = deferred
-                    .add(Marker {
-                        c0: C0(id),
-                        c1: C1(id),
-                    })
-                    .unwrap();
-            } else {
-                indices.push(index);
-            }
+    for (id, index) in (0..bodies).zip(all) {
+        if id % 4 == 3 {
+            container.remove_later(index);
+            container
+                .add_later(Marker {
+                    c0: C0(id),
+                    c1: C1(id),
+                })
+                .unwrap();
+        } else {
+            indices.push(index);
         }
-    });
+    }
+    container.apply_pending();
 
     (container, indices)
 }
@@ -96,6 +93,7 @@ fn single_thread(c: &mut Criterion) {
     for bodies in [1_000u64, 100_000] {
         let (container, indices) = populated(bodies);
         let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C1, mut C2>));
+        let reading = container.view_descriptor(nalfecs::type_descriptors!(<C0, C1, C2>));
 
         group.throughput(Throughput::Elements(indices.len() as u64));
         group.bench_with_input(
@@ -103,12 +101,14 @@ fn single_thread(c: &mut Criterion) {
             &bodies,
             |b, _| {
                 b.iter(|| {
-                    for (_index, c0, c1, c2) in
-                        nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container)
-                    {
-                        c1.0 = c1.0.wrapping_add(c0.0);
-                        c2.0 = c2.0.wrapping_add(1);
-                    }
+                    container.write(&view_desc, |view| {
+                        for (_object, c0, c1, c2) in
+                            nalfecs::container_iter!(<C0, mut C1, mut C2>, view)
+                        {
+                            c1.0 = c1.0.wrapping_add(c0.0);
+                            c2.0 = c2.0.wrapping_add(1);
+                        }
+                    })
                 })
             },
         );
@@ -119,10 +119,29 @@ fn single_thread(c: &mut Criterion) {
             &bodies,
             |b, _| {
                 b.iter(|| {
-                    nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container).for_each(
-                        |(_index, c0, c1, c2)| {
-                            c1.0 = c1.0.wrapping_add(c0.0);
-                            c2.0 = c2.0.wrapping_add(1);
+                    container.write(&view_desc, |view| {
+                        nalfecs::container_iter!(<C0, mut C1, mut C2>, view).for_each(
+                            |(_object, c0, c1, c2)| {
+                                c1.0 = c1.0.wrapping_add(c0.0);
+                                c2.0 = c2.0.wrapping_add(1);
+                            },
+                        );
+                    })
+                })
+            },
+        );
+        // The same writes queued through a read view, and applied when it is
+        // dropped: what writing every object later costs over writing in
+        // place.
+        group.bench_with_input(
+            BenchmarkId::new("container_iter_3_components_write_later", bodies),
+            &bodies,
+            |b, _| {
+                b.iter(|| {
+                    nalfecs::container_iter!(<C0, C1, C2>, reading, container).for_each(
+                        |(_object, c0, c1, c2)| {
+                            c1.set_later(C1(c1.0.wrapping_add(c0.0)));
+                            c2.update_later(|c2| c2.0 = c2.0.wrapping_add(1));
                         },
                     );
                 })
@@ -148,18 +167,16 @@ fn single_thread(c: &mut Criterion) {
     // cost should follow the remaining objects, not the peak.
     {
         let container = new_container();
-        let all: Vec<_> = container.deferred(|deferred| {
-            (0..100_000)
-                .map(|id| deferred.add(body(id)).unwrap())
-                .collect()
-        });
-        container.deferred(|deferred| {
-            for (id, index) in all.into_iter().enumerate() {
-                if id % 10 != 0 {
-                    assert!(deferred.remove(index));
-                }
+        let all: Vec<_> = (0..100_000)
+            .map(|id| container.add_later(body(id)).unwrap())
+            .collect();
+        container.apply_pending();
+        for (id, index) in all.into_iter().enumerate() {
+            if id % 10 != 0 {
+                container.remove_later(index);
             }
-        });
+        }
+        container.apply_pending();
         let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C1, mut C2>));
 
         group.throughput(Throughput::Elements(10_000));
@@ -167,12 +184,14 @@ fn single_thread(c: &mut Criterion) {
             "container_iter_3_components_after_removing_90_percent_of_100000",
             |b| {
                 b.iter(|| {
-                    for (_index, c0, c1, c2) in
-                        nalfecs::container_iter!(<C0, mut C1, mut C2>, view_desc, container)
-                    {
-                        c1.0 = c1.0.wrapping_add(c0.0);
-                        c2.0 = c2.0.wrapping_add(1);
-                    }
+                    container.write(&view_desc, |view| {
+                        for (_object, c0, c1, c2) in
+                            nalfecs::container_iter!(<C0, mut C1, mut C2>, view)
+                        {
+                            c1.0 = c1.0.wrapping_add(c0.0);
+                            c2.0 = c2.0.wrapping_add(1);
+                        }
+                    })
                 })
             },
         );
@@ -181,51 +200,75 @@ fn single_thread(c: &mut Criterion) {
     let (container, indices) = populated(10_000);
     let lookups: Vec<_> = indices.iter().copied().step_by(7).take(1_000).collect();
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<C0, mut C3>));
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<C0, C3>));
 
     group.throughput(Throughput::Elements(lookups.len() as u64));
     group.bench_function("container_get_one_view_for_all", |b| {
         b.iter(|| {
-            let mut view = container.lock_view(&view_desc);
+            container.write(&view_desc, |view| {
+                for &index in &lookups {
+                    let (c0, c3) = nalfecs::container_get!(<C0, mut C3>, view, index).unwrap();
+                    c3.0 = c3.0.wrapping_add(c0.0);
+                }
+            })
+        })
+    });
+    group.bench_function("container_get_one_view_for_all_write_later", |b| {
+        b.iter(|| {
+            let mut view = container.lock_view(&reading);
             for &index in &lookups {
-                let (c0, c3) = nalfecs::container_get!(<C0, mut C3>, &mut view, index).unwrap();
-                c3.0 = c3.0.wrapping_add(c0.0);
+                let (c0, c3) = nalfecs::container_get!(<C0, C3>, &mut view, index).unwrap();
+                let c0 = c0.0;
+                c3.update_later(move |c3| c3.0 = c3.0.wrapping_add(c0));
             }
         })
     });
     group.bench_function("container_get_view_per_lookup", |b| {
         b.iter(|| {
             for &index in &lookups {
-                let mut view = container.lock_view_for_object(&view_desc, index);
-                let (c0, c3) = nalfecs::container_get!(<C0, mut C3>, &mut view, index).unwrap();
-                c3.0 = c3.0.wrapping_add(c0.0);
+                let mut view = container.lock_view_for_object(&reading, index);
+                let (c0, c3) = nalfecs::container_get!(<C0, C3>, &mut view, index).unwrap();
+                let c0 = c0.0;
+                c3.update_later(move |c3| c3.0 = c3.0.wrapping_add(c0));
             }
         })
     });
 
-    // A scope per change: the cost of one add and one remove, each applied
-    // right away.
+    // One add and one remove, each applied by the next access.
     group.throughput(Throughput::Elements(1));
-    group.bench_function("add_remove_one_scope_each", |b| {
+    group.bench_function("add_remove_one_each", |b| {
         let mut id = 0;
         b.iter(|| {
-            let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-            container.deferred(|deferred| black_box(deferred.remove(index)));
+            let index = container.add_later(body(id)).unwrap();
+            container.remove_later(index);
             id += 1;
         })
     });
 
     const BATCH: u64 = 1_000;
     group.throughput(Throughput::Elements(BATCH));
-    group.bench_function("add_1000_in_one_scope_remove_1000_in_one_scope", |b| {
+    // `remove_later` on the container tries to apply each removal right
+    // away; through a view's handles, they are applied together when it is
+    // dropped.
+    group.bench_function("add_1000_remove_1000_by_index", |b| {
         b.iter(|| {
-            let indices: Vec<_> = container.deferred(|deferred| {
-                (0..BATCH)
-                    .map(|id| deferred.add(body(id)).unwrap())
-                    .collect()
-            });
-            container.deferred(|deferred| {
-                for index in indices {
-                    deferred.remove(index);
+            let indices: Vec<_> = (0..BATCH)
+                .map(|id| container.add_later(body(id)).unwrap())
+                .collect();
+            for index in indices {
+                container.remove_later(index);
+            }
+        })
+    });
+    let bodies = container.view_descriptor(nalfecs::type_descriptors!(<C3>));
+    group.bench_function("add_1000_remove_1000_through_a_view", |b| {
+        b.iter(|| {
+            for id in 0..BATCH {
+                container.add_later(body(1 << 40 | id)).unwrap();
+            }
+            nalfecs::container_iter!(<C3>, bodies, container).for_each(|(body, c3)| {
+                if c3.0 >= 1 << 40 {
+                    body.remove_later();
                 }
             });
         })
@@ -286,31 +329,27 @@ fn write_c1() -> Job {
     })
 }
 
-/// One scope adding a body, then one scope removing it.
-fn add_remove_one_scope_each() -> Job {
+/// Adding a body, then removing it.
+fn add_remove_one_each() -> Job {
     let mut id = 0;
     Box::new(move |container| {
-        let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-        container.deferred(|deferred| black_box(deferred.remove(index)));
+        let index = container.add_later(body(id)).unwrap();
+        container.remove_later(index);
         id += 1;
     })
 }
 
-/// One scope adding 100 bodies, then one scope removing them, like a system
-/// doing a bounded number of changes per frame.
-fn add_remove_100_per_scope() -> Job {
+/// Adding 100 bodies, then removing them, like a system doing a bounded
+/// number of changes per frame.
+fn add_remove_100_each() -> Job {
     let mut id = 0;
     Box::new(move |container| {
-        let indices: Vec<_> = container.deferred(|deferred| {
-            (0..100)
-                .map(|offset| deferred.add(body(id + offset)).unwrap())
-                .collect()
-        });
-        container.deferred(|deferred| {
-            for index in indices {
-                deferred.remove(index);
-            }
-        });
+        let indices: Vec<_> = (0..100)
+            .map(|offset| container.add_later(body(id + offset)).unwrap())
+            .collect();
+        for index in indices {
+            container.remove_later(index);
+        }
         id += 100;
     })
 }
@@ -340,14 +379,12 @@ fn contended(c: &mut Criterion) {
         ("iterate_c1_while_2_threads_write_c1", || {
             vec![write_c1(), write_c1()]
         }),
-        (
-            "iterate_c1_while_2_threads_add_remove_one_scope_each",
-            || vec![add_remove_one_scope_each(), add_remove_one_scope_each()],
-        ),
-        (
-            "iterate_c1_while_2_threads_add_remove_100_per_scope",
-            || vec![add_remove_100_per_scope(), add_remove_100_per_scope()],
-        ),
+        ("iterate_c1_while_2_threads_add_remove_one_each", || {
+            vec![add_remove_one_each(), add_remove_one_each()]
+        }),
+        ("iterate_c1_while_2_threads_add_remove_100_each", || {
+            vec![add_remove_100_each(), add_remove_100_each()]
+        }),
     ];
 
     for (name, jobs) in iteration_scenarios {
@@ -359,40 +396,36 @@ fn contended(c: &mut Criterion) {
         });
     }
 
-    group.bench_function("add_remove_one_scope_each_while_2_threads_iterate", |b| {
+    group.bench_function("add_remove_one_each_while_2_threads_iterate", |b| {
         b.iter_custom(|iters| {
             let container = Arc::new(populated(BODIES).0);
             with_background(&container, vec![write_c0(), write_c1()], || {
                 let start = Instant::now();
                 for id in 0..iters {
-                    let index = container.deferred(|deferred| deferred.add(body(id)).unwrap());
-                    container.deferred(|deferred| black_box(deferred.remove(index)));
+                    let index = container.add_later(body(id)).unwrap();
+                    container.remove_later(index);
                 }
                 start.elapsed()
             })
         })
     });
 
-    // Queuing in one scope; applying everything at its end is included,
-    // amortized over `iters`.
-    group.bench_function(
-        "queue_add_remove_in_one_scope_while_2_threads_iterate",
-        |b| {
-            b.iter_custom(|iters| {
-                let container = Arc::new(populated(BODIES).0);
-                with_background(&container, vec![write_c0(), write_c1()], || {
-                    let start = Instant::now();
-                    container.deferred(|deferred| {
-                        for id in 0..iters {
-                            let index = deferred.add(body(id)).unwrap();
-                            deferred.remove(index);
-                        }
-                    });
-                    start.elapsed()
-                })
+    // Queuing; applying everything at the end is included, amortized over
+    // `iters`.
+    group.bench_function("queue_add_remove_while_2_threads_iterate", |b| {
+        b.iter_custom(|iters| {
+            let container = Arc::new(populated(BODIES).0);
+            with_background(&container, vec![write_c0(), write_c1()], || {
+                let start = Instant::now();
+                for id in 0..iters {
+                    let index = container.add_later(body(id)).unwrap();
+                    container.remove_later(index);
+                }
+                container.apply_pending();
+                start.elapsed()
             })
-        },
-    );
+        })
+    });
 
     group.finish();
 }

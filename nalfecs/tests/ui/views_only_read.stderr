@@ -1,0 +1,124 @@
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/views_only_read.rs:14:34
+   |
+14 |     let _ = container.lock_view(&writing);
+   |                       ---------  ^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |                       |
+   |                       required by a bound introduced by this call
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+   = note: required for `&ComponentViewDescriptor<(nalfecs::Write<Pos>, ())>` to implement `ReadOnlyViewDescriptors`
+note: required by a bound in `Container::lock_view`
+  --> src/container.rs
+   |
+   | impl Container {
+...
+   |     pub fn lock_view<D: ReadOnlyViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Container::lock_view`
+
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/views_only_read.rs:15:38
+   |
+15 |     let _ = container.try_lock_view(&writing);
+   |                       -------------  ^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |                       |
+   |                       required by a bound introduced by this call
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+   = note: required for `&ComponentViewDescriptor<(nalfecs::Write<Pos>, ())>` to implement `ReadOnlyViewDescriptors`
+note: required by a bound in `Container::try_lock_view`
+  --> src/container.rs
+   |
+   | impl Container {
+...
+   |     pub fn try_lock_view<D: ReadOnlyViewDescriptors>(
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Container::try_lock_view`
+
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/views_only_read.rs:16:40
+   |
+16 |     let _ = container.lock_view_async(&writing);
+   |                       ---------------  ^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |                       |
+   |                       required by a bound introduced by this call
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+   = note: required for `&ComponentViewDescriptor<(nalfecs::Write<Pos>, ())>` to implement `ReadOnlyViewDescriptors`
+note: required by a bound in `Container::lock_view_async`
+  --> src/container.rs
+   |
+   | impl Container {
+...
+   |     pub fn lock_view_async<D: ReadOnlyViewDescriptors>(&self, view_descs: D) -> LockView<'_, D> {
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Container::lock_view_async`
+
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/views_only_read.rs:18:44
+   |
+18 |     let _ = container.lock_view_for_object(&writing, index);
+   |                       -------------------- ^^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |                       |
+   |                       required by a bound introduced by this call
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+note: required by a bound in `Container::lock_view_for_object`
+  --> src/container.rs
+   |
+   | impl Container {
+...
+   |     pub fn lock_view_for_object<L: ReadOnlyAccessList>(
+   |                                    ^^^^^^^^^^^^^^^^^^ required by this bound in `Container::lock_view_for_object`
+
+error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
+  --> tests/ui/views_only_read.rs:19:14
+   |
+19 |     for _ in nalfecs::container_iter!(<mut Pos>, writing, container) {}
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `ReadAccess` is not implemented for `nalfecs::Write<Pos>`
+   |
+help: the following other types implement trait `ReadAccess`
+  --> src/component_list.rs
+   |
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+...
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
+note: required by a bound in `nalfecs::__private::lock_view`
+  --> src/private.rs
+   |
+   | pub fn lock_view<'c, L: crate::ReadOnlyAccessList>(
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `lock_view`
+   = note: this error originates in the macro `nalfecs::container_iter` (in Nightly builds, run with -Z macro-backtrace for more info)

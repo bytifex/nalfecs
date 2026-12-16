@@ -1,0 +1,23 @@
+error[E0277]: `Rc<f32>` cannot be sent between threads safely
+  --> tests/ui/update_later_needs_send.rs:18:26
+   |
+18 |         pos.update_later(move |pos| pos.0 += *not_send);
+   |             ------------ ----------^^^^^^^^^^^^^^^^^^^
+   |             |            |
+   |             |            `Rc<f32>` cannot be sent between threads safely
+   |             |            within this `{closure@$DIR/tests/ui/update_later_needs_send.rs:18:26: 18:36}`
+   |             required by a bound introduced by this call
+   |
+   = help: within `{closure@$DIR/tests/ui/update_later_needs_send.rs:18:26: 18:36}`, the trait `Send` is not implemented for `Rc<f32>`
+note: required because `not_send` is used within this closure
+  --> tests/ui/update_later_needs_send.rs:18:47
+   |
+18 |         pos.update_later(move |pos| pos.0 += *not_send);
+   |                                               ^^^^^^^^
+note: required by a bound in `ComponentRef::<'_, T>::update_later`
+  --> src/writes.rs
+   |
+   | impl<T: Send + 'static> ComponentRef<'_, T> {
+...
+   |     pub fn update_later(&self, update: impl FnOnce(&mut T) + Send + 'static) {
+   |                                                              ^^^^ required by this bound in `ComponentRef::<'_, T>::update_later`

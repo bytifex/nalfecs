@@ -1,7 +1,7 @@
 //! A vector that keeps up to `N` items inline (a small buffer
 //! optimization): views use it for their parts and their lock guards,
-//! `Container::component_iter` for the slices it walks, and deferred scopes
-//! for their operations, so that the common cases allocate nothing.
+//! `Container::component_iter` for the slices it walks, and views for the
+//! write batches they commit, so that the common cases allocate nothing.
 //!
 //! The only `unsafe` code of nalfecs is here: the inline slots are
 //! `MaybeUninit`, so that unused ones need no value.

@@ -31,36 +31,36 @@ fn compilation() {
     ]);
 
     const ITEM_COUNT: usize = 10;
-    container.deferred(|deferred| {
-        for i in 0..ITEM_COUNT {
-            let _ = deferred
-                .add(RigidBox {
-                    label: format!("rigid_box_{i}"),
-                    transform: component::Transform(format!("transform_{i}")),
-                    rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-                    appearance: component::Appearance(format!("appearance_{i}")),
-                })
-                .unwrap();
-        }
-    });
+    for i in 0..ITEM_COUNT {
+        let _ = container
+            .add_later(RigidBox {
+                label: format!("rigid_box_{i}"),
+                transform: component::Transform(format!("transform_{i}")),
+                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                appearance: component::Appearance(format!("appearance_{i}")),
+            })
+            .unwrap();
+    }
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody, mut component::Appearance>));
 
-    let mut view = container.lock_view(&view_desc);
-    let iter = nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody, mut component::Appearance>,
-        &mut view,
-    );
-
-    let item_count = operate_on(iter);
+    let item_count = container.write(&view_desc, |view| {
+        let iter = nalfecs::container_iter!(
+            <component::Transform, mut component::RigidBody, mut component::Appearance>,
+            view,
+        );
+        operate_on(iter)
+    });
     assert_eq!(item_count, ITEM_COUNT);
 }
 
+/// The items of a writing view: handles for the object and the components
+/// it reads, `&mut` for those it writes.
 fn operate_on<'a>(
     rigid_bodies: impl Iterator<
         Item = (
-            nalfecs::ObjectIndex,
-            &'a component::Transform,
+            nalfecs::ObjectRef<'a>,
+            nalfecs::ComponentRef<'a, component::Transform>,
             &'a mut component::RigidBody,
             &'a mut component::Appearance,
         ),
@@ -87,16 +87,14 @@ fn add_remove_through_container() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    let index = container.deferred(|deferred| {
-        deferred
-            .add(RigidBox {
-                label: "rigid_box_0".to_string(),
-                transform: component::Transform("transform_0".to_string()),
-                rigid_body: component::RigidBody("rigid_body_0".to_string()),
-                appearance: component::Appearance("appearance_0".to_string()),
-            })
-            .expect("expected matching archetype container")
-    });
+    let index = container
+        .add_later(RigidBox {
+            label: "rigid_box_0".to_string(),
+            transform: component::Transform("transform_0".to_string()),
+            rigid_body: component::RigidBody("rigid_body_0".to_string()),
+            appearance: component::Appearance("appearance_0".to_string()),
+        })
+        .expect("expected matching archetype container");
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<String, component::Transform, component::RigidBody, component::Appearance>));
     {
@@ -113,7 +111,7 @@ fn add_remove_through_container() {
         assert_eq!(appearance.0, "appearance_0");
     }
 
-    assert!(container.deferred(|deferred| deferred.remove(index)));
+    container.remove_later(index);
 
     let mut view = container.lock_view_for_object(&view_desc, index);
     assert!(
@@ -126,7 +124,7 @@ fn add_remove_through_container() {
     );
     drop(view);
 
-    assert!(!container.deferred(|deferred| deferred.remove(index)));
+    container.remove_later(index);
 }
 
 #[test]
@@ -145,23 +143,21 @@ fn adding_an_object_without_its_container_returns_an_error() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    container.deferred(|deferred| {
-        let transform = || component::Transform(String::new());
-        assert!(
-            deferred
-                .add(RigidBox {
-                    transform: transform()
-                })
-                .is_ok()
-        );
-        assert!(
-            deferred
-                .add(RigidSphere {
-                    transform: transform()
-                })
-                .is_err()
-        );
-    });
+    let transform = || component::Transform(String::new());
+    assert!(
+        container
+            .add_later(RigidBox {
+                transform: transform()
+            })
+            .is_ok()
+    );
+    assert!(
+        container
+            .add_later(RigidSphere {
+                transform: transform()
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -175,41 +171,39 @@ fn object_container_iterates_components() {
     let container = nalfecs::Container::new([
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    container.deferred(|deferred| {
-        let _ = deferred
-            .add(RigidBox {
-                transform: component::Transform("transform".to_string()),
-                rigid_body: component::RigidBody("rigid_body".to_string()),
-            })
-            .expect("expected matching object container");
-        let _ = deferred
-            .add(RigidBox {
-                transform: component::Transform("second transform".to_string()),
-                rigid_body: component::RigidBody("second rigid body".to_string()),
-            })
-            .expect("expected matching object container");
-    });
+    let _ = container
+        .add_later(RigidBox {
+            transform: component::Transform("transform".to_string()),
+            rigid_body: component::RigidBody("rigid_body".to_string()),
+        })
+        .expect("expected matching object container");
+    let _ = container
+        .add_later(RigidBox {
+            transform: component::Transform("second transform".to_string()),
+            rigid_body: component::RigidBody("second rigid body".to_string()),
+        })
+        .expect("expected matching object container");
 
     let view_desc = container.view_descriptor(
         nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
     );
-    let mut view = container.lock_view(&view_desc);
-    let object_container_view = view
-        .object_container_views_mut()
-        .next()
-        .expect("expected matching object container view");
-    let transforms = nalfecs::object_container_iter!(
-        <component::Transform, mut component::RigidBody>,
-        object_container_view,
-    )
-    .map(|(transform, rigid_body)| {
-        rigid_body.0.push_str("|modified|");
-        transform.0.clone()
-    })
-    .collect::<Vec<_>>();
+    let transforms = container.write(&view_desc, |view| {
+        let object_container_view = view
+            .object_container_views_mut()
+            .next()
+            .expect("expected matching object container view");
+        nalfecs::object_container_iter!(
+            <component::Transform, mut component::RigidBody>,
+            object_container_view,
+        )
+        .map(|(transform, rigid_body)| {
+            rigid_body.0.push_str("|modified|");
+            transform.0.clone()
+        })
+        .collect::<Vec<_>>()
+    });
 
     assert_eq!(transforms, ["transform", "second transform"]);
-    drop(view);
 
     let all_modified = container.component_iter::<component::RigidBody, _>(|iter| {
         let mut all_modified = true;
@@ -235,35 +229,35 @@ fn container_get_by_object_index() {
         Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
 
-    let object_index = container.deferred(|deferred| {
-        deferred
-            .add(RigidBox {
-                label: "rigid_box_0".to_string(),
-                transform: component::Transform("transform_0".to_string()),
-                rigid_body: component::RigidBody("rigid_body_0".to_string()),
-                appearance: component::Appearance("appearance_0".to_string()),
-            })
-            .expect("expected matching archetype container")
-    });
+    let object_index = container
+        .add_later(RigidBox {
+            label: "rigid_box_0".to_string(),
+            transform: component::Transform("transform_0".to_string()),
+            rigid_body: component::RigidBody("rigid_body_0".to_string()),
+            appearance: component::Appearance("appearance_0".to_string()),
+        })
+        .expect("expected matching archetype container");
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody, mut component::Appearance>));
 
-    let mut view = container.lock_view_for_object(&view_desc, object_index);
-    let (transform, rigid_body, appearance) = nalfecs::container_get!(
-        <component::Transform, mut component::RigidBody, mut component::Appearance>,
-        &mut view,
-        object_index,
-    )
-    .expect("expected component set for object index");
+    container.write(&view_desc, |view| {
+        let (transform, rigid_body, appearance) = nalfecs::container_get!(
+            <component::Transform, mut component::RigidBody, mut component::Appearance>,
+            view,
+            object_index,
+        )
+        .expect("expected component set for object index");
 
-    assert_eq!(transform.0, "transform_0");
-    rigid_body.0.push_str("|m1|");
-    appearance.0.push_str("|m2|");
-    drop(view);
+        assert_eq!(transform.0, "transform_0");
+        rigid_body.0.push_str("|m1|");
+        appearance.0.push_str("|m2|");
+    });
 
-    let mut view = container.lock_view_for_object(&view_desc, object_index);
-    let (_transform, rigid_body, appearance) = nalfecs::container_get!(
-        <component::Transform, mut component::RigidBody, mut component::Appearance>,
+    let reading = container
+        .view_descriptor(nalfecs::type_descriptors!(<component::RigidBody, component::Appearance>));
+    let mut view = container.lock_view_for_object(&reading, object_index);
+    let (rigid_body, appearance) = nalfecs::container_get!(
+        <component::RigidBody, component::Appearance>,
         &mut view,
         object_index,
     )
@@ -315,65 +309,61 @@ async fn parallel_add_remove_through_container() {
                 // Seed deterministically per task to avoid relying on OS entropy APIs.
                 let mut rng = rand::rngs::SmallRng::seed_from_u64(task_id as u64 + 1);
 
-                container
-                    .deferred_async(async |deferred| {
-                        for item_id in 0..ITEMS_PER_TASK {
-                            let add_box = || {
-                                deferred
-                                    .add(RigidBox {
-                                        label: format!("rigid_box_{task_id}_{item_id}"),
-                                        transform: component::Transform(format!(
-                                            "transform_{task_id}_{item_id}"
-                                        )),
-                                        rigid_body: component::RigidBody(format!(
-                                            "rigid_body_{task_id}_{item_id}"
-                                        )),
-                                        appearance: component::Appearance(format!(
-                                            "appearance_{task_id}_{item_id}"
-                                        )),
-                                    })
-                                    .expect("expected matching object container")
-                            };
-                            let add_sphere = || {
-                                deferred
-                                    .add(RigidSphere {
-                                        label: format!("rigid_sphere_{task_id}_{item_id}"),
-                                        transform: component::Transform(format!(
-                                            "transform_{task_id}_{item_id}"
-                                        )),
-                                        rigid_body: component::RigidBody(format!(
-                                            "rigid_body_{task_id}_{item_id}"
-                                        )),
-                                        appearance: component::Appearance(format!(
-                                            "appearance_{task_id}_{item_id}"
-                                        )),
-                                    })
-                                    .expect("expected matching object container")
-                            };
+                for item_id in 0..ITEMS_PER_TASK {
+                    let add_box = || {
+                        container
+                            .add_later(RigidBox {
+                                label: format!("rigid_box_{task_id}_{item_id}"),
+                                transform: component::Transform(format!(
+                                    "transform_{task_id}_{item_id}"
+                                )),
+                                rigid_body: component::RigidBody(format!(
+                                    "rigid_body_{task_id}_{item_id}"
+                                )),
+                                appearance: component::Appearance(format!(
+                                    "appearance_{task_id}_{item_id}"
+                                )),
+                            })
+                            .expect("expected matching object container")
+                    };
+                    let add_sphere = || {
+                        container
+                            .add_later(RigidSphere {
+                                label: format!("rigid_sphere_{task_id}_{item_id}"),
+                                transform: component::Transform(format!(
+                                    "transform_{task_id}_{item_id}"
+                                )),
+                                rigid_body: component::RigidBody(format!(
+                                    "rigid_body_{task_id}_{item_id}"
+                                )),
+                                appearance: component::Appearance(format!(
+                                    "appearance_{task_id}_{item_id}"
+                                )),
+                            })
+                            .expect("expected matching object container")
+                    };
 
-                            let (rigid_box_index, rigid_sphere_index) = if rng.random_bool(0.5) {
-                                let rigid_box_index = add_box();
-                                let rigid_sphere_index = add_sphere();
-                                (rigid_box_index, rigid_sphere_index)
-                            } else {
-                                let rigid_sphere_index = add_sphere();
-                                let rigid_box_index = add_box();
-                                (rigid_box_index, rigid_sphere_index)
-                            };
+                    let (rigid_box_index, rigid_sphere_index) = if rng.random_bool(0.5) {
+                        let rigid_box_index = add_box();
+                        let rigid_sphere_index = add_sphere();
+                        (rigid_box_index, rigid_sphere_index)
+                    } else {
+                        let rigid_sphere_index = add_sphere();
+                        let rigid_box_index = add_box();
+                        (rigid_box_index, rigid_sphere_index)
+                    };
 
-                            rigid_box_indices
-                                .lock()
-                                .expect("mutex poisoned")
-                                .push(rigid_box_index);
-                            rigid_sphere_indices
-                                .lock()
-                                .expect("mutex poisoned")
-                                .push(rigid_sphere_index);
+                    rigid_box_indices
+                        .lock()
+                        .expect("mutex poisoned")
+                        .push(rigid_box_index);
+                    rigid_sphere_indices
+                        .lock()
+                        .expect("mutex poisoned")
+                        .push(rigid_sphere_index);
 
-                            tokio::task::yield_now().await;
-                        }
-                    })
-                    .await;
+                    tokio::task::yield_now().await;
+                }
             })
         })
         .collect();
@@ -428,16 +418,11 @@ async fn parallel_add_remove_through_container() {
             let (rigid_boxes, rigid_spheres) = (rigid_boxes.to_vec(), rigid_spheres.to_vec());
 
             tokio::spawn(async move {
-                container
-                    .deferred_async(async |deferred| {
-                        for (rigid_box, rigid_sphere) in rigid_boxes.into_iter().zip(rigid_spheres)
-                        {
-                            assert!(deferred.remove(rigid_box));
-                            assert!(deferred.remove(rigid_sphere));
-                            tokio::task::yield_now().await;
-                        }
-                    })
-                    .await;
+                for (rigid_box, rigid_sphere) in rigid_boxes.into_iter().zip(rigid_spheres) {
+                    container.remove_later(rigid_box);
+                    container.remove_later(rigid_sphere);
+                    tokio::task::yield_now().await;
+                }
             })
         })
         .collect();
@@ -463,38 +448,38 @@ async fn modify_some_components(
                 nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
             );
 
-            let mut view = container.lock_view(&view_desc);
-            let iter = nalfecs::container_iter!(
-                <component::Transform, mut component::RigidBody>,
-                &mut view,
-            );
+            container.write(&view_desc, |view| {
+                let iter = nalfecs::container_iter!(
+                    <component::Transform, mut component::RigidBody>,
+                    view,
+                );
 
-            let mut modified_count = 0;
-            for (_object_index, _transform, rigid_body) in iter {
-                rigid_body.0.push_str(marker);
-                modified_count += 1;
-            }
-
-            modified_count
+                let mut modified_count = 0;
+                for (_object, _transform, rigid_body) in iter {
+                    rigid_body.0.push_str(marker);
+                    modified_count += 1;
+                }
+                modified_count
+            })
         }
         ComponentToModify::Appearance => {
             let view_desc = container.view_descriptor(
                 nalfecs::type_descriptors!(<component::Transform, mut component::Appearance>),
             );
 
-            let mut view = container.lock_view(&view_desc);
-            let iter = nalfecs::container_iter!(
-                <component::Transform, mut component::Appearance>,
-                &mut view,
-            );
+            container.write(&view_desc, |view| {
+                let iter = nalfecs::container_iter!(
+                    <component::Transform, mut component::Appearance>,
+                    view,
+                );
 
-            let mut modified_count = 0;
-            for (_object_index, _transform, appearance) in iter {
-                appearance.0.push_str(marker);
-                modified_count += 1;
-            }
-
-            modified_count
+                let mut modified_count = 0;
+                for (_object, _transform, appearance) in iter {
+                    appearance.0.push_str(marker);
+                    modified_count += 1;
+                }
+                modified_count
+            })
         }
     }
 }
@@ -536,16 +521,14 @@ fn single_component_immutable_iteration() {
     ]);
 
     const ITEM_COUNT: usize = 5;
-    container.deferred(|deferred| {
-        for i in 0..ITEM_COUNT {
-            let _ = deferred.add(RigidBox {
-                label: format!("rigid_box_{i}"),
-                transform: component::Transform(format!("transform_{i}")),
-                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-                appearance: component::Appearance(format!("appearance_{i}")),
-            });
-        }
-    });
+    for i in 0..ITEM_COUNT {
+        let _ = container.add_later(RigidBox {
+            label: format!("rigid_box_{i}"),
+            transform: component::Transform(format!("transform_{i}")),
+            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+            appearance: component::Appearance(format!("appearance_{i}")),
+        });
+    }
 
     // Use component_iter to iterate over just Transform components
     let count = container.component_iter::<component::Transform, _>(|iter| iter.count());
@@ -567,16 +550,14 @@ fn single_component_mutable_iteration() {
     ]);
 
     const ITEM_COUNT: usize = 5;
-    container.deferred(|deferred| {
-        for i in 0..ITEM_COUNT {
-            let _ = deferred.add(RigidBox {
-                label: format!("rigid_box_{i}"),
-                transform: component::Transform(format!("transform_{i}")),
-                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-                appearance: component::Appearance(format!("appearance_{i}")),
-            });
-        }
-    });
+    for i in 0..ITEM_COUNT {
+        let _ = container.add_later(RigidBox {
+            label: format!("rigid_box_{i}"),
+            transform: component::Transform(format!("transform_{i}")),
+            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+            appearance: component::Appearance(format!("appearance_{i}")),
+        });
+    }
 
     // Use component_iter_mut to iterate over mutable RigidBody components
     let modified_count = container.component_iter_mut::<component::RigidBody, _>(|iter| {
@@ -606,45 +587,33 @@ fn iterating_component_set_exposes_object_index() {
     ]);
 
     const ITEM_COUNT: usize = 4;
-    container.deferred(|deferred| {
-        for i in 0..ITEM_COUNT {
-            let _ = deferred.add(RigidBox {
-                label: format!("rigid_box_{i}"),
-                transform: component::Transform(format!("transform_{i}")),
-                rigid_body: component::RigidBody(format!("rigid_body_{i}")),
-                appearance: component::Appearance(format!("appearance_{i}")),
-            });
-        }
-    });
+    for i in 0..ITEM_COUNT {
+        let _ = container.add_later(RigidBox {
+            label: format!("rigid_box_{i}"),
+            transform: component::Transform(format!("transform_{i}")),
+            rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+            appearance: component::Appearance(format!("appearance_{i}")),
+        });
+    }
 
     let view_desc = container.view_descriptor(
         nalfecs::type_descriptors!(<component::Transform, mut component::RigidBody>),
     );
 
-    let mut view = container.lock_view(&view_desc);
-    let iter = nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
-        &mut view,
-    );
-
-    let indices: Vec<nalfecs::ObjectIndex> = iter
-        .map(|(object_index, _transform, rigid_body)| {
-            rigid_body.0.push_str("|seen|");
-            object_index
-        })
-        .collect();
+    let indices: Vec<nalfecs::ObjectIndex> = container.write(&view_desc, |view| {
+        nalfecs::container_iter!(<component::Transform, mut component::RigidBody>, view)
+            .map(|(object, _transform, rigid_body)| {
+                rigid_body.0.push_str("|seen|");
+                object.index()
+            })
+            .collect()
+    });
 
     assert_eq!(indices.len(), ITEM_COUNT);
-    drop(view);
 
-    container.deferred(|deferred| {
-        for &index in &indices {
-            assert!(
-                deferred.remove(index),
-                "expected object reachable by iterated object index"
-            );
-        }
-    });
+    for &index in &indices {
+        container.remove_later(index);
+    }
 
     assert_eq!(
         container.component_iter::<String, _>(|iter| iter.count()),

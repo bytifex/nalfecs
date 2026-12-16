@@ -1,12 +1,29 @@
-error[E0505]: cannot move out of `view` because it is borrowed
-  --> tests/ui/soundness_container_iter_outlives_view.rs:15:10
+error: lifetime may not live long enough
+  --> tests/ui/soundness_container_iter_outlives_view.rs:16:42
    |
-12 |     let mut view = container.lock_view(&view_desc);
+16 |         container.write(&writing, |view| nalfecs::container_iter!(<mut Pos>, view).collect());
+   |                                    ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                    |   |
+   |                                    |   return type of closure is Vec<(ObjectRef<'2>, &mut Pos)>
+   |                                    has type `&'1 mut ComponentView<'_, (nalfecs::Write<Pos>, ())>`
+
+error: lifetime may not live long enough
+  --> tests/ui/soundness_container_iter_outlives_view.rs:16:42
+   |
+16 |         container.write(&writing, |view| nalfecs::container_iter!(<mut Pos>, view).collect());
+   |                                    ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'3` must outlive `'2`
+   |                                    |   |
+   |                                    |   return type of closure is Vec<(ObjectRef<'2>, &mut Pos)>
+   |                                    has type `&mut ComponentView<'3, (nalfecs::Write<Pos>, ())>`
+
+error[E0505]: cannot move out of `view` because it is borrowed
+  --> tests/ui/soundness_container_iter_outlives_view.rs:24:10
+   |
+22 |     let mut view = container.lock_view(&reading);
    |         -------- binding `view` declared here
-13 |
-14 |     let components: Vec<_> = nalfecs::container_iter!(<mut Pos>, &mut view).collect();
-   |                                                                  --------- borrow of `view` occurs here
-15 |     drop(view);
+23 |     let handles: Vec<_> = nalfecs::container_iter!(<Pos>, &mut view).collect();
+   |                                                           --------- borrow of `view` occurs here
+24 |     drop(view);
    |          ^^^^ move out of `view` occurs here
-16 |     for (_index, pos) in components {
-   |                          ---------- borrow later used here
+25 |     for (object, pos) in handles {
+   |                          ------- borrow later used here

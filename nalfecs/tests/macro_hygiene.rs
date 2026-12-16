@@ -45,39 +45,39 @@ mod shadowed {
         let container = ::nalfecs::Container::new([::std::boxed::Box::new(BoxContainer::new())
             as ::std::boxed::Box<dyn ::nalfecs::ObjectContainer>]);
 
-        let index = container.deferred(|deferred| {
+        let index = {
             for id in 0..3 {
-                let _ = deferred.add(Bx {
+                let _ = container.add_later(Bx {
                     pos: super::Pos(id),
                     r#type: super::Kind(id * 10),
                 });
             }
-            deferred
-                .add(Bx {
+            container
+                .add_later(Bx {
                     pos: super::Pos(7),
                     r#type: super::Kind(70),
                 })
                 .unwrap()
-        });
+        };
 
         let view_desc =
             container.view_descriptor(::nalfecs::type_descriptors!(<super::Pos, mut super::Kind>));
-        let mut view = container.lock_view(&view_desc);
+        container.write(&view_desc, |view| {
+            // Variables named like the macros' own locals.
+            let iter = 0;
+            let containers = 0;
+            let component_index = 0;
+            let count = ::nalfecs::container_iter!(<super::Pos, mut super::Kind>, view)
+                .filter(|(_, pos, kind)| kind.0 == pos.0 * 10 + iter + containers + component_index)
+                .count();
 
-        // Variables named like the macros' own locals.
-        let iter = 0;
-        let containers = 0;
-        let component_index = 0;
-        let count = ::nalfecs::container_iter!(<super::Pos, mut super::Kind>, &mut view)
-            .filter(|(_, pos, kind)| kind.0 == pos.0 * 10 + iter + containers + component_index)
-            .count();
+            let object_index = index;
+            let found =
+                ::nalfecs::container_get!(<super::Pos, mut super::Kind>, view, object_index)
+                    .map(|(pos, kind)| (pos.0, kind.0));
 
-        let object_index = index;
-        let found =
-            ::nalfecs::container_get!(<super::Pos, mut super::Kind>, &mut view, object_index)
-                .map(|(pos, kind)| (pos.0, kind.0));
-
-        (count, found)
+            (count, found)
+        })
     }
 }
 
@@ -143,36 +143,41 @@ mod constants_named_like_generated_variables {
         let world = ::nalfecs::Container::new([
             Box::new(BallContainer::new()) as Box<dyn ::nalfecs::ObjectContainer>
         ]);
-        let ball = world.deferred(|deferred| {
-            deferred
-                .add(Ball {
-                    pos: Pos(1),
-                    vel: Vel(2),
-                })
-                .unwrap()
-        });
+        let ball = world
+            .add_later(Ball {
+                pos: Pos(1),
+                vel: Vel(2),
+            })
+            .unwrap();
 
         let desc = world.view_descriptor(::nalfecs::type_descriptors!(<mut Pos, ?Vel>));
-        let mut v = world.lock_view(&desc);
-        for (_, p, q) in ::nalfecs::container_iter!(<mut Pos, ?Vel>, &mut v) {
-            p.0 += q.map_or(0, |q| q.0);
-        }
-        let found = ::nalfecs::container_get!(<mut Pos, ?Vel>, &mut v, ball).map(|(p, _)| p.0);
-        assert_eq!(found, Some(3));
-        for part in v.object_container_views_mut() {
-            for (p, _) in ::nalfecs::object_container_iter!(<mut Pos, ?Vel>, part) {
-                p.0 += 1;
+        world.write(&desc, |v| {
+            for (_, p, q) in ::nalfecs::container_iter!(<mut Pos, ?Vel>, v) {
+                p.0 += q.map_or(0, |q| q.0);
             }
+            let found = ::nalfecs::container_get!(<mut Pos, ?Vel>, v, ball).map(|(p, _)| p.0);
+            assert_eq!(found, Some(3));
+            for part in v.object_container_views_mut() {
+                for (p, _) in ::nalfecs::object_container_iter!(<mut Pos, ?Vel>, part) {
+                    p.0 += 1;
+                }
+            }
+        });
+        let reading = world.view_descriptor(::nalfecs::type_descriptors!(<Pos, ?Vel>));
+        let mut v = world.lock_view(&reading);
+        for (handle, p, _) in ::nalfecs::container_iter!(<Pos, ?Vel>, &mut v) {
+            p.update_later(|p| p.0 += 1);
+            assert_eq!(handle.index(), ball);
         }
         drop(v);
 
         let positions = world.view_descriptor(::nalfecs::type_descriptors!(<Pos>));
         let removals = world.subscribe_to_removals(&positions);
-        assert!(world.deferred(|deferred| deferred.remove(ball)));
+        world.remove_later(ball);
         let gone = removals.drain();
         let read: Vec<_> = ::nalfecs::removed_iter!(<Pos, ?Vel>, &gone)
             .map(|(_, p, q)| (p.0, q.map(|q| q.0)))
             .collect();
-        assert_eq!(read, [(4, Some(2))]);
+        assert_eq!(read, [(5, Some(2))]);
     }
 }

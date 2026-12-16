@@ -23,11 +23,9 @@ macro_rules! object_types {
         /// One scope adding `per_type` objects of every type: it changes
         /// every object type.
         fn add_to_every_type(container: &Container, per_type: u32) {
-            container.deferred(|deferred| {
-                for i in 0..per_type {
-                    $(let _ = deferred.add($object { pos: Pos(i) }).unwrap();)*
-                }
-            });
+            for i in 0..per_type {
+                $(let _ = container.add_later($object { pos: Pos(i) }).unwrap();)*
+            }
         }
     };
 }

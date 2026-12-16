@@ -8,11 +8,11 @@ pub struct Bx {
 fn main() {
     let container =
         nalfecs::Container::new([Box::new(BoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>]);
-    let index = container.deferred(|deferred| deferred.add(Bx { pos: Pos(0) })).unwrap();
+    let index = container.add_later(Bx { pos: Pos(0) }).unwrap();
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
-    let mut view = container.lock_view(&view_desc);
-
-    let (first,) = nalfecs::container_get!(<mut Pos>, &mut view, index).unwrap();
-    let (second,) = nalfecs::container_get!(<mut Pos>, &mut view, index).unwrap();
-    first.0 += second.0;
+    container.write(&view_desc, |view| {
+        let (first,) = nalfecs::container_get!(<mut Pos>, view, index).unwrap();
+        let (second,) = nalfecs::container_get!(<mut Pos>, view, index).unwrap();
+        first.0 += second.0;
+    });
 }

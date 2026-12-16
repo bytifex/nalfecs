@@ -1,6 +1,6 @@
 # Deferred writes: read-only views, writes that apply later
 
-Status: accepted, being implemented.
+Status: implemented.
 
 ## Why
 
@@ -71,7 +71,9 @@ Iterating a view (`container_iter!`, `container_get!`,
   `remove_later()` queues its removal. It is `Copy`, and compares and hashes
   like its index.
 - `ComponentRef<'v, T>` for each component: it dereferences to `&T`, and
-  has `set_later(value)` and `update_later(closure)`.
+  has `set_later(value)` and `update_later(closure)`. Like `&T`, it is
+  `Copy` and compares with whatever `T` compares with; `.get().clone()`
+  clones the component.
 
 Neither method returns anything. A write to an object that is removed by the
 time the write is applied is dropped.
@@ -114,14 +116,19 @@ not write what another one uses still holds; read views never conflict.
 ### When writes are applied
 
 A view buffers the writes and removals made through its handles, and
-commits them to the container when it is dropped, in the order they were
-made. `add_later` and `remove_later` on the container commit right away.
+commits them to the container when it is dropped: its writes first, each
+component's in the order they were made, then its removals. So an object
+written and removed by one view is removed with the written values, which
+its removal event shows. `add_later` and `remove_later` on the container commit right away.
 Committed operations of an object type are kept in one queue, in commit
 order, and applied together, as one batch, holding every lock of the object
 type for writing.
 
 Nobody waits to apply. Operations are applied by the next access of their
-object type:
+object type. A view being dropped tries right away, and so does
+`Container::remove_later`, so that subscribers to removals receive them as
+soon as the object type is free (an add can only be seen by an access, which
+applies it first). Then:
 
 - **Threads** (`lock_view`, `container.write`, `component_iter`, ...)
   apply the queue of every object type they are about to lock, *waiting*
@@ -261,3 +268,11 @@ component list types gain the buffer per read component.
   them. Keep views short, as before.
 - `update_later` closures run on whichever thread applies the batch, under
   the object type's locks: keep them short.
+- Queuing costs more than writing in place, most for loops that write every
+  object. Measured (release, `cargo bench -- single_thread`), writing two
+  components of every object of a 3-component view: 75,000 objects take
+  2.9 ms queued against 68 µs in place, 750 objects 12 µs against 0.6 µs;
+  1,000 lookups by index writing one component take 11 µs queued against
+  9 µs in place. Hence `Container::write` for such loops. Much of the large
+  loops' cost is the buffers growing from empty every frame: reusing them
+  (a pool per object type and component) is the next step.

@@ -49,6 +49,10 @@ impl LockedObjects<u32> for Stored {
     fn swap_remove_components(&mut self, _token: &Token, position: usize) -> u32 {
         self.values.swap_remove(position)
     }
+
+    fn component_by_type(&mut self, _type_id: TypeId) -> Option<(&ObjectPositions, &mut dyn Any)> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -59,15 +63,16 @@ struct Objects {
 }
 
 impl Objects {
-    /// What a deferred scope does when it ends: commits its adds, then tries
-    /// to apply them without waiting.
+    /// What a view does when it is dropped: commits its operations (here
+    /// adds), then tries to apply them without waiting.
     fn end_scope(&self, values: &[u32]) {
         let token = &Token::new();
-        let mut buffer = self.pending.buffer(token);
-        for &value in values {
-            buffer.push(PendingOperation::Add(self.indices.reserve(token), value));
-        }
-        self.pending.commit(token, buffer);
+        self.pending.commit(
+            token,
+            values
+                .iter()
+                .map(|&value| PendingOperation::Add(self.indices.reserve(token), value)),
+        );
         self.apply(true);
     }
 
@@ -154,15 +159,15 @@ fn loom_removing_an_object_whose_add_is_concurrent() {
             let container = container.clone();
             thread::spawn(move || {
                 let token = &Token::new();
-                let mut buffer = container.pending.buffer(token);
-                buffer.push(PendingOperation::Add(index, 7));
-                container.pending.commit(token, buffer);
+                container
+                    .pending
+                    .commit(token, [PendingOperation::Add(index, 7)]);
                 container.apply(true);
             })
         };
-        let mut buffer = container.pending.buffer(token);
-        buffer.push(PendingOperation::Remove(index));
-        container.pending.commit(token, buffer);
+        container
+            .pending
+            .commit(token, [PendingOperation::Remove(index)]);
         container.apply(true);
         adding.join().unwrap();
 

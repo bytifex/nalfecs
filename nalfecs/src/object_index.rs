@@ -1,8 +1,8 @@
 use crate::{ObjectContainerIndex, ObjectIndexInObjectContainer};
 
 /// Identifies an object in a [`Container`](crate::Container), as returned by
-/// [`Deferred::add`](crate::Deferred::add) and yielded by
-/// [`container_iter!`](crate::container_iter).
+/// [`Container::add_later`](crate::Container::add_later) and by
+/// [`ObjectRef::index`](crate::ObjectRef::index).
 ///
 /// It stays valid while the object exists. Once the object is removed, the
 /// index finds nothing, even if a new object reuses its slot. It only works

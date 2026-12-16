@@ -6,10 +6,13 @@ use std::{
 };
 
 use crate::{
-    __private::{self, ChangeTicks, ComponentAccessType, LockMode, RemovalSubscribers, Token},
+    __private::{
+        self, ChangeTicks, ComponentAccessType, LockMode, PendingOperation, RemovalSubscribers,
+        Token,
+    },
     ComponentIter, ComponentIterMut, ComponentList, ComponentView, ComponentViewDescriptor,
-    Deferred, MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
-    ObjectContainerIndex, ObjectIndex, Read, ViewDescriptors, WouldBlock, Write,
+    MissingContainerForObjectType, Object, ObjectContainer, ObjectContainerFor,
+    ObjectContainerIndex, ObjectIndex, ObjectNotAdded, Read, ViewDescriptors, WouldBlock, Write,
     component_access::ComponentAccess,
     component_iter::Slices,
     component_list::{AccessList, ReadOnlyAccessList},
@@ -18,36 +21,36 @@ use crate::{
     component_view_descriptor_for_object_container::{
         ComponentContainerId, ComponentViewDescriptorForObjectContainer,
     },
-    deadlock::{Blocking, Holder, LockKey, Need, OBJECTS_LOCK, WaitGraph, component_lock, merge},
+    deadlock::{Blocking, LockKey, Need, OBJECTS_LOCK, WaitGraph, component_lock, merge},
     inline_vec::InlineVec,
-    lock_async::{LockView, NotifyIfUnwinding, Waiters},
+    lock_async::{LockView, NotifyIfUnwinding, Task, Waiters},
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
     object_container_view::{ComponentContainerGuard, Guards, LockedPart, Objects},
     removal::{Queue, RemovalReceiver},
+    view_descriptors::ReadOnlyViewDescriptors,
 };
 
-/// # Adding and removing objects
+/// # Reading and writing
 ///
-/// Only inside a [`Container::deferred`] or [`Container::deferred_async`]
-/// scope: the [`Deferred`] handle queues adds and removes, and they are
-/// committed when the scope ends. There is no other way, so queued operations
-/// cannot be forgotten.
-///
-/// Committed operations are applied as soon as their object type is free.
-/// The end of the scope tries right away; if a view holds the object type,
-/// every later access to it (locking a view of it, ending another scope that
-/// changes it) tries again, until one succeeds. Applying never waits for a lock, except in
-/// [`Container::apply_pending`].
+/// Views ([`Container::lock_view`]) only read. Writes, adds and removes are
+/// queued ([`ComponentRef::set_later`](crate::ComponentRef::set_later),
+/// [`ComponentRef::update_later`](crate::ComponentRef::update_later),
+/// [`ObjectRef::remove_later`](crate::ObjectRef::remove_later),
+/// [`Container::add_later`], [`Container::remove_later`]), and applied by
+/// the next access of their object type; a view does not start while
+/// operations of its object types are queued (see
+/// [the crate's documentation](crate#when-operations-are-applied)).
+/// [`Container::write`] writes in place, for loops that write every object.
 ///
 /// # Locking
 ///
-/// Views ([`Container::lock_view`], [`Container::component_iter`], ...) and
-/// [`Container::apply_pending`] wait for the component locks they need,
-/// blocking the thread. Never do either while the same thread holds a view:
-/// that can deadlock, so it panics instead (in every build). To hold several
-/// views, lock them together: [`Container::lock_view`] takes a tuple of view
-/// descriptors. Ending a scope, queuing with [`Deferred`] and
+/// Views ([`Container::lock_view`], [`Container::component_iter`], ...),
+/// writing in place and [`Container::apply_pending`] wait for the component
+/// locks they need, blocking the thread. Never do any of them while the same
+/// thread holds a view: that can deadlock, so it panics instead (in every
+/// build). To hold several views, lock them together:
+/// [`Container::lock_view`] takes a tuple of view descriptors. Queuing and
 /// [`Container::try_lock_view`] never wait, and
 /// [`Container::lock_view_async`] waits by yielding to the executor, never
 /// by blocking the thread.
@@ -185,17 +188,6 @@ impl Container {
         &*self.0.object_containers[position]
     }
 
-    /// The object container at `position`, which stores `T` objects.
-    pub(crate) fn object_container_at_for<T>(&self, position: usize) -> &T::Container
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
-        as_any(self.object_container_at(position))
-            .downcast_ref::<T::Container>()
-            .expect("the object container at this position stores `T`")
-    }
-
     /// A container that stores objects of each of the object types `with`
     /// names:
     ///
@@ -312,11 +304,10 @@ impl Container {
             .then(|| self.view_descriptor(ComponentList::<L>::new()))
     }
 
-    /// Locks the component containers of every object container matching
-    /// `view_desc`, waiting for them if needed, and returns the view. The
-    /// locks are held until the view is dropped. Operations committed by
-    /// deferred scopes are applied first, if their object containers are
-    /// free.
+    /// Locks the components of every object type matching `view_desc` for
+    /// reading, waiting for them if needed, and returns the view. The locks
+    /// are held until the view is dropped. The operations queued on those
+    /// object types are applied first, waiting for their locks too.
     ///
     /// # Several views
     ///
@@ -327,11 +318,9 @@ impl Container {
     /// views. Their locks are taken together, in the order a single view
     /// takes its own, so this cannot deadlock either.
     ///
-    /// Views may cover the same object types, as long as no view writes a
-    /// component that another one uses in the same object type: they then
-    /// share the locks they both take. Views of different object types may
-    /// name the same component types, like `Position` here: those are
-    /// different components.
+    /// Views may cover the same object types: they share the locks they both
+    /// take. Views of different object types may name the same component
+    /// types, like `Position` here: those are different components.
     ///
     /// ```
     /// # use nalfecs::{Container, ObjectIndex};
@@ -346,21 +335,19 @@ impl Container {
     /// pub struct Arrow { position: Position, target: Target }
     ///
     /// let container = Container::builder().with::<Enemy>().with::<Arrow>().build();
-    /// container.deferred(|deferred| {
-    ///     let enemy = deferred.add(Enemy { position: Position(5.0), health: Health(10) }).unwrap();
-    ///     deferred.add(Arrow { position: Position(5.0), target: Target(enemy) }).unwrap();
-    /// });
+    /// let enemy = container.add_later(Enemy { position: Position(5.0), health: Health(10) }).unwrap();
+    /// container.add_later(Arrow { position: Position(5.0), target: Target(enemy) }).unwrap();
     ///
     /// let arrows = container.view_descriptor(nalfecs::type_descriptors!(<Position, Target>));
-    /// let enemies = container.view_descriptor(nalfecs::type_descriptors!(<Position, mut Health>));
+    /// let enemies = container.view_descriptor(nalfecs::type_descriptors!(<Position, Health>));
     /// // Iterating the arrows while looking up their targets.
     /// let (mut arrows, mut enemies) = container.lock_view((&arrows, &enemies));
     /// for (_arrow, position, target) in nalfecs::container_iter!(<Position, Target>, &mut arrows) {
     ///     if let Some((enemy_position, health)) =
-    ///         nalfecs::container_get!(<Position, mut Health>, &mut enemies, target.0)
+    ///         nalfecs::container_get!(<Position, Health>, &mut enemies, target.0)
     ///     {
     ///         if enemy_position.0 == position.0 {
-    ///             health.0 -= 3;
+    ///             health.update_later(|health| health.0 -= 3);
     ///         }
     ///     }
     /// }
@@ -379,11 +366,9 @@ impl Container {
     /// pub struct Unit { position: Position }
     ///
     /// let container = Container::builder().with::<Unit>().build();
-    /// container.deferred(|deferred| {
-    ///     for x in [0.0, 1.0, 5.0] {
-    ///         deferred.add(Unit { position: Position(x) }).unwrap();
-    ///     }
-    /// });
+    /// for x in [0.0, 1.0, 5.0] {
+    ///     container.add_later(Unit { position: Position(x) }).unwrap();
+    /// }
     ///
     /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     /// let (mut units, mut others) = container.lock_view((&positions, &positions));
@@ -403,13 +388,17 @@ impl Container {
     /// - If this thread already holds a view.
     /// - If waiting would deadlock with a task holding views across
     ///   `.await`s (see [`Container::lock_view_async`]).
-    /// - If one of the views writes a component that another one uses in
-    ///   the same object type.
-    /// - If the destructor of a component removed by a committed operation
-    ///   panics.
+    /// - If applying the queued operations panics: a destructor of a
+    ///   removed component or replaced value, or an `update_later` closure.
     #[track_caller]
     #[must_use]
-    pub fn lock_view<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
+    pub fn lock_view<D: ReadOnlyViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
+        self.lock_views(view_descs)
+    }
+
+    /// [`Container::lock_view`] of any view descriptors, written ones too.
+    #[track_caller]
+    fn lock_views<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
         assert_can_block_on_locks("locking a component view");
         let needs = || view_descs.needs(self);
         view_descs
@@ -424,11 +413,13 @@ impl Container {
         &self,
         view_desc: &ComponentViewDescriptor<L>,
         mode: LockMode<'_>,
-        holder: Option<&Holder>,
+        task: Option<&Task<'_>>,
     ) -> Option<ComponentView<'_, L>> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
-        self.try_apply_pending_of(view_desc.positions());
+        if !self.apply_queues(view_desc.positions(), !mode.is_try(), task) {
+            return None;
+        }
         // Only waiting needs it, and it checks that no view is held.
         let _acquisition = (!mode.is_try()).then(ViewAcquisition::start);
         // A deadlock found halfway releases the locks taken so far.
@@ -444,31 +435,31 @@ impl Container {
                     .map(|part| part.into_view(&self.0.change_ticks))
             })
             .collect::<Option<_>>()?;
-        Some(self.view(views, view_desc, holder))
+        Some(self.view(views, view_desc, task))
     }
 
     /// Like [`Container::lock_view`], but fails instead of waiting for a
     /// lock. Can be called while holding another view. Takes a view
     /// descriptor, or a tuple of them, like [`Container::lock_view`].
     ///
-    /// Committed operations are applied first, like for
-    /// [`Container::lock_view`]; if this thread holds another view, the
-    /// destructors of the components they remove run while it is held.
+    /// The operations queued on the views' object types are applied first,
+    /// like for [`Container::lock_view`], if that does not have to wait; if
+    /// this thread holds another view, the destructors of the components
+    /// they remove run while it is held.
     ///
     /// # Errors
     ///
-    /// [`WouldBlock`] if a lock the views need is held, by another thread or
-    /// by a view of this one, or if a thread is waiting to write it (a
-    /// waiting writer goes first).
+    /// [`WouldBlock`] if a lock the views need is held for writing, or a
+    /// thread waits to write it (a waiting writer goes first), or if
+    /// operations are queued on their object types that cannot be applied
+    /// without waiting.
     ///
     /// # Panics
     ///
-    /// - If one of the views writes a component that another one uses in
-    ///   the same object type.
-    /// - If the destructor of a component removed by a committed operation
-    ///   panics.
+    /// If applying the queued operations panics: a destructor of a removed
+    /// component or replaced value, or an `update_later` closure.
     #[track_caller]
-    pub fn try_lock_view<D: ViewDescriptors>(
+    pub fn try_lock_view<D: ReadOnlyViewDescriptors>(
         &self,
         view_descs: D,
     ) -> Result<D::Views<'_>, WouldBlock> {
@@ -493,14 +484,12 @@ impl Container {
     /// # #[nalfecs::object]
     /// # pub struct Ball { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with::<Ball>().build();
-    /// # container.deferred(|deferred| {
-    /// #     deferred.add(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
-    /// # });
-    /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+    /// # container.add_later(Ball { position: Position(0.0), velocity: Velocity(1.0) }).unwrap();
+    /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<Position, Velocity>));
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
     /// let mut view = container.lock_view_async(&movement).await;
-    /// for (_index, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, &mut view) {
-    ///     position.0 += velocity.0;
+    /// for (_ball, position, velocity) in nalfecs::container_iter!(<Position, Velocity>, &mut view) {
+    ///     position.set_later(Position(position.0 + velocity.0));
     /// }
     /// # });
     /// ```
@@ -530,7 +519,7 @@ impl Container {
     ///   (`join!`, `select!`) count as that task, and tasks polled with a
     ///   waker without data, like [`Waker::noop`](std::task::Waker::noop),
     ///   are not checked.
-    pub fn lock_view_async<D: ViewDescriptors>(&self, view_descs: D) -> LockView<'_, D> {
+    pub fn lock_view_async<D: ReadOnlyViewDescriptors>(&self, view_descs: D) -> LockView<'_, D> {
         LockView::new(self, view_descs)
     }
 
@@ -548,7 +537,18 @@ impl Container {
     /// Like [`Container::lock_view`].
     #[track_caller]
     #[must_use]
-    pub fn lock_view_for_object<L: AccessList>(
+    pub fn lock_view_for_object<L: ReadOnlyAccessList>(
+        &self,
+        view_desc: &ComponentViewDescriptor<L>,
+        object_index: ObjectIndex,
+    ) -> ComponentView<'_, L> {
+        self.lock_view_for_object_of(view_desc, object_index)
+    }
+
+    /// [`Container::lock_view_for_object`] of any view descriptor, written
+    /// ones too.
+    #[track_caller]
+    fn lock_view_for_object_of<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
         object_index: ObjectIndex,
@@ -558,7 +558,7 @@ impl Container {
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
         let object_container_index = object_index.object_container_index;
         if object_container_index.container_id == self.0.id {
-            self.try_apply_pending_of([object_container_index.position]);
+            self.apply_queues([object_container_index.position], true, None);
         }
         let _acquisition = ViewAcquisition::start();
         // A deadlock found halfway releases the locks taken so far.
@@ -590,10 +590,10 @@ impl Container {
         &'a self,
         views: Parts<'a, L>,
         view_desc: &ComponentViewDescriptor<L>,
-        holder: Option<&Holder>,
+        task: Option<&Task<'_>>,
     ) -> ComponentView<'a, L> {
         // Recorded before anything else can fail.
-        let holding = holder.map(|holder| {
+        let holding = task.and_then(|task| task.holder.as_ref()).map(|holder| {
             self.0.wait_graph.hold(
                 holder.owner.clone(),
                 needs_of(view_desc.view_descriptors.iter()),
@@ -613,6 +613,7 @@ impl Container {
             &self.0.change_ticks,
             &self.0.waiters,
             holding,
+            self,
         )
     }
 
@@ -648,6 +649,7 @@ impl Container {
         }
 
         Some(LockedPart {
+            object_container: container,
             object_container_index: index,
             objects: Objects::Owned(objects),
             guards,
@@ -744,6 +746,7 @@ impl Container {
                     })
                     .collect();
                 LockedPart {
+                    object_container: container,
                     object_container_index: index,
                     objects: Objects::Shared(Rc::clone(&objects)),
                     guards: view_guards,
@@ -821,13 +824,13 @@ impl Container {
         &'a self,
         parts: Vec<LockedPart<'a>>,
         view_desc: &ComponentViewDescriptor<L>,
-        holder: Option<&Holder>,
+        task: Option<&Task<'_>>,
     ) -> ComponentView<'a, L> {
         let views = parts
             .into_iter()
             .map(|part| part.into_view(&self.0.change_ticks))
             .collect();
-        self.view(views, view_desc, holder)
+        self.view(views, view_desc, task)
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -839,7 +842,10 @@ impl Container {
     /// Like [`Container::lock_view`]: if this thread already holds a view,
     /// or if waiting would deadlock with a task.
     #[track_caller]
-    pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
+    pub fn component_iter<T: Send + 'static, R>(
+        &self,
+        f: impl FnOnce(ComponentIter<'_, T>) -> R,
+    ) -> R {
         let view_desc =
             self.view_descriptor_of::<(Read<T>, ())>(&[ComponentAccess::immutable::<T>()], None);
         let mut view = self.lock_view(&view_desc);
@@ -847,7 +853,7 @@ impl Container {
             .object_container_views_mut()
             .map(|view| {
                 let (_, (components, ())) = view.split();
-                components.as_slice()
+                components.container().as_slice()
             })
             .collect();
         f(slices.as_slice().iter().copied().flatten())
@@ -872,9 +878,7 @@ impl Container {
     /// }
     ///
     /// let container = Container::builder().with::<Ball>().build();
-    /// container.deferred(|deferred| {
-    ///     deferred.add(Ball { position: Position(0.0) }).unwrap();
-    /// });
+    /// container.add_later(Ball { position: Position(0.0) }).unwrap();
     /// let moved = container.view_descriptor(nalfecs::type_descriptors!(<changed Position>));
     /// let last_look = container.lock_view(&moved).change_tick();
     ///
@@ -891,13 +895,13 @@ impl Container {
     /// Like [`Container::lock_view`]: if this thread already holds a view,
     /// or if waiting would deadlock with a task.
     #[track_caller]
-    pub fn component_iter_mut<T: 'static, R>(
+    pub fn component_iter_mut<T: Send + 'static, R>(
         &self,
         f: impl FnOnce(ComponentIterMut<'_, T>) -> R,
     ) -> R {
         let view_desc =
             self.view_descriptor_of::<(Write<T>, ())>(&[ComponentAccess::mutable::<T>()], None);
-        let mut view = self.lock_view(&view_desc);
+        let mut view = self.lock_views(&view_desc);
         let slices: Vec<&mut [T]> = view
             .object_container_views_mut()
             .map(|view| {
@@ -923,7 +927,7 @@ impl Container {
     /// # #[nalfecs::object]
     /// # pub struct Enemy { health: Health }
     /// let container = Container::builder().with::<Enemy>().build();
-    /// let enemy = container.deferred(|deferred| deferred.add(Enemy { health: Health(10) }).unwrap());
+    /// let enemy = container.add_later(Enemy { health: Health(10) }).unwrap();
     ///
     /// container.component_mut::<Health, _>(enemy, |health| health.0 -= 3);
     /// assert_eq!(container.component::<Health, _>(enemy, |health| health.0), Some(7));
@@ -934,7 +938,7 @@ impl Container {
     /// Like [`Container::lock_view`]: if this thread already holds a view,
     /// or if waiting would deadlock with a task.
     #[track_caller]
-    pub fn component<T: 'static, R>(
+    pub fn component<T: Send + 'static, R>(
         &self,
         index: ObjectIndex,
         f: impl FnOnce(&T) -> R,
@@ -948,7 +952,7 @@ impl Container {
         let part = view.object_container_view_mut(index.object_container_index)?;
         let (split, (components, ())) = part.split();
         let position = split.position_of(index.object_index_in_object_container)?;
-        Some(f(components.get(position)?))
+        Some(f(components.get(position)?.get()))
     }
 
     /// Like [`Container::component`], with the component locked for
@@ -960,7 +964,7 @@ impl Container {
     /// Like [`Container::lock_view`]: if this thread already holds a view,
     /// or if waiting would deadlock with a task.
     #[track_caller]
-    pub fn component_mut<T: 'static, R>(
+    pub fn component_mut<T: Send + 'static, R>(
         &self,
         index: ObjectIndex,
         f: impl FnOnce(&mut T) -> R,
@@ -970,7 +974,7 @@ impl Container {
             &[ComponentAccess::mutable::<T>()],
             Some(position),
         );
-        let mut view = self.lock_view_for_object(&view_desc, index);
+        let mut view = self.lock_view_for_object_of(&view_desc, index);
         let part = view.object_container_view_mut(index.object_container_index)?;
         let (split, (components, ())) = part.split();
         let position = split.position_of(index.object_index_in_object_container)?;
@@ -996,151 +1000,137 @@ impl Container {
         (index.container_id == self.0.id).then_some(index.position)
     }
 
-    /// Runs `f` with a [`Deferred`] handle for adding and removing objects,
-    /// then commits everything it queued and tries to apply it. Returns what
-    /// `f` returns. Never waits for a component lock.
+    /// Queues the add of `object`, and returns the index it will have. The
+    /// object is added when the queued operations of its object type are
+    /// applied: by the next access of the object type (a view locked, or
+    /// dropped), or by [`Container::apply_pending`].
     ///
     /// ```
-    /// # pub struct Pos(pub f32);
-    /// # pub struct Vel(pub f32);
-    /// # #[nalfecs::object]
-    /// # pub struct Ball { pos: Pos, vel: Vel }
-    /// # let container = nalfecs::Container::builder().with::<Ball>().build();
-    /// container.deferred(|deferred| {
-    ///     deferred.add(Ball { pos: Pos(-1.0), vel: Vel(0.0) }).unwrap();
-    ///     deferred.add(Ball { pos: Pos(1.0), vel: Vel(0.0) }).unwrap();
-    /// });
+    /// # pub struct Position(pub f32);
+    /// #[nalfecs::object]
+    /// pub struct Ball { position: Position }
     ///
-    /// let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos, mut Vel>));
-    /// container.deferred(|deferred| {
-    ///     let mut view = container.lock_view(&view_desc);
-    ///     for (index, pos, vel) in nalfecs::container_iter!(<Pos, mut Vel>, &mut view) {
-    ///         vel.0 += 1.0;
-    ///         if pos.0 < 0.0 {
-    ///             deferred.remove(index);
-    ///         }
-    ///     }
-    /// }); // the removal is applied here: the view is dropped
-    /// # assert_eq!(container.component_iter::<Pos, _>(|iter| iter.count()), 1);
+    /// let container = nalfecs::Container::builder().with::<Ball>().build();
+    /// let ball = container.add_later(Ball { position: Position(1.0) }).unwrap();
+    /// assert_eq!(container.component::<Position, _>(ball, |position| position.0), Some(1.0));
     /// ```
     ///
-    /// When the scope ends, its operations are appended to those committed
-    /// before, and every object type it changed is applied, with the
-    /// operations other scopes committed to it, if it is free. If a view (of
-    /// any thread, this one included) holds an object type, its operations
-    /// stay committed, and the next access to it that finds it free applies
-    /// them: locking a view of it, ending another scope that changes it, or
-    /// [`Container::try_apply_pending`]. A view never sees part of a scope's
-    /// operations on one object type; it sees all of them or none.
-    /// [`Container::apply_pending`] waits until everything is applied.
+    /// # Errors
     ///
-    /// The operations are applied one object type at a time, so a view
-    /// spanning several object types can see the changes to one type before
-    /// those to another (for example an object replaced by an object of
-    /// another type briefly appearing twice, or not at all).
-    ///
-    /// Scopes can be nested; each commits its own operations when it ends.
-    /// Scopes on different threads commit in the order they end. If `f`
-    /// panics, its operations are still committed.
+    /// [`ObjectNotAdded`], with the object, if the container does not store
+    /// `T` objects.
+    pub fn add_later<T>(&self, object: T) -> Result<ObjectIndex, ObjectNotAdded<T>>
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        let Some((object_container_index, object_container)) = self.object_container_for::<T>()
+        else {
+            return Err(ObjectNotAdded::new(object));
+        };
+        let token = &Token::new();
+        let index = object_container.indices(token).reserve(token);
+        object_container
+            .pending(token)
+            .commit(token, [PendingOperation::Add(index, object)]);
+        Ok(ObjectIndex::new(object_container_index, index))
+    }
+
+    /// Queues the removal of the object at `index`, like
+    /// [`ObjectRef::remove_later`](crate::ObjectRef::remove_later) does for an
+    /// object of a view, and tries to apply it right away, without waiting,
+    /// so that subscribers to removals receive it as soon as the object
+    /// type is free. Nothing happens if there is no such object (any more),
+    /// or if another `Container` made `index`.
     ///
     /// # Panics
     ///
-    /// If the destructor of a removed component panics. The operations of the
-    /// other object types are still applied first.
+    /// If applying runs a destructor (of the removed components, or of
+    /// another queued operation) that panics.
     #[track_caller]
-    pub fn deferred<R>(&self, f: impl FnOnce(&Deferred<'_>) -> R) -> R {
-        let deferred = Deferred::new(self);
-        let result = f(&deferred);
-        deferred.end();
-        result
+    pub fn remove_later(&self, index: ObjectIndex) {
+        let Some(object_container) = self.object_container_of(index) else {
+            return;
+        };
+        let token = &Token::new();
+        let position = index.object_container_index.position;
+        let index = index.object_index_in_object_container;
+        if object_container.is_in_use(token, index) {
+            object_container.commit_view(
+                token,
+                &mut std::iter::empty(),
+                &mut std::iter::once(index),
+            );
+            self.try_apply_queues([position]);
+        }
     }
 
-    /// Like [`Container::deferred`], for async code. Ending the scope never
-    /// waits for a lock, so it never blocks the executor.
+    /// Locks views for writing in place, waiting for the locks like
+    /// [`Container::lock_view`], and calls `f` with them: their component
+    /// lists may write components (`mut A`, `track mut A`), which the
+    /// macros then hand out as `&mut A` (or [`Mut`](crate::Mut)). The locks
+    /// are released when `f` returns. Takes a view descriptor, or a tuple of
+    /// them.
+    ///
+    /// For loops that write every object, where queuing each write
+    /// ([`ComponentRef::set_later`](crate::ComponentRef::set_later)) would
+    /// cost more than writing it in place.
     ///
     /// ```
     /// # use nalfecs::Container;
     /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
-    /// # pub struct Ball { position: Position }
-    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-    /// let container = Container::builder().with::<Ball>().build();
-    ///
-    /// // Tasks on any thread can add (and remove) objects at the same time.
-    /// let tasks: Vec<_> = (0..4)
-    ///     .map(|task| {
-    ///         let container = container.clone();
-    ///         tokio::spawn(async move {
-    ///             container
-    ///                 .deferred_async(async |deferred| {
-    ///                     deferred.add(Ball { position: Position(task as f32) }).unwrap();
-    ///                     // Other async work can be awaited inside the scope.
-    ///                     tokio::task::yield_now().await;
-    ///                 })
-    ///                 .await;
-    ///         })
-    ///     })
-    ///     .collect();
-    /// for task in tasks {
-    ///     task.await.unwrap();
-    /// }
-    ///
-    /// assert_eq!(container.component_iter::<Position, _>(|positions| positions.count()), 4);
-    /// # });
+    /// # pub struct Ball { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with::<Ball>().build();
+    /// # container.add_later(Ball { position: Position(0.0), velocity: Velocity(2.0) }).unwrap();
+    /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+    /// container.write(&movement, |view| {
+    ///     for (_ball, position, velocity) in nalfecs::container_iter!(<mut Position, Velocity>, view) {
+    ///         position.0 += velocity.0;
+    ///     }
+    /// });
+    /// # assert_eq!(container.component_iter::<Position, _>(|positions| positions.map(|p| p.0).sum::<f32>()), 2.0);
     /// ```
-    ///
-    /// In async code, lock views with [`Container::lock_view_async`], which
-    /// waits for the locks by yielding to the executor.
-    /// [`Container::lock_view`] (and every other call that waits for locks)
-    /// would block the thread, and panics if a task holds a view on it, as
-    /// can happen on a single-threaded executor and on the web: waiting
-    /// would block the only thread that view can be dropped on.
-    ///
-    /// If the returned future is dropped before it completes (for example a
-    /// cancelled task), the operations queued so far are still committed. If
-    /// it is leaked instead (with `std::mem::forget`), they are lost.
     ///
     /// # Panics
     ///
-    /// Like [`Container::deferred`].
-    pub async fn deferred_async<R>(&self, f: impl AsyncFnOnce(&Deferred<'_>) -> R) -> R {
-        let deferred = Deferred::new(self);
-        let result = f(&deferred).await;
-        deferred.end();
-        result
+    /// Like [`Container::lock_view`], and if one of the views writes a
+    /// component that another one uses in the same object type.
+    #[track_caller]
+    pub fn write<D: ViewDescriptors, R>(
+        &self,
+        view_descs: D,
+        f: impl FnOnce(&mut D::Views<'_>) -> R,
+    ) -> R {
+        let mut views = self.lock_views(view_descs);
+        f(&mut views)
     }
 
-    /// Applies every operation committed by deferred scopes, waiting for the
-    /// locks. Waiting in line, it cannot be starved by views that keep
-    /// overlapping, unlike the tries of the other accesses.
+    /// Applies every queued operation, waiting for the locks. Waiting in line,
+    /// it cannot be starved by views that keep overlapping.
     ///
     /// # Panics
     ///
     /// - If this thread holds a view (see [`Container`]'s locking notes).
     /// - If waiting would deadlock with a task holding views across
     ///   `.await`s (see [`Container::lock_view_async`]).
-    /// - If the destructor of a removed component panics. The operations of
-    ///   the other object types are still applied first.
+    /// - If applying panics: a destructor of a removed component or a
+    ///   replaced value, or an `update_later` closure. The operations of the
+    ///   other object types are still applied first.
     #[track_caller]
     pub fn apply_pending(&self) {
         assert_can_block_on_locks("applying the pending operations");
         self.for_each_object_container(|position| {
-            // Every lock of the object type, for writing.
-            let needs = || {
-                let components = self.0.component_type_ids[position].len() as u16;
-                std::iter::once(OBJECTS_LOCK)
-                    .chain((0..components).map(component_lock))
-                    .map(|lock| (LockKey { position, lock }, ComponentAccessType::Mutable))
-                    .collect()
-            };
+            let needs = || self.apply_needs(position);
             self.apply_pending_at(position, self.blocking(&needs))
                 .expect("waiting for locks always gets them");
         });
     }
 
-    /// Applies the operations committed by deferred scopes to every object
-    /// type that is free, without waiting. Fails if a view held any of the
-    /// others; their operations stay committed.
+    /// Applies the queued operations of every object type that is free,
+    /// without waiting. Fails if a view held any of the others; their
+    /// operations stay queued.
     ///
     /// # Errors
     ///
@@ -1160,12 +1150,14 @@ impl Container {
         result
     }
 
-    /// How many operations committed by deferred scopes wait to be applied
-    /// to the `T` objects: each add and each remove counts as one.
+    /// How many queued operations wait to be applied to the `T` objects:
+    /// each add and each remove counts as one, and so do the writes of each
+    /// component a view committed.
     ///
-    /// They wait while a view holds the object type (see
-    /// [Concurrency](crate#concurrency)). A count that keeps growing means a
-    /// view is held for too long.
+    /// Adds wait for the next access of the object type, and everything
+    /// waits while a view holds it (see
+    /// [When operations are applied](crate#when-operations-are-applied)). A
+    /// count that keeps growing means a view is held for too long.
     ///
     /// ```
     /// # use nalfecs::Container;
@@ -1175,9 +1167,7 @@ impl Container {
     /// # let container = Container::builder().with::<Ball>().build();
     /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     /// let view = container.lock_view(&positions);
-    /// container.deferred(|deferred| {
-    ///     deferred.add(Ball { position: Position(0.0) }).unwrap();
-    /// });
+    /// container.add_later(Ball { position: Position(0.0) }).unwrap();
     /// // The view holds the balls, so the add waits.
     /// assert_eq!(container.pending_operations::<Ball>().unwrap(), 1);
     ///
@@ -1212,9 +1202,8 @@ impl Container {
     /// [`RemovalReceiver::recv`](crate::RemovalReceiver::recv) returns `None`
     /// right away.
     ///
-    /// Only removals applied after subscribing are received. Objects whose
-    /// removal was applied before their add (so no view ever saw them), and
-    /// the objects left when the `Container` is dropped, are not.
+    /// Only removals applied after subscribing are received; the objects left
+    /// when the `Container` is dropped are not.
     ///
     /// ```
     /// # use nalfecs::Container;
@@ -1225,10 +1214,8 @@ impl Container {
     /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     /// let removals = container.subscribe_to_removals(&positions);
     ///
-    /// let ball = container.deferred(|deferred| deferred.add(Ball { position: Position(1.0) }).unwrap());
-    /// container.deferred(|deferred| {
-    ///     deferred.remove(ball);
-    /// });
+    /// let ball = container.add_later(Ball { position: Position(1.0) }).unwrap();
+    /// container.remove_later(ball);
     ///
     /// for removed in removals.drain() {
     ///     assert_eq!(removed.index(), ball);
@@ -1259,18 +1246,77 @@ impl Container {
     }
 
     /// Tries to apply the committed operations of the object containers at
-    /// `positions`, before a view of them is locked: not while it takes its
-    /// locks, so the destructors of the removed components do not run under
-    /// the new view's locks (nor under any lock, for [`Container::lock_view`],
-    /// which this thread calls holding no view), and the detection of
-    /// deadlocks is on for them.
-    /// The operations of an object container that is not free stay
-    /// committed; a later access applies them.
+    /// Applies the queued operations of the object types at `positions`,
+    /// before a view of them is locked: not while it takes its locks, so
+    /// the destructors of removed components and replaced values do not run
+    /// under the new view's locks. A view does not start while operations
+    /// of an object type it covers are queued (see
+    /// `docs/design/deferred-writes.md`):
+    ///
+    /// - Waiting (`wait`), it applies them, waiting for the locks. The
+    ///   thread holds no view (checked by the callers), and a waiting writer
+    ///   goes first, so this gets through.
+    /// - Trying, it applies what it can, and returns `false` if a queue is
+    ///   left that the view has to wait for. A task waits for the batch it
+    ///   found, not for those queued after: once operations of a queue it
+    ///   waited for were applied, it no longer waits for that queue.
     #[track_caller]
-    pub(crate) fn try_apply_pending_of(&self, positions: impl IntoIterator<Item = usize>) {
+    pub(crate) fn apply_queues(
+        &self,
+        positions: impl IntoIterator<Item = usize>,
+        wait: bool,
+        task: Option<&Task<'_>>,
+    ) -> bool {
+        let token = &Token::new();
         for position in positions {
-            let _ = self.apply_pending_at(position, LockMode::Try);
+            let object_container = &self.0.object_containers[position];
+            if !object_container.has_pending(token) {
+                continue;
+            }
+            if wait {
+                let needs = || self.apply_needs(position);
+                self.apply_pending_at(position, self.blocking(&needs))
+                    .expect("waiting for locks always gets them");
+            } else if self.apply_pending_at(position, LockMode::Try).is_err() {
+                let applied = object_container.applied_batches(token);
+                match task {
+                    Some(task) if task.deferral.waited_through(position, applied) => {}
+                    Some(task) => {
+                        task.deferral.wait_for(position, applied);
+                        return false;
+                    }
+                    None => return false,
+                }
+            }
         }
+        true
+    }
+
+    /// Tries to apply the queued operations of the object types at
+    /// `positions`, after a view of them was dropped.
+    ///
+    /// # Panics
+    ///
+    /// If the destructor of a removed component (or a replaced value)
+    /// panics, or an `update_later` closure.
+    #[track_caller]
+    pub(crate) fn try_apply_queues(&self, positions: impl IntoIterator<Item = usize>) {
+        let token = &Token::new();
+        for position in positions {
+            if self.0.object_containers[position].has_pending(token) {
+                let _ = self.apply_pending_at(position, LockMode::Try);
+            }
+        }
+    }
+
+    /// Every lock of the object type at `position`, for writing: what
+    /// applying its queued operations takes.
+    pub(crate) fn apply_needs(&self, position: usize) -> Vec<Need> {
+        let components = self.0.component_type_ids[position].len() as u16;
+        std::iter::once(OBJECTS_LOCK)
+            .chain((0..components).map(component_lock))
+            .map(|lock| (LockKey { position, lock }, ComponentAccessType::Mutable))
+            .collect()
     }
 
     /// Applies the committed operations of the object container at

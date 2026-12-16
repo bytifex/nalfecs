@@ -1,5 +1,5 @@
 //! The mutexes and atomics of the protocols that coordinate threads without
-//! component locks: committing and applying deferred operations
+//! component locks: committing and applying queued operations
 //! ([`PendingQueue`](crate::__private::PendingQueue)), publishing removals
 //! ([`RemovalSubscribers`](crate::removal::RemovalSubscribers)) and handing
 //! out change ticks ([`ChangeTicks`](crate::change_tick::ChangeTicks)).

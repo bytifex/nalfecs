@@ -22,8 +22,29 @@ The first release.
 - Object indices (`ObjectIndex`) stay valid while the object exists, and
   find nothing once it is removed, even if its slot is reused.
 
-### Views
+### Views and writes
 
+- Views only read: `Container::lock_view`, `try_lock_view`,
+  `lock_view_async` and `lock_view_for_object` take read-only view
+  descriptors. Their macros hand out handles: `ObjectRef` for an object, and
+  `ComponentRef` for a component, which reads like a reference.
+- Writes are queued through the handles, and applied once the view is
+  dropped: `ComponentRef::set_later` replaces a value, and
+  `ComponentRef::update_later` runs a closure on the value as it is when the
+  write is applied, so concurrent updates are never lost. Neither returns
+  anything; a write to an object removed meanwhile is dropped. The closures
+  of one closure type are stored in a list of their own, so a write costs a
+  push, not an allocation.
+- `Container::write` writes in place, for loops that write every object: it
+  locks the components a list marks `mut` (or `track mut`) for writing, and
+  hands them out as `&mut` (or `Mut`) for the length of a closure.
+  `Container::component_iter_mut` and `component_mut` write in place too.
+- Neither writers nor readers starve, in threads or in async tasks: a view
+  does not start while operations of its object types are queued, and a
+  reader waits for the operations it found, not for those queued after.
+  Threads apply the queue waiting for the locks (a waiting writer goes
+  first); tasks wait until it is applied. See
+  `docs/design/deferred-writes.md`.
 - Views lock only the components they need, in a fixed order, so threads
   cannot deadlock each other; a thread that would deadlock itself panics.
 - A view's component list is part of its type: `container_iter!`,
@@ -33,20 +54,21 @@ The first release.
 - `Container::lock_view` also locks several views together
   (`container.lock_view((&arrows, &enemies))`), for iterating one while
   looking up objects of another; a thread holds only one view otherwise.
-  The views may cover the same object types, sharing their locks, unless
-  one writes a component another one uses there.
+  The views may cover the same object types, sharing their locks.
+  `Container::write` takes tuples too, as long as no view writes a
+  component another one uses.
 - `Container::lock_view_async` locks views in async code: it waits for
   the locks by yielding to the executor, never by blocking the thread, so
   tasks can hold views across `.await`s, even several tasks on one thread
   (single-threaded executors, the web), where `lock_view` panics. It takes
   one view descriptor, or a tuple of them; so does `try_lock_view`.
 - Deadlocks of tasks holding views across `.await`s are found: tasks
-  waiting for each other's views in a cycle, a task awaiting a view that
-  conflicts with one it holds, or tasks and a thread acquiring a view
-  waiting for each other. Whoever would close the cycle panics instead of
-  waiting forever (`lock_view_async` in a task, `lock_view` or
-  `apply_pending` in a thread). Tasks are told apart by their waker; tasks
-  polled with a waker without data (`Waker::noop()`) are not checked.
+  waiting for each other in a cycle, through operations queued on an object
+  type another task's view holds, or through a thread writing in place.
+  Whoever would close the cycle panics instead of waiting forever
+  (`lock_view_async` in a task, `lock_view`, `write` or `apply_pending` in
+  a thread). Tasks are told apart by their waker; tasks polled with a waker
+  without data (`Waker::noop()`) are not checked.
 - The macros take a view locked in their argument
   (`container_iter!(<A>, &mut container.lock_view(&desc))`): it lives as long
   as the statement using it.
@@ -60,10 +82,10 @@ The first release.
   type check (except a component that several views locked together read):
   `container_get!` is about twice as fast as with type-erased guards.
   `ObjectContainerView::split` returns the containers nested like the
-  component list; written ones as `ComponentContainerMut`, which only reads
-  until it is passed through the splitter's `untracked` or `tracked`.
-  Written components are handed out as slices (or `Mut`s), never as the
-  whole `ComponentContainer`, so they cannot be separated from their
+  component list; in place, written ones as `ComponentContainerMut`, which
+  only reads until it is passed through the splitter's `untracked` or
+  `tracked`. Written components are handed out as slices (or `Mut`s), never
+  as the whole `ComponentContainer`, so they cannot be separated from their
   objects.
 - `container_iter!` knows its exact length (lists without `changed` and
   `added`), and `ComponentView::len` counts a view's objects.
@@ -76,26 +98,30 @@ The first release.
 
 ### Adding and removing objects
 
-- Objects are added and removed in deferred scopes (`Container::deferred`,
-  `Container::deferred_async`), committed when the scope ends and applied as
-  soon as their object type is free, without blocking.
-- `Deferred::add` fails with `ObjectNotAdded`, which gives the object back,
+- `Container::add_later` queues an add and returns the object's index
+  right away; it fails with `ObjectNotAdded`, which gives the object back,
   if the container does not store its type.
-- `Deferred::remove` takes just the index, whatever the object's type.
-- Locking a view applies the pending operations before taking any lock, so
-  the destructors of removed components run while the thread holds none
-  (unless it holds another view, which `try_lock_view` allows).
-- `Container::pending_operations` counts the operations a view keeps from
-  being applied.
+- `ObjectRef::remove_later` removes an object of a view, and
+  `Container::remove_later` an object by its index, whatever its type.
+- Queuing never waits. Queued operations are applied in order, by the next
+  access of their object type; a view being dropped, and
+  `Container::remove_later`, try right away, so removal events arrive as
+  soon as the object type is free.
+- Locking a view applies the queued operations before taking any lock, so
+  the destructors of removed components (and of the values `set_later`
+  replaced) run while the thread holds none (unless it holds another view,
+  which `try_lock_view` allows).
+- `Container::pending_operations` counts the operations waiting.
 
 ### Change detection and removal events
 
 - Change detection for components marked `#[track_changes]`: `changed A`,
-  `track mut A` (written through `Mut`) and `added`. A tracked component
-  cannot be written without recording the change:
+  `track mut A` (written in place through `Mut`) and `added`. Queued writes
+  count as changes once applied. A tracked component cannot be written
+  without recording the change:
   `Container::component_iter_mut` records every one it hands out as
   changed, and `Container::component_mut` the one it reaches.
-- Removal events for read-only view descriptors:
+- Removal events, subscribed with a view descriptor:
   `Container::subscribe_to_removals`, read with `drain`, `recv().await` or
   `removed_iter!`.
 

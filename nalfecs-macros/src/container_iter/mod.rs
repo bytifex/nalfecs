@@ -64,17 +64,10 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         }
     };
 
-    let [
-        view,
-        object_container_view,
-        object_container_index,
-        index,
-        since,
-        len,
-    ] = locals([
+    let [view, object_container_view, containers, index, since, len] = locals([
         "view",
         "object_container_view",
-        "object_container_index",
+        "containers",
         "index",
         "since",
         "len",
@@ -85,7 +78,7 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
         &krate,
         Some(&index),
         &since,
-        quote! { (#krate::ObjectIndex::new(#object_container_index, *#index), #names) },
+        quote! { (#containers.object_ref(*#index), #names) },
     );
 
     // Bound by `match`, not `let`: temporaries in the view expression (like
@@ -94,7 +87,6 @@ pub fn container_iter(input: TokenStream) -> TokenStream {
     // The list must be the view's: a different one does not compile.
     let per_part = quote! {
         |#object_container_view| {
-            let #object_container_index = #object_container_view.object_container_index();
             let #since = #object_container_view.since();
             #split
             #items

@@ -42,28 +42,26 @@ fn describes_views() {
     let container = nalfecs::Container::new([
         Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    container.deferred(|deferred| {
-        let _ = deferred
-            .add(Body {
-                transform: component::Transform(1.0),
-                rigid_body: component::RigidBody(2.0),
-                pos: Pos(3),
-            })
-            .unwrap();
-    });
+    let _ = container
+        .add_later(Body {
+            transform: component::Transform(1.0),
+            rigid_body: component::RigidBody(2.0),
+            pos: Pos(3),
+        })
+        .unwrap();
 
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<
         component::Transform,
         mut component::RigidBody,
     >));
-    let mut view = container.lock_view(&view_desc);
-    // The other macros accept a trailing comma too.
-    for (_index, transform, rigid_body) in
-        nalfecs::container_iter!(<component::Transform, mut component::RigidBody,>, &mut view)
-    {
-        rigid_body.0 += transform.0;
-    }
-    drop(view);
+    container.write(&view_desc, |view| {
+        // The other macros accept a trailing comma too.
+        for (_index, transform, rigid_body) in
+            nalfecs::container_iter!(<component::Transform, mut component::RigidBody,>, view)
+        {
+            rigid_body.0 += transform.0;
+        }
+    });
 
     assert_eq!(
         container.component_iter::<component::RigidBody, _>(|bodies| {
@@ -96,15 +94,23 @@ fn views_of_many_components() {
             let container = nalfecs::Container::new([
                 Box::new(WideContainer::new()) as Box<dyn nalfecs::ObjectContainer>
             ]);
-            container.deferred(|deferred| {
-                let _ = deferred.add(Wide { $($field: $ty($value),)* }).unwrap();
-            });
+            let _ = container.add_later(Wide { $($field: $ty($value),)* }).unwrap();
 
             let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<$(mut $ty),*>));
-            let mut view: nalfecs::ComponentView<'_, nalfecs::component_list!(<$(mut $ty),*>)> =
-                container.lock_view(&view_desc);
-            for (_index, $($field),*) in nalfecs::container_iter!(<$(mut $ty),*>, &mut view) {
-                $($field.0 += 1;)*
+            container.write(
+                &view_desc,
+                |view: &mut nalfecs::ComponentView<'_, nalfecs::component_list!(<$(mut $ty),*>)>| {
+                    for (_index, $($field),*) in nalfecs::container_iter!(<$(mut $ty),*>, view) {
+                        $($field.0 += 1;)*
+                    }
+                },
+            );
+
+            let reading = container.view_descriptor(nalfecs::type_descriptors!(<$($ty),*>));
+            let mut view: nalfecs::ComponentView<'_, nalfecs::component_list!(<$($ty),*>)> =
+                container.lock_view(&reading);
+            for (_index, $($field),*) in nalfecs::container_iter!(<$($ty),*>, &mut view) {
+                $($field.update_later(|$field| $field.0 += 1);)*
             }
             drop(view);
 
@@ -112,7 +118,7 @@ fn views_of_many_components() {
             let sums: Vec<u32> = nalfecs::container_iter!(<$($ty),*>, read, container)
                 .map(|(_index, $($field),*)| 0 $(+ $field.0)*)
                 .collect();
-            assert_eq!(sums, [(1..=20).sum::<u32>() + 20]);
+            assert_eq!(sums, [(1..=20).sum::<u32>() + 40]);
         };
     }
     wide!(
@@ -130,34 +136,33 @@ fn macros_accept_a_temporary_view() {
     let container = nalfecs::Container::new([
         Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    let body = container.deferred(|deferred| {
-        deferred
-            .add(Body {
-                transform: component::Transform(1.0),
-                rigid_body: component::RigidBody(2.0),
-                pos: Pos(3),
-            })
-            .unwrap()
-    });
+    let body = container
+        .add_later(Body {
+            transform: component::Transform(1.0),
+            rigid_body: component::RigidBody(2.0),
+            pos: Pos(3),
+        })
+        .unwrap();
     let moving = container.view_descriptor(nalfecs::type_descriptors!(<
         component::Transform,
-        mut component::RigidBody,
+        component::RigidBody,
     >));
 
     for (_, transform, rigid_body) in nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         &mut container.lock_view(&moving)
     ) {
-        rigid_body.0 += transform.0;
+        let transform = transform.0;
+        rigid_body.update_later(move |rigid_body| rigid_body.0 += transform);
     }
     nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         &mut container.lock_view(&moving)
     )
-    .for_each(|(_, _, rigid_body)| rigid_body.0 *= 10.0);
+    .for_each(|(_, _, rigid_body)| rigid_body.update_later(|rigid_body| rigid_body.0 *= 10.0));
 
     let found = nalfecs::container_get!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         &mut container.lock_view_for_object(&moving, body),
         body
     )
@@ -166,8 +171,8 @@ fn macros_accept_a_temporary_view() {
 
     let mut view = container.lock_view(&moving);
     for part in view.object_container_views_mut() {
-        nalfecs::object_container_iter!(<component::Transform, mut component::RigidBody>, part)
-            .for_each(|(_, rigid_body)| rigid_body.0 = 0.0);
+        nalfecs::object_container_iter!(<component::Transform, component::RigidBody>, part)
+            .for_each(|(_, rigid_body)| rigid_body.set_later(component::RigidBody(0.0)));
     }
 }
 
@@ -176,39 +181,39 @@ fn container_iter_locks_the_view_from_a_descriptor() {
     let container = std::sync::Arc::new(nalfecs::Container::new([
         Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]));
-    container.deferred(|deferred| {
-        for value in 1..=3 {
-            let _ = deferred.add(Body {
-                transform: component::Transform(value as f32),
-                rigid_body: component::RigidBody(0.0),
-                pos: Pos(value),
-            });
-        }
-    });
+    for value in 1..=3 {
+        let _ = container.add_later(Body {
+            transform: component::Transform(value as f32),
+            rigid_body: component::RigidBody(0.0),
+            pos: Pos(value),
+        });
+    }
     let moving = container.view_descriptor(nalfecs::type_descriptors!(<
         component::Transform,
-        mut component::RigidBody,
+        component::RigidBody,
     >));
 
     // The descriptor and the container by value or by reference, and the
     // container behind an `Arc`.
     for (_, transform, rigid_body) in nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         moving,
         container
     ) {
-        rigid_body.0 += transform.0;
+        let transform = transform.0;
+        rigid_body.update_later(move |rigid_body| rigid_body.0 += transform);
     }
     nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         &moving,
         &*container,
     )
-    .for_each(|(_, _, rigid_body)| rigid_body.0 *= 10.0);
+    .for_each(|(_, _, rigid_body)| rigid_body.update_later(|rigid_body| rigid_body.0 *= 10.0));
 
-    // Each statement unlocked its view: this one can lock it again.
+    // Each statement unlocked its view: this one can lock it again, and
+    // applies their writes first.
     let mut sums: Vec<f32> = nalfecs::container_iter!(
-        <component::Transform, mut component::RigidBody>,
+        <component::Transform, component::RigidBody>,
         moving,
         &container
     )
@@ -224,7 +229,7 @@ fn container_iter_from_a_descriptor_panics_while_holding_a_view() {
     let container = nalfecs::Container::new([
         Box::new(BodyContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    let moving = container.view_descriptor(nalfecs::type_descriptors!(<mut component::RigidBody>));
+    let moving = container.view_descriptor(nalfecs::type_descriptors!(<component::RigidBody>));
     let _view = container.lock_view(&moving);
-    for _ in nalfecs::container_iter!(<mut component::RigidBody>, moving, container) {}
+    for _ in nalfecs::container_iter!(<component::RigidBody>, moving, container) {}
 }

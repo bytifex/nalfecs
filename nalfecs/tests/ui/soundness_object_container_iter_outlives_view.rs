@@ -8,14 +8,14 @@ pub struct Bx {
 fn main() {
     let container =
         nalfecs::Container::new([Box::new(BoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>]);
-    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos>));
+    let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
     let mut view = container.lock_view(&view_desc);
     let object_container_view = view.object_container_views_mut().next().unwrap();
 
     let components: Vec<_> =
-        nalfecs::object_container_iter!(<mut Pos>, object_container_view).collect();
+        nalfecs::object_container_iter!(<Pos>, object_container_view).collect();
     drop(view);
     for (pos,) in components {
-        pos.0 += 1;
+        pos.set_later(Pos(0));
     }
 }

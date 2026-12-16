@@ -21,14 +21,12 @@ pub struct Enemy {
 
 fn container() -> Container {
     let container = Container::builder().with::<Ball>().with::<Enemy>().build();
-    container.deferred(|deferred| {
-        deferred
-            .add(Ball {
-                position: Position(0),
-            })
-            .unwrap();
-        deferred.add(Enemy { health: Health(10) }).unwrap();
-    });
+    container
+        .add_later(Ball {
+            position: Position(0),
+        })
+        .unwrap();
+    container.add_later(Enemy { health: Health(10) }).unwrap();
     container
 }
 
@@ -54,13 +52,16 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
-/// Each task holds the view the other one awaits: the one that waits last
-/// panics, which drops its view, so the other one gets it.
+/// Each task holds a view of one object type, operations are queued on
+/// both, and each task awaits a view of the other type: it has to wait for
+/// that type's queue, which the other task's view keeps from being applied.
+/// The one that waits last panics, which drops its view, so the other one
+/// gets its view.
 #[test]
-fn two_tasks_awaiting_each_other_s_views() {
+fn two_tasks_awaiting_each_other_s_queues() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
-    let healths = container.view_descriptor(nalfecs::type_descriptors!(<mut Health>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
     let local = tokio::task::LocalSet::new();
     local.block_on(&current_thread(), async {
         let first = tokio::task::spawn_local({
@@ -68,6 +69,11 @@ fn two_tasks_awaiting_each_other_s_views() {
                 (container.clone(), positions.clone(), healths.clone());
             async move {
                 let _positions = container.lock_view_async(&positions).await;
+                container
+                    .add_later(Ball {
+                        position: Position(1),
+                    })
+                    .unwrap();
                 tokio::task::yield_now().await;
                 let _healths = container.lock_view_async(&healths).await;
             }
@@ -76,6 +82,7 @@ fn two_tasks_awaiting_each_other_s_views() {
             let container = container.clone();
             async move {
                 let _healths = container.lock_view_async(&healths).await;
+                container.add_later(Enemy { health: Health(1) }).unwrap();
                 tokio::task::yield_now().await;
                 let _positions = container.lock_view_async(&positions).await;
             }
@@ -99,27 +106,32 @@ fn two_tasks_awaiting_each_other_s_views() {
     });
 }
 
-/// A task awaiting a view that conflicts with one it holds would wait for
-/// itself.
+/// A task holding a view, awaiting another view of the same object type
+/// while operations are queued on it, would wait for itself.
 #[test]
-fn a_task_awaiting_a_view_it_holds() {
+fn a_task_awaiting_a_queue_its_own_view_blocks() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
-    let reading = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     let local = tokio::task::LocalSet::new();
     local.block_on(&current_thread(), async {
         let task = tokio::task::spawn_local({
             let container = container.clone();
             async move {
-                let _writing = container.lock_view_async(&positions).await;
-                let _reading = container.lock_view_async(&reading).await;
+                let _held = container.lock_view_async(&positions).await;
+                container
+                    .add_later(Ball {
+                        position: Position(1),
+                    })
+                    .unwrap();
+                let _again = container.lock_view_async(&positions).await;
             }
         });
         assert!(within(task).await.unwrap_err().is_panic());
     });
 }
 
-/// Views that only read the same components do not wait for each other.
+/// Views only read: without queued operations, a task can hold one and
+/// await another of the same components.
 #[test]
 fn a_task_awaiting_a_view_that_reads_what_it_reads() {
     let container = container();
@@ -132,14 +144,17 @@ fn a_task_awaiting_a_view_that_reads_what_it_reads() {
     });
 }
 
-/// A task holds a view and awaits another one, which a thread holds part of
-/// while it waits for the task's view: one of them panics, the other one
-/// goes on.
+/// A task holds a view and awaits another one, which a thread writing in
+/// place holds part of while it waits for the task's view: one of them
+/// panics, the other one goes on.
 #[test]
-fn a_task_and_a_thread_waiting_for_each_other() {
+fn a_task_and_a_writing_thread_waiting_for_each_other() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
-    let healths = container.view_descriptor(nalfecs::type_descriptors!(<mut Health>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
+    let writing_positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let writing_healths = container.view_descriptor(nalfecs::type_descriptors!(<mut Health>));
+    container.apply_pending();
     let runtime = current_thread();
     let (task, thread) = std::thread::scope(|scope| {
         let mut thread = None;
@@ -147,10 +162,9 @@ fn a_task_and_a_thread_waiting_for_each_other() {
             runtime.block_on(async {
                 let _held = container.lock_view_async(&healths).await;
                 // Locks the balls' positions, then waits for the enemies'
-                // health.
+                // health, which this task reads.
                 thread = Some(scope.spawn(|| {
-                    let views = container.lock_view((&positions, &healths));
-                    drop(views);
+                    container.write((&writing_positions, &writing_healths), |_| {});
                 }));
                 // Until the thread holds the positions.
                 while container.try_lock_view(&positions).is_ok() {
@@ -177,12 +191,13 @@ fn a_task_and_a_thread_waiting_for_each_other() {
     }
 }
 
-/// Waiting for a view a task holds, a thread is not mistaken for being in a
-/// cycle with other threads queued for the same lock.
+/// Threads writing in place, queued behind a task's view, are not mistaken
+/// for a cycle with each other.
 #[test]
 fn threads_queued_behind_a_task_do_not_deadlock() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
     let local = tokio::task::LocalSet::new();
     std::thread::scope(|scope| {
         local.block_on(&current_thread(), async {
@@ -190,11 +205,11 @@ fn threads_queued_behind_a_task_do_not_deadlock() {
             let threads: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
-                        for (_, position) in
-                            nalfecs::container_iter!(<mut Position>, positions, container)
-                        {
-                            position.0 += 1;
-                        }
+                        container.write(&writing, |view| {
+                            for (_, position) in nalfecs::container_iter!(<mut Position>, view) {
+                                position.0 += 1;
+                            }
+                        });
                     })
                 })
                 .collect();
@@ -212,7 +227,7 @@ fn threads_queued_behind_a_task_do_not_deadlock() {
 }
 
 /// Tasks polled with `Waker::noop()` cannot be told apart, so they are not
-/// checked: waiting for a view such a task holds just waits.
+/// checked: waiting for a queue such a task's view blocks just waits.
 #[test]
 fn tasks_with_noop_wakers_are_not_checked() {
     use std::{
@@ -222,12 +237,17 @@ fn tasks_with_noop_wakers_are_not_checked() {
     };
 
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     let mut context = Context::from_waker(Waker::noop());
     let mut first = pin!(container.lock_view_async(&positions));
     let Poll::Ready(held) = first.as_mut().poll(&mut context) else {
         panic!("the positions are free");
     };
+    container
+        .add_later(Ball {
+            position: Position(1),
+        })
+        .unwrap();
     let mut second = pin!(container.lock_view_async(&positions));
     assert!(second.as_mut().poll(&mut context).is_pending());
     drop(held);

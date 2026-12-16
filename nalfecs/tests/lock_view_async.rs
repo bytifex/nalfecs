@@ -21,14 +21,12 @@ pub struct Enemy {
 
 fn container() -> Container {
     let container = Container::builder().with::<Ball>().with::<Enemy>().build();
-    container.deferred(|deferred| {
-        deferred
-            .add(Ball {
-                position: Position(0),
-            })
-            .unwrap();
-        deferred.add(Enemy { health: Health(10) }).unwrap();
-    });
+    container
+        .add_later(Ball {
+            position: Position(0),
+        })
+        .unwrap();
+    container.add_later(Enemy { health: Health(10) }).unwrap();
     container
 }
 
@@ -46,16 +44,17 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
         .expect("a waiting task was never woken")
 }
 
-/// One task holds a view across an `.await`; the other tasks on the same
-/// thread lock views anyway: an unrelated one right away, a conflicting one
-/// once the first view is dropped. `lock_view` would panic in both.
+/// One task holds a view across `.await`s and queues writes; the other
+/// tasks on the same thread lock views anyway: an unrelated one right away,
+/// one of the same object type once the queued operations can be applied,
+/// after the first view is dropped. `lock_view` would panic in both.
 #[test]
 fn tasks_on_one_thread_wait_for_each_other_s_views() {
     let container = container();
     let local = tokio::task::LocalSet::new();
     let order = local.block_on(&current_thread(), async {
         let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+        let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
         let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
 
         let holder = tokio::task::spawn_local({
@@ -64,11 +63,17 @@ fn tasks_on_one_thread_wait_for_each_other_s_views() {
             async move {
                 let mut view = container.lock_view_async(&positions).await;
                 order.lock().unwrap().push("holder locked");
+                for (_index, position) in nalfecs::container_iter!(<Position>, &mut view) {
+                    position.update_later(|position| position.0 += 1);
+                }
+                // Queued: the view keeps it from being applied.
+                container
+                    .add_later(Ball {
+                        position: Position(5),
+                    })
+                    .unwrap();
                 for _ in 0..3 {
                     tokio::task::yield_now().await;
-                }
-                for (_index, position) in nalfecs::container_iter!(<mut Position>, &mut view) {
-                    position.0 += 1;
                 }
                 order.lock().unwrap().push("holder done");
             }
@@ -81,21 +86,22 @@ fn tasks_on_one_thread_wait_for_each_other_s_views() {
                 order.lock().unwrap().push("unrelated locked");
             }
         });
-        let conflicting = tokio::task::spawn_local({
+        let waiting = tokio::task::spawn_local({
             let (container, order) = (container.clone(), order.clone());
             async move {
                 let mut view = container.lock_view_async(&positions).await;
-                let written: Vec<i64> = nalfecs::container_iter!(<mut Position>, &mut view)
+                let mut seen: Vec<i64> = nalfecs::container_iter!(<Position>, &mut view)
                     .map(|(_index, position)| position.0)
                     .collect();
-                assert_eq!(written, [1], "it waited for the holder's write");
-                order.lock().unwrap().push("conflicting locked");
+                seen.sort();
+                assert_eq!(seen, [1, 5], "it waited for the holder's operations");
+                order.lock().unwrap().push("waiting locked");
             }
         });
         within(async {
             holder.await.unwrap();
             unrelated.await.unwrap();
-            conflicting.await.unwrap();
+            waiting.await.unwrap();
         })
         .await;
         Arc::try_unwrap(order).unwrap().into_inner().unwrap()
@@ -106,29 +112,29 @@ fn tasks_on_one_thread_wait_for_each_other_s_views() {
             "holder locked",
             "unrelated locked",
             "holder done",
-            "conflicting locked"
+            "waiting locked"
         ]
     );
 }
 
-/// A view held by a thread outside the executor, with `lock_view`: the task
-/// waits without blocking its executor, and is woken when the view is
-/// dropped.
+/// A thread outside the executor writes in place: the task waits without
+/// blocking its executor, and is woken when the thread is done.
 #[test]
-fn a_task_waits_for_a_view_of_another_thread() {
+fn a_task_waits_for_a_writing_thread() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
     let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
 
-    let (container_ref, positions_ref) = (&container, &positions);
+    let (container_ref, writing_ref) = (&container, &writing);
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let view = container_ref.lock_view(positions_ref);
-            locked_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            drop(view);
+            container_ref.write(writing_ref, |_| {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
         });
         locked_rx.recv().unwrap();
 
@@ -145,7 +151,7 @@ fn a_task_waits_for_a_view_of_another_thread() {
             let view = container.lock_view_async(&healths).await;
             assert_eq!(view.len(), 1);
             drop(view);
-            // Only the other thread's view, dropped now, can wake it.
+            // Only the other thread, done now, can wake it.
             release_tx.send(()).unwrap();
             assert_eq!(within(waiting).await.unwrap(), 1);
         });
@@ -157,12 +163,12 @@ fn a_task_waits_for_a_view_of_another_thread() {
 fn views_are_locked_together() {
     let container = container();
     let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
-    let healths = container.view_descriptor(nalfecs::type_descriptors!(<mut Health>));
+    let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
     current_thread().block_on(async {
         let (positions, mut healths) = container.lock_view_async((&positions, &healths)).await;
         assert_eq!(positions.len(), 1);
-        for (_index, health) in nalfecs::container_iter!(<mut Health>, &mut healths) {
-            health.0 -= 1;
+        for (_index, health) in nalfecs::container_iter!(<Health>, &mut healths) {
+            health.update_later(|health| health.0 -= 1);
         }
     });
     assert_eq!(
@@ -175,7 +181,7 @@ fn enemy(container: &Container) -> nalfecs::ObjectIndex {
     let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
     let mut view = container.lock_view(&healths);
     nalfecs::container_iter!(<Health>, &mut view)
-        .map(|(index, _)| index)
+        .map(|(enemy, _)| enemy.index())
         .next()
         .unwrap()
 }
@@ -184,48 +190,46 @@ fn enemy(container: &Container) -> nalfecs::ObjectIndex {
 #[test]
 fn try_lock_view_takes_tuples() {
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
     let healths = container.view_descriptor(nalfecs::type_descriptors!(<Health>));
-    let (held, _healths) = container.try_lock_view((&positions, &healths)).unwrap();
-    assert!(container.try_lock_view((&healths, &positions)).is_err());
-    drop(held);
-    assert!(container.try_lock_view(&positions).is_ok());
+    container.apply_pending();
+    container.write(&writing, |_| {
+        assert!(container.try_lock_view((&healths, &positions)).is_err());
+    });
+    assert!(container.try_lock_view((&healths, &positions)).is_ok());
 }
 
-/// Committed operations are applied while tasks wait; the waiting task sees
-/// them once it gets the view.
+/// Operations queued while a task holds a view are applied once it is
+/// dropped; a task waiting for them sees them once it gets its view.
 #[test]
 fn a_waiting_task_sees_operations_applied_meanwhile() {
     let container = container();
     let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
-    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
     let local = tokio::task::LocalSet::new();
     local.block_on(&current_thread(), async {
-        // Writes, so the other task has to wait (two readers would not).
-        let view = container.lock_view_async(&writing).await;
-        // Pending: the view holds the balls.
-        container.deferred(|deferred| {
-            deferred
-                .add(Ball {
-                    position: Position(5),
-                })
-                .unwrap();
-        });
+        let view = container.lock_view_async(&positions).await;
+        // Queued: the view holds the balls.
+        container
+            .add_later(Ball {
+                position: Position(5),
+            })
+            .unwrap();
         let waiting = tokio::task::spawn_local({
             let (container, positions) = (container.clone(), positions.clone());
             async move { container.lock_view_async(&positions).await.len() }
         });
         tokio::task::yield_now().await;
-        assert!(!waiting.is_finished(), "it waits for the writer");
+        assert!(!waiting.is_finished(), "it waits for the queued add");
         assert_eq!(view.len(), 1);
         drop(view);
         assert_eq!(within(waiting).await.unwrap(), 2);
     });
 }
 
-/// Many tasks on a multi-threaded executor, and plain threads, write the
-/// same component. No wake-up may be lost (the test would hang) and no write
-/// may be lost.
+/// Many tasks on a multi-threaded executor write later, and plain threads
+/// write in place, the same component. No wake-up may be lost (the test
+/// would hang) and no write may be lost.
 #[test]
 fn contended_writers_never_lose_a_wake_up() {
     const TASKS: usize = 16;
@@ -233,18 +237,19 @@ fn contended_writers_never_lose_a_wake_up() {
     const ROUNDS: usize = 2000;
 
     let container = container();
-    let positions = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
-    let both = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, ?Health>));
+    let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    let both = container.view_descriptor(nalfecs::type_descriptors!(<Position, ?Health>));
+    let writing = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
 
     std::thread::scope(|scope| {
         for _ in 0..THREADS {
             scope.spawn(|| {
                 for _ in 0..ROUNDS {
-                    for (_index, position) in
-                        nalfecs::container_iter!(<mut Position>, positions, container)
-                    {
-                        position.0 += 1;
-                    }
+                    container.write(&writing, |view| {
+                        for (_index, position) in nalfecs::container_iter!(<mut Position>, view) {
+                            position.0 += 1;
+                        }
+                    });
                 }
             });
         }
@@ -265,16 +270,16 @@ fn contended_writers_never_lose_a_wake_up() {
                             if (task + round) % 2 == 0 {
                                 let mut view = container.lock_view_async(&positions).await;
                                 for (_index, position) in
-                                    nalfecs::container_iter!(<mut Position>, &mut view)
+                                    nalfecs::container_iter!(<Position>, &mut view)
                                 {
-                                    position.0 += 1;
+                                    position.update_later(|position| position.0 += 1);
                                 }
                             } else {
                                 let mut view = container.lock_view_async(&both).await;
                                 for (_index, position, _health) in
-                                    nalfecs::container_iter!(<mut Position, ?Health>, &mut view)
+                                    nalfecs::container_iter!(<Position, ?Health>, &mut view)
                                 {
-                                    position.0 += 1;
+                                    position.update_later(|position| position.0 += 1);
                                 }
                             }
                             if round % 16 == 0 {

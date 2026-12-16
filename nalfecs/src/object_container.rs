@@ -4,9 +4,9 @@ use parking_lot::RwLock;
 
 use crate::{
     __private::{
-        ChangeTicks, ComponentAccessType, ComponentContainerGuard, ComponentContainerId,
-        LocalOperations, LockMode, ObjectIndices, ObjectPositions, PendingQueue,
-        RemovalSubscribers, Token, Tries,
+        ChangeTicks, ComponentAccessType, ComponentContainerGuard, ComponentContainerId, LockMode,
+        ObjectIndices, ObjectPositions, PendingQueue, RemovalSubscribers, Token, Tries,
+        WriteBatchBox,
     },
     Object, ObjectIndexInObjectContainer, WouldBlock,
 };
@@ -16,12 +16,13 @@ use crate::{
 ///
 /// Its methods are internal: the ones that lock or change anything take a
 /// [`Token`], which only nalfecs can create. Objects are added and removed
-/// through [`Container::deferred`](crate::Container::deferred) and read
+/// through [`Container::add_later`](crate::Container::add_later) and
+/// [`Container::remove_later`](crate::Container::remove_later), and read
 /// through the views of [`Container::lock_view`](crate::Container::lock_view).
 ///
 /// Do not implement this trait yourself. nalfecs calls its methods with the
 /// token, and a hand-written implementation could use it to add or remove
-/// objects outside the deferred scopes, or to lock components without the
+/// objects without queuing, or to lock components without the
 /// lock order and the deadlock detection.
 pub trait ObjectContainer: Any + Send + Sync {
     /// For error messages.
@@ -60,9 +61,22 @@ pub trait ObjectContainer: Any + Send + Sync {
     #[doc(hidden)]
     fn is_in_use(&self, token: &Token, index: ObjectIndexInObjectContainer) -> bool;
 
-    /// An empty list of a deferred scope's operations on this object type.
+    /// Whether operations are queued, waiting to be applied.
     #[doc(hidden)]
-    fn local_operations(&self, token: &Token) -> LocalOperations;
+    fn has_pending(&self, token: &Token) -> bool;
+
+    /// How many times queued operations were applied.
+    #[doc(hidden)]
+    fn applied_batches(&self, token: &Token) -> u64;
+
+    /// Queues the writes and then the removals of a view part.
+    #[doc(hidden)]
+    fn commit_view(
+        &self,
+        token: &Token,
+        writes: &mut dyn Iterator<Item = WriteBatchBox>,
+        removals: &mut dyn Iterator<Item = ObjectIndexInObjectContainer>,
+    );
 
     /// Applies the committed adds and removes in order. `Ok(true)` if there
     /// were any, so it took every lock of the object type (and released
@@ -82,7 +96,8 @@ pub trait ObjectContainer: Any + Send + Sync {
 }
 
 /// Implemented by the container generated for the object `T`. Used as a
-/// bound by [`Deferred`](crate::Deferred); like [`ObjectContainer`], do not
+/// bound by [`Container::add_later`](crate::Container::add_later); like
+/// [`ObjectContainer`], do not
 /// implement it yourself.
 pub trait ObjectContainerFor<T>: ObjectContainer
 where
@@ -93,7 +108,7 @@ where
     #[doc(hidden)]
     fn indices(&self, token: &Token) -> &ObjectIndices;
 
-    /// The operations committed by deferred scopes, waiting to be applied.
+    /// The queued operations, waiting to be applied.
     #[doc(hidden)]
     fn pending(&self, token: &Token) -> &PendingQueue<T>;
 }

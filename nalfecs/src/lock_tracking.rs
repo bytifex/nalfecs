@@ -5,9 +5,9 @@
 //! `Container::apply_pending`) can deadlock, either on the thread's
 //! own view or together with other threads. Those operations panic instead of
 //! risking a silent hang, in every build profile: the bookkeeping is a
-//! thread-local counter, negligible next to acquiring the locks. Deferred
-//! scopes, `try_lock_view` and `lock_view_async` never block on component
-//! locks, so they stay allowed.
+//! thread-local counter, negligible next to acquiring the locks. Queuing
+//! operations, `try_lock_view` and `lock_view_async` never block on
+//! component locks, so they stay allowed.
 
 use std::cell::Cell;
 

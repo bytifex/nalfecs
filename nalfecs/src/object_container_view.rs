@@ -6,12 +6,13 @@ use crate::{
     __private::{
         self, ChangeTicks, ComponentAccessType, ComponentContainerId, LockMode, ObjectPositions,
     },
-    ChangeTick, ComponentContainer, ComponentContainerMut, ObjectContainerIndex, ObjectIndex,
-    ObjectIndexInObjectContainer, TrackedComponents,
+    ChangeTick, ComponentContainer, ComponentContainerMut, ObjectContainer, ObjectContainerIndex,
+    ObjectIndex, ObjectIndexInObjectContainer, ObjectRef, TrackedComponents,
     change_tick::ViewTick,
     component_list::AccessListTail,
     inline_vec::InlineVec,
     lock_tracking::HeldView,
+    writes::Removals,
 };
 
 /// The lock guards of a view part, in view order: `None` for an optional
@@ -99,6 +100,7 @@ impl<T: 'static> ReadGuard<'_, T> {
 /// One object type's part of a view, locked before the view's component
 /// list is known: its guards are not cast yet.
 pub(crate) struct LockedPart<'a> {
+    pub(crate) object_container: &'a dyn ObjectContainer,
     pub(crate) object_container_index: ObjectContainerIndex,
     pub(crate) objects: Objects<'a>,
     pub(crate) guards: Guards<'a>,
@@ -118,6 +120,9 @@ impl<'a> LockedPart<'a> {
         debug_assert!(guards.next().is_none(), "a guard per entry");
         drop(guards);
         ObjectContainerView {
+            object_container: self.object_container,
+            writes: Default::default(),
+            removals: Removals::default(),
             object_container_index: self.object_container_index,
             objects: self.objects,
             component_containers,
@@ -138,6 +143,11 @@ impl<'a> LockedPart<'a> {
 /// The components are stored densely: position `i` of every component
 /// container belongs to the object `object_indices()[i]`.
 pub struct ObjectContainerView<'a, L: AccessListTail> {
+    /// Where the writes and removals made through its handles are committed
+    /// when it is dropped.
+    object_container: &'a dyn ObjectContainer,
+    writes: L::Writes,
+    removals: Removals,
     object_container_index: ObjectContainerIndex,
     /// Shared lock on where the objects are stored. Held for the whole view:
     /// applying queued operations needs it exclusively.
@@ -307,23 +317,57 @@ impl<'a, L: AccessListTail> ObjectContainerView<'a, L> {
     pub fn split(&mut self) -> (ComponentContainerSplitter<'_, 'a>, L::Refs<'_>) {
         (
             ComponentContainerSplitter {
+                object_container_index: self.object_container_index,
                 objects: &self.objects,
+                removals: &self.removals,
                 change_tick: &self.change_tick,
             },
-            L::refs(&mut self.component_containers),
+            L::refs(
+                &mut self.component_containers,
+                &self.writes,
+                self.objects.indices(),
+            ),
         )
+    }
+}
+
+impl<L: AccessListTail> Drop for ObjectContainerView<'_, L> {
+    /// Commits the writes made through its handles, then its removals,
+    /// before its locks are released.
+    fn drop(&mut self) {
+        let mut batches: InlineVec<crate::__private::WriteBatchBox, 4> = InlineVec::new();
+        L::take_writes(&mut self.writes, &mut |batch| batches.push(batch));
+        let removals = std::mem::take(self.removals.get_mut());
+        if batches.is_empty() && removals.is_empty() {
+            return;
+        }
+        self.object_container.commit_view(
+            &crate::__private::Token::new(),
+            &mut batches.drain(),
+            &mut removals.into_iter(),
+        );
     }
 }
 
 /// The object positions of an [`ObjectContainerView`], borrowed alongside
 /// its component containers (see [`ObjectContainerView::split`]).
 pub struct ComponentContainerSplitter<'b, 'a> {
+    object_container_index: ObjectContainerIndex,
     objects: &'b ObjectPositions,
+    /// The removals made through the view's object handles.
+    removals: &'b Removals,
     /// The tick of the view.
     change_tick: &'b ViewTick<'a>,
 }
 
 impl<'b> ComponentContainerSplitter<'b, '_> {
+    /// The handle of the object `index`, for `container_iter!`.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn object_ref(&self, index: ObjectIndexInObjectContainer) -> ObjectRef<'b> {
+        ObjectRef::new(self.object_container_index, index, self.removals)
+    }
+
     /// See [`ObjectContainerView::object_indices`].
     #[inline]
     pub fn object_indices(&self) -> &'b [ObjectIndexInObjectContainer] {

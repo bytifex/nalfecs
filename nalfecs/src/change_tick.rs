@@ -97,15 +97,17 @@ impl<'a> ViewTick<'a> {
 /// # #[nalfecs::object]
 /// # pub struct Ball { #[track_changes] position: Position }
 /// # let container = Container::builder().with::<Ball>().build();
-/// # container.deferred(|deferred| { deferred.add(Ball { position: Position(0.0) }).unwrap(); });
+/// # container.add_later(Ball { position: Position(0.0) }).unwrap();
 /// let movement = container.view_descriptor(nalfecs::type_descriptors!(<track mut Position>));
-/// for (_index, mut position) in nalfecs::container_iter!(<track mut Position>, movement, container) {
-///     if position.0 < 0.0 {
-///         position.set(Position(0.0));
-///     } else {
-///         position.change().0 += 1.0;
+/// container.write(&movement, |view| {
+///     for (_ball, mut position) in nalfecs::container_iter!(<track mut Position>, view) {
+///         if position.0 < 0.0 {
+///             position.set(Position(0.0));
+///         } else {
+///             position.change().0 += 1.0;
+///         }
 ///     }
-/// }
+/// });
 /// ```
 pub struct Mut<'a, T> {
     value: &'a mut T,
@@ -271,7 +273,7 @@ mod tests {
         // A view writing a tracked component takes its tick when locked, even
         // if nobody asks for it.
         let write = container.view_descriptor(type_descriptors!(<track mut Pos>));
-        drop(container.lock_view(&write));
+        container.write(&write, |_| {});
         let third = container.lock_view(&read).change_tick();
         assert_eq!(third.0, second.0 + 2);
     }

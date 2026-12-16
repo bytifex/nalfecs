@@ -4,10 +4,10 @@
 use crate::{
     __private::LockMode,
     ComponentView, ComponentViewDescriptor, Container,
-    component_list::AccessList,
+    component_list::{AccessList, ReadOnlyAccessList},
     container::needs_of,
-    deadlock::{Holder, Need, merge},
-    lock_async::NotifyIfUnwinding,
+    deadlock::{Need, merge},
+    lock_async::{NotifyIfUnwinding, Task},
     lock_tracking::ViewAcquisition,
 };
 
@@ -30,7 +30,7 @@ pub trait ViewDescriptors: sealed::Sealed {
         &self,
         container: &'c Container,
         mode: LockMode<'_>,
-        holder: Option<&Holder>,
+        task: Option<&Task<'_>>,
     ) -> Option<Self::Views<'c>>;
 
     /// Every lock the views take, sorted.
@@ -38,7 +38,15 @@ pub trait ViewDescriptors: sealed::Sealed {
     fn needs(&self, container: &Container) -> Vec<Need>;
 }
 
+/// [`ViewDescriptors`] that only read: what views from
+/// [`Container::lock_view`](crate::Container::lock_view) are locked with.
+/// Writing in place is for
+/// [`Container::write`](crate::Container::write).
+pub trait ReadOnlyViewDescriptors: ViewDescriptors {}
+
 impl<L: AccessList> sealed::Sealed for &ComponentViewDescriptor<L> {}
+
+impl<L: ReadOnlyAccessList> ReadOnlyViewDescriptors for &ComponentViewDescriptor<L> {}
 
 impl<L: AccessList> ViewDescriptors for &ComponentViewDescriptor<L> {
     type Views<'c> = ComponentView<'c, L>;
@@ -48,9 +56,9 @@ impl<L: AccessList> ViewDescriptors for &ComponentViewDescriptor<L> {
         &self,
         container: &'c Container,
         mode: LockMode<'_>,
-        holder: Option<&Holder>,
+        task: Option<&Task<'_>>,
     ) -> Option<Self::Views<'c>> {
-        container.lock_one_view(self, mode, holder)
+        container.lock_one_view(self, mode, task)
     }
 
     fn needs(&self, container: &Container) -> Vec<Need> {
@@ -63,6 +71,8 @@ macro_rules! view_descriptor_tuples {
     ($($list:ident $desc:ident $parts:ident),+) => {
         impl<'d, $($list: AccessList),+> sealed::Sealed for ($(&'d ComponentViewDescriptor<$list>,)+) {}
 
+        impl<'d, $($list: ReadOnlyAccessList),+> ReadOnlyViewDescriptors for ($(&'d ComponentViewDescriptor<$list>,)+) {}
+
         impl<'d, $($list: AccessList),+> ViewDescriptors for ($(&'d ComponentViewDescriptor<$list>,)+) {
             type Views<'c> = ($(ComponentView<'c, $list>,)+);
 
@@ -71,7 +81,7 @@ macro_rules! view_descriptor_tuples {
                 &self,
                 container: &'c Container,
                 mode: LockMode<'_>,
-                holder: Option<&Holder>,
+                task: Option<&Task<'_>>,
             ) -> Option<Self::Views<'c>> {
                 let ($($desc,)+) = *self;
                 // A descriptor made by another container lists its object
@@ -80,8 +90,12 @@ macro_rules! view_descriptor_tuples {
                     let $parts = container.view_descriptor_if_foreign($desc);
                     let $desc = $parts.as_ref().unwrap_or($desc);
                 )+
-                // Before any lock is taken (see `Container::try_apply_pending_of`).
-                $(container.try_apply_pending_of($desc.positions());)+
+                // Before any lock is taken (see `Container::apply_queues`).
+                $(
+                    if !container.apply_queues($desc.positions(), !mode.is_try(), task) {
+                        return None;
+                    }
+                )+
                 // Only waiting needs it, and it checks that no view is held.
                 let _acquisition = (!mode.is_try()).then(ViewAcquisition::start);
                 let _unwinding = NotifyIfUnwinding(container.waiters());
@@ -90,7 +104,7 @@ macro_rules! view_descriptor_tuples {
                 let _serial = container.waiters().tries.serialize(mode);
                 let [$($parts,)+] =
                     container.lock_parts_of_views([$($desc.view_descriptors.as_slice(),)+], mode)?;
-                Some(($(container.view_of_parts($parts, $desc, holder),)+))
+                Some(($(container.view_of_parts($parts, $desc, task),)+))
             }
 
             fn needs(&self, container: &Container) -> Vec<Need> {

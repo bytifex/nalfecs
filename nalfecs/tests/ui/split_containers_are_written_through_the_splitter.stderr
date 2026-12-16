@@ -1,7 +1,7 @@
 error[E0596]: cannot borrow data in dereference of `ComponentContainerMut<'_, Pos>` as mutable
-  --> tests/ui/split_containers_are_written_through_the_splitter.rs:21:56
+  --> tests/ui/split_containers_are_written_through_the_splitter.rs:21:60
    |
-21 |         let _: &mut nalfecs::ComponentContainer<Pos> = &mut *positions;
-   |                                                        ^^^^^^^^^^^^^^^ cannot borrow as mutable
+21 |             let _: &mut nalfecs::ComponentContainer<Pos> = &mut *positions;
+   |                                                            ^^^^^^^^^^^^^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `ComponentContainerMut<'_, Pos>`

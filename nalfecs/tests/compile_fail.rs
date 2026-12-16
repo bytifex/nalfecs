@@ -1,13 +1,15 @@
 //! Code that must not compile: every file in `tests/ui/` must fail with the
 //! error recorded next to it in its `.stderr` file. Among others:
 //!
-//! - component references cannot outlive or alias their locks
-//!   (`soundness_*`), a change-tracked component cannot be written
-//!   without recording the change (`split_*`), and written components
-//!   cannot be separated from their objects (`components_cannot_*`),
-//! - objects can only be added and removed in deferred scopes, and internals
-//!   are not reachable (`no_*`, `deferred_handle_cannot_escape*`,
-//!   `internals_are_not_public`),
+//! - component references and handles cannot outlive or alias their locks
+//!   (`soundness_*`, `write_views_cannot_escape`), a change-tracked
+//!   component cannot be written without recording the change (`split_*`),
+//!   and written components cannot be separated from their objects
+//!   (`components_cannot_*`),
+//! - views only read (`views_only_read`), and `update_later` closures are
+//!   `Send + 'static` (`update_later_needs_*`),
+//! - objects can only be added and removed by queuing, and internals are
+//!   not reachable (`no_*`, `internals_are_not_public`),
 //! - bad `#[nalfecs::object]` input is a compile error (`duplicate_*`,
 //!   `invalid_container_name`, `object_with_lifetime`,
 //!   `container_is_as_private_as_the_object`),

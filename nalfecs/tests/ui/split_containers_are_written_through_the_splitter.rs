@@ -14,10 +14,11 @@ pub struct Ball {
 fn main() {
     let container = nalfecs::Container::builder().with::<Ball>().build();
     let desc = container.view_descriptor(nalfecs::type_descriptors!(<track mut Pos>));
-    let mut view = container.lock_view(&desc);
-    for part in view.object_container_views_mut() {
-        let (_, (positions, ())) = part.split();
-        // It derefs to the container only for reading.
-        let _: &mut nalfecs::ComponentContainer<Pos> = &mut *positions;
-    }
+    container.write(&desc, |view| {
+        for part in view.object_container_views_mut() {
+            let (_, (positions, ())) = part.split();
+            // It derefs to the container only for reading.
+            let _: &mut nalfecs::ComponentContainer<Pos> = &mut *positions;
+        }
+    });
 }

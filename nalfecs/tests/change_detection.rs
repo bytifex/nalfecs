@@ -25,18 +25,18 @@ pub struct Wall {
 
 fn balls(count: i32) -> (Container, Vec<ObjectIndex>) {
     let container = Container::new([Box::new(BallContainer::new()) as Box<dyn ObjectContainer>]);
-    let indices = container.deferred(|deferred| {
+    let indices = {
         (0..count)
             .map(|i| {
-                deferred
-                    .add(Ball {
+                container
+                    .add_later(Ball {
                         pos: Pos(i),
                         vel: Vel(i),
                     })
                     .unwrap()
             })
             .collect()
-    });
+    };
     (container, indices)
 }
 
@@ -61,11 +61,9 @@ fn added_objects_count_as_changed() {
     // Nothing changed since.
     assert_eq!(changed_positions(&container, last).0, []);
 
-    container.deferred(|deferred| {
-        let _ = deferred.add(Ball {
-            pos: Pos(10),
-            vel: Vel(0),
-        });
+    let _ = container.add_later(Ball {
+        pos: Pos(10),
+        vel: Vel(0),
     });
     assert_eq!(changed_positions(&container, last).0, [10]);
 }
@@ -76,14 +74,14 @@ fn only_writes_through_track_mut_count() {
     let (_, last) = changed_positions(&container, ChangeTick::START);
 
     let desc = container.view_descriptor(type_descriptors!(<track mut Pos, Vel>));
-    let mut view = container.lock_view(&desc);
-    for (_, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, Vel>, &mut view) {
-        // Reading through `Mut` does not count.
-        if pos.0 == 1 {
-            pos.change().0 += vel.0 * 100;
+    container.write(&desc, |view| {
+        for (_, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, Vel>, view) {
+            // Reading through `Mut` does not count.
+            if pos.0 == 1 {
+                pos.change().0 += vel.0 * 100;
+            }
         }
-    }
-    drop(view);
+    });
 
     assert_eq!(changed_positions(&container, last).0, [101]);
 }
@@ -100,7 +98,10 @@ mod plain_mut_on_a_tracked_component_panics {
     fn in_container_iter() {
         let (container, _) = balls(1);
         let desc = container.view_descriptor(type_descriptors!(<mut Pos>));
-        for _ in nalfecs::container_iter!(<mut Pos>, desc, container) {}
+        container.write(
+            &desc,
+            |view| for _ in nalfecs::container_iter!(<mut Pos>, view) {},
+        );
     }
 
     #[test]
@@ -108,20 +109,22 @@ mod plain_mut_on_a_tracked_component_panics {
     fn in_container_get() {
         let (container, indices) = balls(1);
         let desc = container.view_descriptor(type_descriptors!(<mut Pos>));
-        let mut view = container.lock_view(&desc);
-        let _ = nalfecs::container_get!(<mut Pos>, &mut view, indices[0]);
+        container.write(&desc, |view| {
+            let _ = nalfecs::container_get!(<mut Pos>, view, indices[0]);
+        });
     }
 
     #[test]
     fn in_component_container_mut() {
         let (container, _) = balls(1);
         let desc = container.view_descriptor(type_descriptors!(<mut Pos>));
-        let mut view = container.lock_view(&desc);
-        let object_container_view = view.object_container_views_mut().next().unwrap();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            object_container_view.component_container_mut::<Pos>(0);
-        }))
-        .unwrap_err();
+        let panic = container.write(&desc, |view| {
+            let object_container_view = view.object_container_views_mut().next().unwrap();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                object_container_view.component_container_mut::<Pos>(0);
+            }))
+            .unwrap_err()
+        });
         let message = panic.downcast_ref::<String>().unwrap();
         assert!(message.contains(MESSAGE), "{message}");
     }
@@ -146,7 +149,7 @@ fn component_iter_mut_records_every_tracked_component_as_changed() {
 
     let mut view = container.lock_view(&moved).with_since(last_look);
     let mut changed: Vec<ObjectIndex> = nalfecs::container_iter!(<changed Pos>, &mut view)
-        .map(|(index, _)| index)
+        .map(|(ball, _)| ball.index())
         .collect();
     changed.sort();
     let mut expected = indices.clone();
@@ -168,20 +171,19 @@ fn changed_filters_while_other_components_are_written() {
     let (container, indices) = balls(3);
     let (_, last) = changed_positions(&container, ChangeTick::START);
 
-    let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
+    let desc = container.view_descriptor(type_descriptors!(<Pos>));
     let mut view = container.lock_view_for_object(&desc, indices[2]);
-    if let Some((mut pos,)) = nalfecs::container_get!(<track mut Pos>, &mut view, indices[2]) {
-        pos.set(Pos(20));
-    }
+    let (pos,) = nalfecs::container_get!(<Pos>, &mut view, indices[2]).unwrap();
+    pos.set_later(Pos(20));
     drop(view);
 
     // React to the change, writing another component of the same objects.
-    let desc = container.view_descriptor(type_descriptors!(<changed Pos, mut Vel>));
+    let desc = container.view_descriptor(type_descriptors!(<changed Pos, Vel>));
     let mut view = container.lock_view(&desc).with_since(last);
-    let reacted: Vec<_> = nalfecs::container_iter!(<changed Pos, mut Vel>, &mut view)
-        .map(|(index, pos, vel)| {
-            vel.0 = -pos.0;
-            index
+    let reacted: Vec<_> = nalfecs::container_iter!(<changed Pos, Vel>, &mut view)
+        .map(|(ball, pos, vel)| {
+            vel.set_later(Vel(-pos.0));
+            ball.index()
         })
         .collect();
     assert_eq!(reacted, [indices[2]]);
@@ -195,14 +197,12 @@ fn change_ticks_follow_objects_moved_by_removals() {
     // Change the last one, then remove the first: the last moves into its
     // place, and its change must move with it.
     let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
-    let mut view = container.lock_view(&desc);
-    if let Some((mut pos,)) = nalfecs::container_get!(<track mut Pos>, &mut view, indices[2]) {
-        pos.set(Pos(22));
-    }
-    drop(view);
-    container.deferred(|deferred| {
-        assert!(deferred.remove(indices[0]));
+    container.write(&desc, |view| {
+        if let Some((mut pos,)) = nalfecs::container_get!(<track mut Pos>, view, indices[2]) {
+            pos.set(Pos(22));
+        }
     });
+    container.remove_later(indices[0]);
 
     assert_eq!(changed_positions(&container, last).0, [22]);
 }
@@ -222,21 +222,19 @@ fn track_mut_also_works_for_untracked_object_types() {
         Box::new(BallContainer::new()) as Box<dyn ObjectContainer>,
         Box::new(WallContainer::new()) as Box<dyn ObjectContainer>,
     ]);
-    container.deferred(|deferred| {
-        let _ = deferred.add(Ball {
-            pos: Pos(0),
-            vel: Vel(1),
-        });
-        let _ = deferred.add(Wall { pos: Pos(5) });
+    let _ = container.add_later(Ball {
+        pos: Pos(0),
+        vel: Vel(1),
     });
+    let _ = container.add_later(Wall { pos: Pos(5) });
 
     // Walls do not track `Pos`: their writes are not recorded, but work.
     let desc = container.view_descriptor(type_descriptors!(<track mut Pos, ?Vel>));
-    let mut view = container.lock_view(&desc);
-    for (_, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, ?Vel>, &mut view) {
-        pos.change().0 += vel.map_or(10, |vel| vel.0);
-    }
-    drop(view);
+    container.write(&desc, |view| {
+        for (_, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, ?Vel>, view) {
+            pos.change().0 += vel.map_or(10, |vel| vel.0);
+        }
+    });
 
     let mut positions = container
         .component_iter::<Pos, _>(|positions| positions.map(|pos| pos.0).collect::<Vec<_>>());
@@ -258,19 +256,19 @@ fn object_container_iter_and_optional_tracked_components() {
     let (_, last) = changed_positions(&container, ChangeTick::START);
 
     let desc = container.view_descriptor(type_descriptors!(<?track mut Pos, Vel>));
-    let mut view = container.lock_view(&desc);
-    for object_container_view in view.object_container_views_mut() {
-        for (pos, vel) in
-            nalfecs::object_container_iter!(<?track mut Pos, Vel>, object_container_view)
-        {
-            if let Some(mut pos) = pos
-                && vel.0 == 0
+    container.write(&desc, |view| {
+        for object_container_view in view.object_container_views_mut() {
+            for (pos, vel) in
+                nalfecs::object_container_iter!(<?track mut Pos, Vel>, object_container_view)
             {
-                pos.set(Pos(-1));
+                if let Some(mut pos) = pos
+                    && vel.0 == 0
+                {
+                    pos.set(Pos(-1));
+                }
             }
         }
-    }
-    drop(view);
+    });
 
     assert_eq!(changed_positions(&container, last).0, [-1]);
 }
@@ -294,9 +292,11 @@ fn concurrent_reader_never_misses_a_change() {
             let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
             reader_looked.wait();
             for value in 1..=WRITES {
-                for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, desc, container) {
-                    pos.set(Pos(value));
-                }
+                container.write(&desc, |view| {
+                    for (_, mut pos) in nalfecs::container_iter!(<track mut Pos>, view) {
+                        pos.set(Pos(value));
+                    }
+                });
             }
         })
     };
@@ -332,18 +332,18 @@ fn change_and_set_record_the_change() {
     let (_, last) = changed_positions(&container, ChangeTick::START);
 
     let desc = container.view_descriptor(type_descriptors!(<track mut Pos, ?mut Vel>));
-    let mut view = container.lock_view(&desc);
-    for (index, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, ?mut Vel>, &mut view) {
-        if index == indices[0] {
-            pos.change().0 = 100;
-        } else if index == indices[1] {
-            pos.set(Pos(101));
-        } else {
-            // Only read.
-            vel.unwrap().0 = pos.0;
+    container.write(&desc, |view| {
+        for (ball, mut pos, vel) in nalfecs::container_iter!(<track mut Pos, ?mut Vel>, view) {
+            if ball == indices[0] {
+                pos.change().0 = 100;
+            } else if ball == indices[1] {
+                pos.set(Pos(101));
+            } else {
+                // Only read.
+                vel.unwrap().0 = pos.0;
+            }
         }
-    }
-    drop(view);
+    });
 
     assert_eq!(changed_positions(&container, last).0, [100, 101]);
 }
@@ -376,9 +376,10 @@ fn set_position(
     index: ObjectIndex,
     value: i32,
 ) {
-    let mut view = container.lock_view_for_object(write, index);
-    let (mut pos,) = nalfecs::container_get!(<track mut Pos>, &mut view, index).unwrap();
-    pos.set(Pos(value));
+    container.write(write, |view| {
+        let (mut pos,) = nalfecs::container_get!(<track mut Pos>, view, index).unwrap();
+        pos.set(Pos(value));
+    });
 }
 
 /// The same read-only view descriptor, used again and again: a change is
@@ -430,7 +431,7 @@ mod added {
     }
 
     fn add_wall(container: &Container, pos: i32) -> ObjectIndex {
-        container.deferred(|deferred| deferred.add(Wall { pos: Pos(pos) }).unwrap())
+        container.add_later(Wall { pos: Pos(pos) }).unwrap()
     }
 
     /// The `Pos` of the walls added after `since`, sorted, and the tick to
@@ -467,7 +468,7 @@ mod added {
         let (_, last) = added_positions(&container, ChangeTick::START);
 
         // The last wall moves into the first one's place, keeping its tick.
-        container.deferred(|deferred| assert!(deferred.remove(first)));
+        container.remove_later(first);
         add_wall(&container, 4);
         assert_eq!(added_positions(&container, last).0, [4]);
     }
@@ -478,17 +479,14 @@ mod added {
         let (_, last) = changed_positions(&container, ChangeTick::START);
 
         // One new ball, and one old ball changed.
-        container.deferred(|deferred| {
-            let _ = deferred.add(Ball {
-                pos: Pos(10),
-                vel: Vel(0),
-            });
+        let _ = container.add_later(Ball {
+            pos: Pos(10),
+            vel: Vel(0),
         });
-        let desc = container.view_descriptor(type_descriptors!(<track mut Pos>));
+        let desc = container.view_descriptor(type_descriptors!(<Pos>));
         let mut view = container.lock_view_for_object(&desc, indices[0]);
-        if let Some((mut pos,)) = nalfecs::container_get!(<track mut Pos>, &mut view, indices[0]) {
-            pos.set(Pos(20));
-        }
+        let (pos,) = nalfecs::container_get!(<Pos>, &mut view, indices[0]).unwrap();
+        pos.set_later(Pos(20));
         drop(view);
 
         let desc = container.view_descriptor(type_descriptors!(<added, changed Pos>));

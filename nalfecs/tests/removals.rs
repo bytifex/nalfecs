@@ -54,25 +54,21 @@ impl World {
 
     fn add_ball(&self, pos: i32) -> ObjectIndex {
         let counted = Counted(self.drops.clone());
-        self.container.deferred(|deferred| {
-            deferred
-                .add(Ball {
-                    pos: Pos(pos),
-                    vel: Vel(pos * 10),
-                    counted,
-                })
-                .unwrap()
-        })
+        self.container
+            .add_later(Ball {
+                pos: Pos(pos),
+                vel: Vel(pos * 10),
+                counted,
+            })
+            .unwrap()
     }
 
     fn add_wall(&self, pos: i32) -> ObjectIndex {
-        self.container
-            .deferred(|deferred| deferred.add(Wall { pos: Pos(pos) }).unwrap())
+        self.container.add_later(Wall { pos: Pos(pos) }).unwrap()
     }
 
     fn remove_ball(&self, index: ObjectIndex) {
-        self.container
-            .deferred(|deferred| assert!(deferred.remove(index)));
+        self.container.remove_later(index);
     }
 
     fn drops(&self) -> usize {
@@ -90,9 +86,7 @@ fn receives_the_objects_removed_from_the_covered_object_types() {
         .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Pos>)));
 
     world.remove_ball(ball);
-    world
-        .container
-        .deferred(|deferred| assert!(deferred.remove(wall)));
+    world.container.remove_later(wall);
 
     let removed: Vec<_> = removals.drain().collect();
     assert_eq!(removed.len(), 2);
@@ -117,9 +111,7 @@ fn object_types_the_view_descriptor_does_not_cover_are_not_received() {
         .container
         .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Vel>)));
 
-    world
-        .container
-        .deferred(|deferred| assert!(deferred.remove(wall)));
+    world.container.remove_later(wall);
     world.remove_ball(ball);
 
     let removed: Vec<_> = removals.drain().map(|removed| removed.index()).collect();
@@ -165,30 +157,20 @@ fn dropping_the_receiver_ends_the_subscription() {
     assert_eq!(world.drops(), 1);
 }
 
+/// An object added and removed before any access is stored by one batch,
+/// and removed by it: it is received, though no view saw it.
 #[test]
-fn objects_removed_before_their_add_was_applied_are_not_received() {
+fn objects_added_and_removed_in_one_batch_are_received() {
     let world = World::new();
     let removals = world
         .container
         .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Pos>)));
 
-    // The inner scope ends first: its removal is applied before the outer
-    // scope's add, so no view ever sees the ball.
-    let counted = Counted(world.drops.clone());
-    world.container.deferred(|outer| {
-        let ball = outer
-            .add(Ball {
-                pos: Pos(1),
-                vel: Vel(1),
-                counted,
-            })
-            .unwrap();
-        world
-            .container
-            .deferred(|inner| assert!(inner.remove(ball)));
-    });
+    let ball = world.add_ball(1);
+    world.remove_ball(ball);
 
-    assert_eq!(removals.drain().count(), 0);
+    let removed: Vec<_> = removals.drain().map(|removed| removed.index()).collect();
+    assert_eq!(removed, [ball]);
     assert_eq!(world.drops(), 1);
 }
 
@@ -293,37 +275,39 @@ pub struct Mine {
     fuse: Fuse,
 }
 
-/// A batch where an object that was never visible panics when dropped: the
-/// batch's visible removals still reach the subscribers.
+/// A batch whose replaced value panics when dropped: the batch's removals
+/// still reach the subscribers, and the panic reaches the access applying it.
 #[test]
 fn a_panicking_destructor_does_not_keep_subscribers_from_the_batch() {
     let container = Container::new([Box::new(MineContainer::new()) as Box<dyn ObjectContainer>]);
-    let defused = container.deferred(|deferred| {
-        deferred
-            .add(Mine {
-                pos: Pos(1),
-                fuse: Fuse(false),
-            })
-            .unwrap()
-    });
+    let armed = container
+        .add_later(Mine {
+            pos: Pos(1),
+            fuse: Fuse(true),
+        })
+        .unwrap();
+    let defused = container
+        .add_later(Mine {
+            pos: Pos(2),
+            fuse: Fuse(false),
+        })
+        .unwrap();
     let removals =
         container.subscribe_to_removals(&container.view_descriptor(type_descriptors!(<Pos>)));
 
-    // The inner scope removes the armed mine before its add is applied, so
-    // the outer scope's batch drops it unseen, and removes the defused one.
-    let scope = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        container.deferred(|outer| {
-            let armed = outer
-                .add(Mine {
-                    pos: Pos(2),
-                    fuse: Fuse(true),
-                })
-                .unwrap();
-            container.deferred(|inner| assert!(inner.remove(armed)));
-            assert!(outer.remove(defused));
-        })
+    let fuses = container.view_descriptor(type_descriptors!(<Fuse>));
+    let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut view = container.lock_view(&fuses);
+        for (mine, fuse) in nalfecs::container_iter!(<Fuse>, &mut view) {
+            if mine == armed {
+                // Replaces the armed fuse, which blows when dropped.
+                fuse.set_later(Fuse(false));
+            } else {
+                mine.remove_later();
+            }
+        }
     }));
-    assert!(scope.is_err(), "the armed mine's destructor panicked");
+    assert!(batch.is_err(), "the armed fuse's destructor panicked");
 
     let removed: Vec<_> = removals.drain().map(|removed| removed.index()).collect();
     assert_eq!(removed, [defused]);
@@ -358,9 +342,7 @@ fn removed_objects_are_iterated_like_a_view() {
         .container
         .subscribe_to_removals(&world.container.view_descriptor(type_descriptors!(<Pos>)));
     world.remove_ball(ball);
-    world
-        .container
-        .deferred(|deferred| assert!(deferred.remove(wall)));
+    world.container.remove_later(wall);
 
     let removed = removals.drain();
     let all: Vec<_> = nalfecs::removed_iter!(<Pos, ?Vel>, &removed)

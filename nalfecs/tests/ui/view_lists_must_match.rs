@@ -13,18 +13,23 @@ fn main() {
     let container = nalfecs::Container::new([
         Box::new(BallContainer::new()) as Box<dyn nalfecs::ObjectContainer>
     ]);
-    let ball = container.deferred(|deferred| deferred.add(Ball { pos: Pos(0), vel: Vel(0) }).unwrap());
+    let ball = container.add_later(Ball { pos: Pos(0), vel: Vel(0) }).unwrap();
     let view_desc = container.view_descriptor(nalfecs::type_descriptors!(<mut Pos, ?Vel>));
-    let mut view = container.lock_view(&view_desc);
+    container.write(&view_desc, |view| {
+        // Reads what the view writes.
+        for _ in nalfecs::container_iter!(<Pos, ?Vel>, view) {}
+        // Requires what the view has as optional.
+        let _ = nalfecs::container_get!(<mut Pos, Vel>, view, ball);
+        // Another order.
+        for part in view.object_container_views_mut() {
+            for _ in nalfecs::object_container_iter!(<?Vel, mut Pos>, part) {}
+        }
+        // One component less.
+        for _ in nalfecs::container_iter!(<mut Pos>, view) {}
+    });
 
-    // Reads what the view writes.
-    for _ in nalfecs::container_iter!(<Pos, ?Vel>, &mut view) {}
-    // Requires what the view has as optional.
-    let _ = nalfecs::container_get!(<mut Pos, Vel>, &mut view, ball);
-    // Another order.
-    for part in view.object_container_views_mut() {
-        for _ in nalfecs::object_container_iter!(<?Vel, mut Pos>, part) {}
-    }
-    // One component less.
-    for _ in nalfecs::container_iter!(<mut Pos>, &mut view) {}
+    // A read view, read with another list.
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<Pos>));
+    let mut view = container.lock_view(&reading);
+    for _ in nalfecs::container_iter!(<Vel>, &mut view) {}
 }

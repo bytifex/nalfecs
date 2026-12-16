@@ -49,7 +49,7 @@ impl<T> std::fmt::Display for MissingContainerForObjectType<T> {
 
 impl<T> std::error::Error for MissingContainerForObjectType<T> {}
 
-/// Returned by [`Deferred::add`](crate::Deferred::add) when the
+/// Returned by [`Container::add_later`](crate::Container::add_later) when the
 /// [`Container`](crate::Container) has no object container for `T`: the
 /// object was not added. Get it back with [`ObjectNotAdded::into_object`].
 /// Its [source](std::error::Error::source) is the

@@ -96,7 +96,8 @@ jobs:
       # and regenerate them (see `nalfecs/tests/compile_fail.rs`).
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.100"
+          # The full version: a patch release can change the wording too.
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --test compile_fail
 

@@ -261,12 +261,10 @@ impl RemovalReceiver {
 /// # let container = Container::builder().with::<Ball>().build();
 /// let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
 /// let removals = container.subscribe_to_removals(&positions);
-/// let ball = container.deferred(|deferred| {
-///     deferred.add(Ball { position: Position(1.0), velocity: Velocity(2.0) }).unwrap()
-/// });
-/// container.deferred(|deferred| {
-///     deferred.remove(ball);
-/// });
+/// let ball = container
+///     .add_later(Ball { position: Position(1.0), velocity: Velocity(2.0) })
+///     .unwrap();
+/// container.remove_later(ball);
 ///
 /// let removed = removals.drain();
 /// for (index, position, velocity) in nalfecs::removed_iter!(<Position, ?Velocity>, &removed) {

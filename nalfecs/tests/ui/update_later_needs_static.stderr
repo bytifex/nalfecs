@@ -1,0 +1,17 @@
+error[E0373]: closure may outlive the current function, but it borrows `step`, which is owned by the current function
+  --> tests/ui/update_later_needs_static.rs:17:26
+   |
+17 |         pos.update_later(|pos| pos.0 += step);
+   |                          ^^^^^          ---- `step` is borrowed here
+   |                          |
+   |                          may outlive borrowed value `step`
+   |
+note: function requires argument type to outlive `'static`
+  --> tests/ui/update_later_needs_static.rs:17:9
+   |
+17 |         pos.update_later(|pos| pos.0 += step);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: to force the closure to take ownership of `step` (and any other referenced variables), use the `move` keyword
+   |
+17 |         pos.update_later(move |pos| pos.0 += step);
+   |                          ++++

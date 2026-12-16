@@ -1,0 +1,45 @@
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/write_views_cannot_escape.rs:15:38
+   |
+14 |     let mut kept = None;
+   |         -------- `kept` declared here, outside of the closure body
+15 |     container.write(&writing, |view| kept = Some(view));
+   |                                ----  ^^^^^^^^^^^^^^^^^ `view` escapes the closure body here
+   |                                |
+   |                                `view` is only valid in the closure body
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/write_views_cannot_escape.rs:15:38
+   |
+14 |     let mut kept = None;
+   |         -------- `kept` declared here, outside of the closure body
+15 |     container.write(&writing, |view| kept = Some(view));
+   |                                ----  ^^^^^^^^^^^^^^^^^ `view` escapes the closure body here
+   |                                |
+   |                                `view` is only valid in the closure body
+   |
+   = note: requirement occurs because of a mutable reference to `ComponentView<'_, (nalfecs::Write<Pos>, ())>`
+   = note: mutable references are invariant over their type parameter
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+
+error: lifetime may not live long enough
+  --> tests/ui/write_views_cannot_escape.rs:16:46
+   |
+16 |     let _ = container.write(&writing, |view| view);
+   |                                        ----- ^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                        |   |
+   |                                        |   return type of closure is &'2 mut ComponentView<'_, (nalfecs::Write<Pos>, ())>
+   |                                        has type `&'1 mut ComponentView<'_, (nalfecs::Write<Pos>, ())>`
+
+error: lifetime may not live long enough
+  --> tests/ui/write_views_cannot_escape.rs:16:46
+   |
+16 |     let _ = container.write(&writing, |view| view);
+   |                                        ----- ^^^^ returning this value requires that `'3` must outlive `'4`
+   |                                        |   |
+   |                                        |   return type of closure is &mut ComponentView<'4, (nalfecs::Write<Pos>, ())>
+   |                                        has type `&mut ComponentView<'3, (nalfecs::Write<Pos>, ())>`
+   |
+   = note: requirement occurs because of a mutable reference to `ComponentView<'_, (nalfecs::Write<Pos>, ())>`
+   = note: mutable references are invariant over their type parameter
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

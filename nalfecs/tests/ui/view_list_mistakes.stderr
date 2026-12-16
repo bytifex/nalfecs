@@ -15,11 +15,11 @@ error[E0277]: the trait bound `nalfecs::Write<Pos>: ReadAccess` is not satisfied
 help: the following other types implement trait `ReadAccess`
   --> src/component_list.rs
    |
-   | impl<T: 'static> ReadAccess for Read<T> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
+   | impl<T: Send + 'static> ReadAccess for Read<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `nalfecs::Read<T>`
 ...
-   | impl<T: 'static> ReadAccess for OptionalRead<T> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
+   | impl<T: Send + 'static> ReadAccess for OptionalRead<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalRead<T>`
    = note: required for `(nalfecs::Write<Pos>, ())` to implement `ReadOnlyAccessList`
 note: required by a bound in `Container::subscribe_to_removals`
   --> src/container.rs

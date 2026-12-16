@@ -24,7 +24,7 @@
 //! ([`NotifyIfUnwinding`]), and so does applying whose destructors panic.
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicBool, Ordering, fence},
@@ -36,8 +36,52 @@ use parking_lot::{Mutex, MutexGuard};
 use crate::{
     __private::LockMode,
     Container, ViewDescriptors,
-    deadlock::{Deadlock, Holder, Need, Owner, TASK_DEADLOCK},
+    deadlock::{Deadlock, Holder, Need, Owner, TASK_DEADLOCK, merge},
+    inline_vec::InlineVec,
 };
+
+/// The queues of operations a task waits for before it locks its views
+/// (see `Container::apply_queues`): for each object type, how many batches
+/// had been applied when it started waiting. Once that count moves on, the
+/// task no longer waits for the queue: it waited for the batch it found.
+#[derive(Default)]
+pub struct Deferral(RefCell<InlineVec<(usize, u64), 4>>);
+
+impl Deferral {
+    /// Whether the task waited for the queue at `position`, and batches
+    /// were applied since: `applied` now.
+    pub(crate) fn waited_through(&self, position: usize, applied: u64) -> bool {
+        self.0
+            .borrow()
+            .iter()
+            .any(|&(waited, seen)| waited == position && applied > seen)
+    }
+
+    /// Records that the task waits for the queue at `position`, when
+    /// `applied` batches had been applied, unless it already does.
+    pub(crate) fn wait_for(&self, position: usize, applied: u64) {
+        let mut waits = self.0.borrow_mut();
+        if !waits.iter().any(|&(waited, _)| waited == position) {
+            waits.push((position, applied));
+        }
+    }
+
+    /// The object types whose queues it waits for.
+    fn positions(&self) -> InlineVec<usize, 4> {
+        self.0
+            .borrow()
+            .iter()
+            .map(|&(position, _)| position)
+            .collect()
+    }
+}
+
+/// A task locking views: whose locks they are, for the deadlock detection,
+/// and the queues it waits for.
+pub struct Task<'a> {
+    pub(crate) holder: Option<Holder>,
+    pub(crate) deferral: &'a Deferral,
+}
 
 /// The tasks waiting in [`Container::lock_view_async`] for a lock to be
 /// released, one list per `Container`.
@@ -146,6 +190,8 @@ pub struct LockView<'c, D> {
     needs: OnceCell<Vec<Need>>,
     /// Its wait in the deadlock detection's graph, while it waits.
     waiting: Cell<Option<u64>>,
+    /// The queues it waits for.
+    deferral: Deferral,
 }
 
 impl<'c, D> LockView<'c, D> {
@@ -155,6 +201,7 @@ impl<'c, D> LockView<'c, D> {
             view_descs,
             needs: OnceCell::new(),
             waiting: Cell::new(None),
+            deferral: Deferral::default(),
         }
     }
 }
@@ -185,13 +232,16 @@ impl<'c, D: ViewDescriptors> Future for LockView<'c, D> {
         // detection, unless the task cannot be told apart from others.
         let owner = Owner::task(cx.waker());
         let lock = || {
-            let holder = owner.clone().map(|owner| Holder {
-                owner,
-                waited: self.waiting.get(),
-            });
+            let task = Task {
+                holder: owner.clone().map(|owner| Holder {
+                    owner,
+                    waited: self.waiting.get(),
+                }),
+                deferral: &self.deferral,
+            };
             let views = self
                 .view_descs
-                .lock(container, LockMode::Try, holder.as_ref())?;
+                .lock(container, LockMode::Try, Some(&task))?;
             // Forgotten from the graph as the views were recorded.
             self.waiting.set(None);
             Some(views)
@@ -202,9 +252,17 @@ impl<'c, D: ViewDescriptors> Future for LockView<'c, D> {
         }
         container.waiters().register(cx.waker());
         if let Some(owner) = owner.clone() {
-            let needs = self.needs.get_or_init(|| self.view_descs.needs(container));
+            let mut needs = self
+                .needs
+                .get_or_init(|| self.view_descs.needs(container))
+                .clone();
+            // Waiting for a queue to be applied is waiting to write every
+            // lock of its object type.
+            for position in self.deferral.positions().iter() {
+                needs.extend(container.apply_needs(*position));
+            }
             let graph = container.wait_graph();
-            match graph.wait(self.waiting.take(), owner, needs.clone()) {
+            match graph.wait(self.waiting.take(), owner, merge(needs)) {
                 Ok(waiting) => self.waiting.set(Some(waiting)),
                 Err(Deadlock) => panic!("{TASK_DEADLOCK}"),
             }
@@ -273,20 +331,31 @@ mod tests {
     /// A try that fails halfway holds the locks it took for a moment, after
     /// the view it failed on may have been dropped already. A task that
     /// fails on those locks then must still be woken once they are free.
+    /// A try that fails halfway holds the locks it took for a moment. A task
+    /// whose own try fails on them would never be woken: nobody holding a
+    /// view or applying operations releases them. Tries are serialized, so
+    /// that cannot happen.
     #[test]
     fn a_try_failing_halfway_does_not_strand_a_waiting_task() {
         let container =
             Container::new([Box::new(PairContainer::new()) as Box<dyn ObjectContainer>]);
-        container.deferred(|deferred| {
-            deferred.add(Pair { a: A, b: B }).unwrap();
-        });
-        let both = container.view_descriptor(type_descriptors!(<mut A, mut B>));
-        let a = container.view_descriptor(type_descriptors!(<mut A>));
-        let b = container.view_descriptor(type_descriptors!(<mut B>));
+        container.add_later(Pair { a: A, b: B }).unwrap();
+        container.apply_pending();
+        let both = container.view_descriptor(type_descriptors!(<A, B>));
+        let a = container.view_descriptor(type_descriptors!(<A>));
+        let b = container.view_descriptor(type_descriptors!(<B>));
+        let writing_b = container.view_descriptor(type_descriptors!(<mut B>));
 
-        let held_b = container.lock_view(&b);
         let (halfway_tx, halfway_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let release_rx = release_rx;
+                container.write(&writing_b, |_| release_rx.recv().unwrap());
+            });
+            while container.try_lock_view(&b).is_ok() {
+                std::thread::yield_now();
+            }
             let trying = scope.spawn(|| {
                 test_hooks::on_failed_halfway(move || {
                     // Holding `A`, failed on `B`.
@@ -297,7 +366,11 @@ mod tests {
             });
             halfway_rx.recv().unwrap();
             // Wakes nobody: no task waits yet.
-            drop(held_b);
+            release_tx.send(()).unwrap();
+            writer.join().unwrap();
+            // The task's lock has to apply this first, which takes `A` for
+            // writing: the lock the failing try holds.
+            container.add_later(Pair { a: A, b: B }).unwrap();
 
             let woken = Arc::new(Woken::default());
             let waker = Waker::from(woken.clone());

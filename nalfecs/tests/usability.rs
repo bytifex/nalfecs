@@ -54,22 +54,20 @@ fn positions(container: &Container) -> Vec<i32> {
 #[test]
 fn the_builder_stores_the_object_types_it_is_given() {
     let container = container();
-    container.deferred(|deferred| {
-        deferred.add(unit(1, 10)).unwrap();
-        deferred
-            .add(Crate {
-                position: Position(2),
-                contents: 7u32,
-            })
-            .unwrap();
-        let error = deferred
-            .add(Crate {
-                position: Position(3),
-                contents: "not stored",
-            })
-            .unwrap_err();
-        assert_eq!(error.into_object().contents, "not stored");
-    });
+    container.add_later(unit(1, 10)).unwrap();
+    container
+        .add_later(Crate {
+            position: Position(2),
+            contents: 7u32,
+        })
+        .unwrap();
+    let error = container
+        .add_later(Crate {
+            position: Position(3),
+            contents: "not stored",
+        })
+        .unwrap_err();
+    assert_eq!(error.into_object().contents, "not stored");
     assert_eq!(positions(&container), [1, 2]);
 
     // The default names are the generated types' names.
@@ -86,48 +84,39 @@ fn the_builder_rejects_an_object_type_given_twice() {
 #[test]
 fn objects_are_removed_by_index_whatever_their_type() {
     let container = container();
-    let (unit, crate_) = container.deferred(|deferred| {
-        let unit = deferred.add(unit(1, 10)).unwrap();
-        let crate_ = deferred
-            .add(Crate {
-                position: Position(2),
-                contents: 7u32,
-            })
-            .unwrap();
-        (unit, crate_)
-    });
+    let unit = container.add_later(unit(1, 10)).unwrap();
+    let crate_ = container
+        .add_later(Crate {
+            position: Position(2),
+            contents: 7u32,
+        })
+        .unwrap();
 
     // Targets of mixed object types, as a game keeps them.
     let targets: [ObjectIndex; 2] = [unit, crate_];
-    container.deferred(|deferred| {
-        for target in targets {
-            assert!(deferred.remove(target));
-        }
-    });
+    for target in targets {
+        container.remove_later(target);
+    }
     assert_eq!(positions(&container), []);
-    container.deferred(|deferred| {
-        assert!(!deferred.remove(unit), "already removed");
-    });
+    container.remove_later(unit);
 
     // An index of another `Container` removes nothing there.
     let other = Container::builder().with::<Unit>().build();
-    let foreign = other.deferred(|deferred| deferred.add(self::unit(5, 5)).unwrap());
-    container.deferred(|deferred| assert!(!deferred.remove(foreign)));
+    let foreign = other.add_later(self::unit(5, 5)).unwrap();
+    container.remove_later(foreign);
     assert_eq!(positions(&other), [5]);
 }
 
 #[test]
 fn one_object_s_component_without_a_view() {
     let container = container();
-    let unit = container.deferred(|deferred| deferred.add(unit(1, 10)).unwrap());
-    let crate_ = container.deferred(|deferred| {
-        deferred
-            .add(Crate {
-                position: Position(2),
-                contents: 7u32,
-            })
-            .unwrap()
-    });
+    let unit = container.add_later(unit(1, 10)).unwrap();
+    let crate_ = container
+        .add_later(Crate {
+            position: Position(2),
+            contents: 7u32,
+        })
+        .unwrap();
 
     assert_eq!(container.component::<Position, _>(unit, |p| p.0), Some(1));
     assert_eq!(container.component::<u32, _>(crate_, |c| *c), Some(7));
@@ -145,23 +134,21 @@ fn one_object_s_component_without_a_view() {
     assert_eq!(container.component::<Position, _>(unit, |p| p.0), Some(6));
 
     // Gone once removed.
-    container.deferred(|deferred| assert!(deferred.remove(unit)));
+    container.remove_later(unit);
     assert_eq!(container.component::<Position, _>(unit, |p| p.0), None);
 
     // An index of another `Container` finds nothing.
     let other = Container::builder().with::<Unit>().build();
-    let foreign = other.deferred(|deferred| deferred.add(self::unit(5, 5)).unwrap());
+    let foreign = other.add_later(self::unit(5, 5)).unwrap();
     assert_eq!(container.component::<Position, _>(foreign, |p| p.0), None);
 }
 
 #[test]
 fn writing_a_tracked_component_without_a_view_records_the_change() {
     let container = container();
-    let units: Vec<ObjectIndex> = container.deferred(|deferred| {
-        (0..3)
-            .map(|position| deferred.add(unit(position, 10)).unwrap())
-            .collect()
-    });
+    let units: Vec<ObjectIndex> = (0..3)
+        .map(|position| container.add_later(unit(position, 10)).unwrap())
+        .collect();
     let changed = container.view_descriptor(nalfecs::type_descriptors!(<changed Health>));
     let since = container.lock_view(&changed).change_tick();
 
@@ -179,19 +166,17 @@ fn writing_a_tracked_component_without_a_view_records_the_change() {
 #[test]
 fn container_iter_knows_its_length() {
     let container = container();
-    container.deferred(|deferred| {
-        for position in 0..5 {
-            deferred.add(unit(position, 10)).unwrap();
-        }
-        for position in 0..3 {
-            deferred
-                .add(Crate {
-                    position: Position(position),
-                    contents: 0u32,
-                })
-                .unwrap();
-        }
-    });
+    for position in 0..5 {
+        container.add_later(unit(position, 10)).unwrap();
+    }
+    for position in 0..3 {
+        container
+            .add_later(Crate {
+                position: Position(position),
+                contents: 0u32,
+            })
+            .unwrap();
+    }
 
     let desc = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     let mut view = container.lock_view(&desc);
@@ -227,9 +212,7 @@ fn public_types_are_debug_and_descriptors_clone() {
     }
 
     let container = container();
-    container.deferred(|deferred| {
-        deferred.add(unit(1, 10)).unwrap();
-    });
+    container.add_later(unit(1, 10)).unwrap();
     let positions = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
     let game = Game {
         container: container.clone(),
@@ -255,7 +238,12 @@ fn public_types_are_debug_and_descriptors_clone() {
 
     let removals = container.subscribe_to_removals(&positions);
     assert!(format!("{removals:?}").contains("received: 0"));
-    container.deferred(|deferred| assert!(format!("{deferred:?}").contains("Deferred")));
+    let mut view = container.lock_view(&positions);
+    let printed: Vec<String> = nalfecs::container_iter!(<Position>, &mut view)
+        .map(|(unit, position)| format!("{unit:?} {position:?}"))
+        .collect();
+    assert!(printed[0].contains("ObjectIndex"), "{printed:?}");
+    drop(view);
     assert!(format!("{:?}", Container::builder().with::<Unit>()).contains("UnitContainer"));
     // The generated containers too, though `Unit` is not `Debug`.
     assert!(format!("{:?}", UnitContainer::new()).contains("UnitContainer"));
