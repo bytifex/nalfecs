@@ -18,8 +18,9 @@ use crate::{
     component_view_descriptor_for_object_container::{
         ComponentContainerId, ComponentViewDescriptorForObjectContainer,
     },
+    deadlock::{Blocking, Holder, LockKey, Need, OBJECTS_LOCK, WaitGraph, component_lock, merge},
     inline_vec::InlineVec,
-    lock_async::{LockView, Waiters},
+    lock_async::{LockView, NotifyIfUnwinding, Waiters},
     lock_tracking::{ViewAcquisition, assert_can_block_on_locks},
     object_container_index::ContainerId,
     object_container_view::{ComponentContainerGuard, Guards, LockedPart, Objects},
@@ -69,6 +70,9 @@ struct Inner {
     removal_subscribers: Vec<RemovalSubscribers>,
     /// The tasks waiting in `Container::lock_view_async`.
     waiters: Waiters,
+    /// What tasks hold and wait for, to find deadlocks (see
+    /// `crate::deadlock`).
+    wait_graph: WaitGraph,
 }
 
 impl Container {
@@ -149,6 +153,7 @@ impl Container {
             change_ticks: ChangeTicks::default(),
             removal_subscribers,
             waiters: Waiters::default(),
+            wait_graph: WaitGraph::default(),
         }))
     }
 
@@ -396,6 +401,8 @@ impl Container {
     /// # Panics
     ///
     /// - If this thread already holds a view.
+    /// - If waiting would deadlock with a task holding views across
+    ///   `.await`s (see [`Container::lock_view_async`]).
     /// - If one of the views writes a component that another one uses in
     ///   the same object type.
     /// - If the destructor of a component removed by a committed operation
@@ -404,8 +411,9 @@ impl Container {
     #[must_use]
     pub fn lock_view<D: ViewDescriptors>(&self, view_descs: D) -> D::Views<'_> {
         assert_can_block_on_locks("locking a component view");
+        let needs = || view_descs.needs(self);
         view_descs
-            .lock(self, LockMode::Wait)
+            .lock(self, self.blocking(&needs), None)
             .expect("waiting for locks always gets them")
     }
 
@@ -415,13 +423,16 @@ impl Container {
     pub(crate) fn lock_one_view<L: AccessList>(
         &self,
         view_desc: &ComponentViewDescriptor<L>,
-        mode: LockMode,
+        mode: LockMode<'_>,
+        holder: Option<&Holder>,
     ) -> Option<ComponentView<'_, L>> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
         self.try_apply_pending_of(view_desc.positions());
         // Only waiting needs it, and it checks that no view is held.
-        let _acquisition = (mode == LockMode::Wait).then(ViewAcquisition::start);
+        let _acquisition = (!mode.is_try()).then(ViewAcquisition::start);
+        // A deadlock found halfway releases the locks taken so far.
+        let _unwinding = NotifyIfUnwinding(&self.0.waiters);
         // Held until the locks are released, if the try fails (see `Tries`).
         let _serial = self.0.waiters.tries.serialize(mode);
 
@@ -433,7 +444,7 @@ impl Container {
                     .map(|part| part.into_view(&self.0.change_ticks))
             })
             .collect::<Option<_>>()?;
-        Some(self.view(views, view_desc))
+        Some(self.view(views, view_desc, holder))
     }
 
     /// Like [`Container::lock_view`], but fails instead of waiting for a
@@ -461,7 +472,7 @@ impl Container {
         &self,
         view_descs: D,
     ) -> Result<D::Views<'_>, WouldBlock> {
-        view_descs.lock(self, LockMode::Try).ok_or(WouldBlock)
+        view_descs.lock(self, LockMode::Try, None).ok_or(WouldBlock)
     }
 
     /// Like [`Container::lock_view`], for async code: waits for the locks by
@@ -498,8 +509,12 @@ impl Container {
     /// from `tokio::spawn`) cannot hold it across an `.await`. A task that
     /// stays on its thread (like one from `tokio::task::spawn_local`) can.
     ///
-    /// A task that holds a view, and awaits a view it conflicts with, waits
-    /// for itself forever: lock such views together.
+    /// A task may hold views while it awaits another one, but the views it
+    /// awaits must not conflict with them, and tasks (or threads) must not
+    /// wait for each other's views in a cycle: none of them would ever get
+    /// its locks. That is a deadlock, and it panics instead (see the
+    /// panics below). Lock such views together, or drop the views a task
+    /// holds before it awaits another.
     ///
     /// # Panics
     ///
@@ -507,6 +522,14 @@ impl Container {
     ///   the same object type.
     /// - If the destructor of a component removed by a committed operation
     ///   panics.
+    /// - If waiting would deadlock: if the task waits for views held by
+    ///   tasks (or a thread) that wait, directly or through others, for
+    ///   views it holds, or if it waits for a view that conflicts with one
+    ///   it holds. The task that closes the cycle panics. Tasks are told
+    ///   apart by their [`Waker`](std::task::Waker): branches of one task
+    ///   (`join!`, `select!`) count as that task, and tasks polled with a
+    ///   waker without data, like [`Waker::noop`](std::task::Waker::noop),
+    ///   are not checked.
     pub fn lock_view_async<D: ViewDescriptors>(&self, view_descs: D) -> LockView<'_, D> {
         LockView::new(self, view_descs)
     }
@@ -538,18 +561,25 @@ impl Container {
             self.try_apply_pending_of([object_container_index.position]);
         }
         let _acquisition = ViewAcquisition::start();
+        // A deadlock found halfway releases the locks taken so far.
+        let _unwinding = NotifyIfUnwinding(&self.0.waiters);
+        let plan = || {
+            view_desc
+                .view_descriptors
+                .iter()
+                .filter(|(index, _)| *index == object_container_index)
+        };
+        let needs = || needs_of(plan());
+        let mode = self.blocking(&needs);
 
-        let views = view_desc
-            .view_descriptors
-            .iter()
-            .filter(|(index, _)| *index == object_container_index)
+        let views = plan()
             .map(|(index, desc)| {
-                self.lock_object_container(*index, desc, LockMode::Wait)
+                self.lock_object_container(*index, desc, mode)
                     .expect("waiting for locks always gets them")
                     .into_view(&self.0.change_ticks)
             })
             .collect();
-        self.view(views, view_desc)
+        self.view(views, view_desc, None)
     }
 
     /// A view of `views`, which holds all their locks by now. A view that
@@ -560,7 +590,16 @@ impl Container {
         &'a self,
         views: Parts<'a, L>,
         view_desc: &ComponentViewDescriptor<L>,
+        holder: Option<&Holder>,
     ) -> ComponentView<'a, L> {
+        // Recorded before anything else can fail.
+        let holding = holder.map(|holder| {
+            self.0.wait_graph.hold(
+                holder.owner.clone(),
+                needs_of(view_desc.view_descriptors.iter()),
+                holder.waited,
+            )
+        });
         // Views that do not write a tracked component only need a tick if
         // asked for it, and then take it lazily: they hold their locks until
         // dropped, which is all the tick's order needs.
@@ -573,6 +612,7 @@ impl Container {
             tick,
             &self.0.change_ticks,
             &self.0.waiters,
+            holding,
         )
     }
 
@@ -582,14 +622,15 @@ impl Container {
         &self,
         index: ObjectContainerIndex,
         desc: &ComponentViewDescriptorForObjectContainer,
-        mode: LockMode,
+        mode: LockMode<'_>,
     ) -> Option<LockedPart<'_>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
+        let mode = mode.at(index.position);
 
         // Shared, so views do not block each other; held by the view, so the
         // objects stay where they are.
-        let objects = __private::read(container.objects(token), mode)?;
+        let objects = __private::read(container.objects(token), mode, OBJECTS_LOCK)?;
 
         // Every view locks the components in the same order (ascending id),
         // so views waiting for each other cannot deadlock. Optional
@@ -629,10 +670,11 @@ impl Container {
         &self,
         index: ObjectContainerIndex,
         descs: &[&ComponentViewDescriptorForObjectContainer],
-        mode: LockMode,
+        mode: LockMode<'_>,
     ) -> Option<Vec<LockedPart<'_>>> {
         let container = &*self.0.object_containers[index.position];
         let token = &Token::new();
+        let mode = mode.at(index.position);
 
         // Every component the views use, once, with how many use it.
         let mut components: Vec<(ComponentContainerId, ComponentAccessType, usize)> = Vec::new();
@@ -657,7 +699,11 @@ impl Container {
         }
 
         // Shared, like a single view's.
-        let objects = Rc::new(__private::read(container.objects(token), mode)?);
+        let objects = Rc::new(__private::read(
+            container.objects(token),
+            mode,
+            OBJECTS_LOCK,
+        )?);
 
         // Locked in the order single views lock them: by ascending id. A
         // guard several views read is shared.
@@ -727,7 +773,7 @@ impl Container {
             ObjectContainerIndex,
             ComponentViewDescriptorForObjectContainer,
         )]; K],
-        mode: LockMode,
+        mode: LockMode<'_>,
     ) -> Option<[Vec<LockedPart<'_>>; K]> {
         let mut parts: [Vec<LockedPart<'_>>; K] = std::array::from_fn(|_| Vec::new());
         // Each plan lists its object types by ascending position.
@@ -775,12 +821,13 @@ impl Container {
         &'a self,
         parts: Vec<LockedPart<'a>>,
         view_desc: &ComponentViewDescriptor<L>,
+        holder: Option<&Holder>,
     ) -> ComponentView<'a, L> {
         let views = parts
             .into_iter()
             .map(|part| part.into_view(&self.0.change_ticks))
             .collect();
-        self.view(views, view_desc)
+        self.view(views, view_desc, holder)
     }
 
     /// Calls `f` with an iterator over every `T` component. The components are
@@ -789,7 +836,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view, like [`Container::lock_view`].
+    /// Like [`Container::lock_view`]: if this thread already holds a view,
+    /// or if waiting would deadlock with a task.
     #[track_caller]
     pub fn component_iter<T: 'static, R>(&self, f: impl FnOnce(ComponentIter<'_, T>) -> R) -> R {
         let view_desc =
@@ -840,7 +888,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view, like [`Container::lock_view`].
+    /// Like [`Container::lock_view`]: if this thread already holds a view,
+    /// or if waiting would deadlock with a task.
     #[track_caller]
     pub fn component_iter_mut<T: 'static, R>(
         &self,
@@ -882,7 +931,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view, like [`Container::lock_view`].
+    /// Like [`Container::lock_view`]: if this thread already holds a view,
+    /// or if waiting would deadlock with a task.
     #[track_caller]
     pub fn component<T: 'static, R>(
         &self,
@@ -907,7 +957,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If this thread already holds a view, like [`Container::lock_view`].
+    /// Like [`Container::lock_view`]: if this thread already holds a view,
+    /// or if waiting would deadlock with a task.
     #[track_caller]
     pub fn component_mut<T: 'static, R>(
         &self,
@@ -929,6 +980,17 @@ impl Container {
 
     /// The position of the object type of `index`, if this container made
     /// it.
+    /// Waiting for locks, `needs` being every lock to be taken (sorted, see
+    /// [`merge`]).
+    fn blocking<'a>(&'a self, needs: &'a dyn Fn() -> Vec<Need>) -> LockMode<'a> {
+        LockMode::Wait(Blocking::new(&self.0.wait_graph, needs))
+    }
+
+    /// The deadlock detection's graph.
+    pub(crate) fn wait_graph(&self) -> &WaitGraph {
+        &self.0.wait_graph
+    }
+
     fn position_of(&self, index: ObjectIndex) -> Option<usize> {
         let index = index.object_container_index;
         (index.container_id == self.0.id).then_some(index.position)
@@ -1055,13 +1117,23 @@ impl Container {
     /// # Panics
     ///
     /// - If this thread holds a view (see [`Container`]'s locking notes).
+    /// - If waiting would deadlock with a task holding views across
+    ///   `.await`s (see [`Container::lock_view_async`]).
     /// - If the destructor of a removed component panics. The operations of
     ///   the other object types are still applied first.
     #[track_caller]
     pub fn apply_pending(&self) {
         assert_can_block_on_locks("applying the pending operations");
         self.for_each_object_container(|position| {
-            self.apply_pending_at(position, LockMode::Wait)
+            // Every lock of the object type, for writing.
+            let needs = || {
+                let components = self.0.component_type_ids[position].len() as u16;
+                std::iter::once(OBJECTS_LOCK)
+                    .chain((0..components).map(component_lock))
+                    .map(|lock| (LockKey { position, lock }, ComponentAccessType::Mutable))
+                    .collect()
+            };
+            self.apply_pending_at(position, self.blocking(&needs))
                 .expect("waiting for locks always gets them");
         });
     }
@@ -1206,8 +1278,9 @@ impl Container {
     pub(crate) fn apply_pending_at(
         &self,
         position: usize,
-        mode: LockMode,
+        mode: LockMode<'_>,
     ) -> Result<(), WouldBlock> {
+        let mode = mode.at(position);
         let apply = || {
             self.0.object_containers[position].apply_pending(
                 &Token::new(),
@@ -1264,6 +1337,44 @@ impl std::fmt::Debug for Container {
             .field("object_containers", &object_containers)
             .finish_non_exhaustive()
     }
+}
+
+/// Every lock a view of `plan` takes, sorted (see [`merge`]): the object
+/// positions of each object type, for reading, and its components.
+pub(crate) fn needs_of<'p>(
+    plan: impl IntoIterator<
+        Item = &'p (
+            ObjectContainerIndex,
+            ComponentViewDescriptorForObjectContainer,
+        ),
+    >,
+) -> Vec<Need> {
+    let mut needs = Vec::new();
+    for (index, desc) in plan {
+        let position = index.position;
+        needs.push((
+            LockKey {
+                position,
+                lock: OBJECTS_LOCK,
+            },
+            ComponentAccessType::Immutable,
+        ));
+        needs.extend(
+            desc.component_container_accesses()
+                .iter()
+                .flatten()
+                .map(|&(id, access)| {
+                    (
+                        LockKey {
+                            position,
+                            lock: component_lock(id),
+                        },
+                        access,
+                    )
+                }),
+        );
+    }
+    merge(needs)
 }
 
 fn as_any(container: &dyn ObjectContainer) -> &dyn Any {

@@ -53,7 +53,7 @@ pub trait ObjectContainer: Any + Send + Sync {
         token: &Token,
         id: ComponentContainerId,
         access: ComponentAccessType,
-        mode: LockMode,
+        mode: LockMode<'_>,
     ) -> Option<ComponentContainerGuard<'_>>;
 
     /// Whether `index` belongs to a stored object or to a queued add.
@@ -74,7 +74,7 @@ pub trait ObjectContainer: Any + Send + Sync {
     fn apply_pending(
         &self,
         token: &Token,
-        mode: LockMode,
+        mode: LockMode<'_>,
         change_ticks: &ChangeTicks,
         removals: &RemovalSubscribers,
         tries: &Tries,

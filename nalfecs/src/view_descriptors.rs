@@ -2,8 +2,13 @@
 //! together.
 
 use crate::{
-    __private::LockMode, ComponentView, ComponentViewDescriptor, Container,
-    component_list::AccessList, lock_async::NotifyIfUnwinding, lock_tracking::ViewAcquisition,
+    __private::LockMode,
+    ComponentView, ComponentViewDescriptor, Container,
+    component_list::AccessList,
+    container::needs_of,
+    deadlock::{Holder, Need, merge},
+    lock_async::NotifyIfUnwinding,
+    lock_tracking::ViewAcquisition,
 };
 
 mod sealed {
@@ -21,7 +26,16 @@ pub trait ViewDescriptors: sealed::Sealed {
     /// Applies the pending operations of the object types, then locks the
     /// views. `None` only if `mode` is [`LockMode::Try`] and a lock is held.
     #[doc(hidden)]
-    fn lock<'c>(&self, container: &'c Container, mode: LockMode) -> Option<Self::Views<'c>>;
+    fn lock<'c>(
+        &self,
+        container: &'c Container,
+        mode: LockMode<'_>,
+        holder: Option<&Holder>,
+    ) -> Option<Self::Views<'c>>;
+
+    /// Every lock the views take, sorted.
+    #[doc(hidden)]
+    fn needs(&self, container: &Container) -> Vec<Need>;
 }
 
 impl<L: AccessList> sealed::Sealed for &ComponentViewDescriptor<L> {}
@@ -30,8 +44,18 @@ impl<L: AccessList> ViewDescriptors for &ComponentViewDescriptor<L> {
     type Views<'c> = ComponentView<'c, L>;
 
     #[track_caller]
-    fn lock<'c>(&self, container: &'c Container, mode: LockMode) -> Option<Self::Views<'c>> {
-        container.lock_one_view(self, mode)
+    fn lock<'c>(
+        &self,
+        container: &'c Container,
+        mode: LockMode<'_>,
+        holder: Option<&Holder>,
+    ) -> Option<Self::Views<'c>> {
+        container.lock_one_view(self, mode, holder)
+    }
+
+    fn needs(&self, container: &Container) -> Vec<Need> {
+        let foreign = container.view_descriptor_if_foreign(self);
+        needs_of(foreign.as_ref().unwrap_or(self).view_descriptors.iter())
     }
 }
 
@@ -43,7 +67,12 @@ macro_rules! view_descriptor_tuples {
             type Views<'c> = ($(ComponentView<'c, $list>,)+);
 
             #[track_caller]
-            fn lock<'c>(&self, container: &'c Container, mode: LockMode) -> Option<Self::Views<'c>> {
+            fn lock<'c>(
+                &self,
+                container: &'c Container,
+                mode: LockMode<'_>,
+                holder: Option<&Holder>,
+            ) -> Option<Self::Views<'c>> {
                 let ($($desc,)+) = *self;
                 // A descriptor made by another container lists its object
                 // containers: worked out again for this one.
@@ -54,14 +83,21 @@ macro_rules! view_descriptor_tuples {
                 // Before any lock is taken (see `Container::try_apply_pending_of`).
                 $(container.try_apply_pending_of($desc.positions());)+
                 // Only waiting needs it, and it checks that no view is held.
-                let _acquisition = (mode == LockMode::Wait).then(ViewAcquisition::start);
+                let _acquisition = (!mode.is_try()).then(ViewAcquisition::start);
                 let _unwinding = NotifyIfUnwinding(container.waiters());
                 // Held until the locks are released, if the try fails (see
                 // `Tries`).
                 let _serial = container.waiters().tries.serialize(mode);
                 let [$($parts,)+] =
                     container.lock_parts_of_views([$($desc.view_descriptors.as_slice(),)+], mode)?;
-                Some(($(container.view_of_parts($parts, $desc),)+))
+                Some(($(container.view_of_parts($parts, $desc, holder),)+))
+            }
+
+            fn needs(&self, container: &Container) -> Vec<Need> {
+                let ($($desc,)+) = *self;
+                let mut needs = Vec::new();
+                $(needs.extend($desc.needs(container));)+
+                merge(needs)
             }
         }
     };

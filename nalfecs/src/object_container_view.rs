@@ -3,7 +3,9 @@ use std::{any::Any, ops::Deref, rc::Rc};
 use parking_lot::{MappedRwLockReadGuard, MappedRwLockWriteGuard, RwLock};
 
 use crate::{
-    __private::{self, ChangeTicks, ComponentAccessType, LockMode, ObjectPositions},
+    __private::{
+        self, ChangeTicks, ComponentAccessType, ComponentContainerId, LockMode, ObjectPositions,
+    },
     ChangeTick, ComponentContainer, ComponentContainerMut, ObjectContainerIndex, ObjectIndex,
     ObjectIndexInObjectContainer, TrackedComponents,
     change_tick::ViewTick,
@@ -28,19 +30,27 @@ pub enum ComponentContainerGuard<'a> {
 }
 
 impl<'a> ComponentContainerGuard<'a> {
-    /// `None` only if `mode` is [`LockMode::Try`] and the lock is held.
+    /// Locks `lock`, the component container `id`. `None` only if `mode`
+    /// is [`LockMode::Try`] and the lock is held.
+    ///
+    /// # Panics
+    ///
+    /// If waiting for it would deadlock.
+    #[track_caller]
     pub fn lock<T: 'static>(
         lock: &'a RwLock<T>,
         access: ComponentAccessType,
-        mode: LockMode,
+        mode: LockMode<'_>,
+        id: ComponentContainerId,
     ) -> Option<Self> {
+        let id = __private::component_lock(id);
         Some(match access {
             ComponentAccessType::Immutable => Self::Immutable(parking_lot::RwLockReadGuard::map(
-                __private::read(lock, mode)?,
+                __private::read(lock, mode, id)?,
                 |container| container as &dyn Any,
             )),
             ComponentAccessType::Mutable => Self::Mutable(parking_lot::RwLockWriteGuard::map(
-                __private::write(lock, mode)?,
+                __private::write(lock, mode, id)?,
                 |container| container as &mut dyn Any,
             )),
         })

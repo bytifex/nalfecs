@@ -20,6 +20,7 @@ pub use crate::{
     component_access::ComponentAccess,
     component_access_type::ComponentAccessType,
     component_view_descriptor_for_object_container::ComponentContainerId,
+    deadlock::{Blocking, OBJECTS_LOCK, component_lock},
     deferred::LocalOperations,
     lock_async::Tries,
     object_container_view::{ComponentContainerGuard, ReadGuard},
@@ -186,25 +187,72 @@ pub fn removed_objects<'a>(
 }
 
 /// Whether locking waits for a lock held by someone else, or gives up.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LockMode {
-    Wait,
+#[derive(Clone, Copy)]
+pub enum LockMode<'a> {
+    /// Waits, after checking that waiting cannot deadlock (see
+    /// `crate::deadlock`).
+    Wait(Blocking<'a>),
     Try,
 }
 
-/// `None` only if `mode` is [`LockMode::Try`] and the lock is held.
-pub fn read<T>(lock: &RwLock<T>, mode: LockMode) -> Option<RwLockReadGuard<'_, T>> {
-    match mode {
-        LockMode::Wait => Some(lock.read()),
-        LockMode::Try => lock.try_read(),
+impl LockMode<'_> {
+    /// Whether it gives up instead of waiting.
+    #[inline]
+    pub fn is_try(&self) -> bool {
+        matches!(self, Self::Try)
+    }
+
+    /// For the locks of the object type at `position`.
+    #[inline]
+    pub(crate) fn at(self, position: usize) -> Self {
+        match self {
+            Self::Wait(blocking) => Self::Wait(blocking.at(position)),
+            Self::Try => Self::Try,
+        }
     }
 }
 
-/// `None` only if `mode` is [`LockMode::Try`] and the lock is held.
-pub fn write<T>(lock: &RwLock<T>, mode: LockMode) -> Option<RwLockWriteGuard<'_, T>> {
+/// Locks `lock`, the lock with id `id` (see [`OBJECTS_LOCK`] and
+/// [`component_lock`]) of its object type, for reading. `None` only if
+/// `mode` is [`LockMode::Try`] and the lock is held.
+///
+/// # Panics
+///
+/// If waiting for it would deadlock.
+#[inline]
+#[track_caller]
+pub fn read<'l, T>(
+    lock: &'l RwLock<T>,
+    mode: LockMode<'_>,
+    id: u32,
+) -> Option<RwLockReadGuard<'l, T>> {
+    let guard = lock.try_read();
     match mode {
-        LockMode::Wait => Some(lock.write()),
-        LockMode::Try => lock.try_write(),
+        LockMode::Wait(blocking) => {
+            Some(guard.unwrap_or_else(|| {
+                blocking.wait(id, ComponentAccessType::Immutable, || lock.read())
+            }))
+        }
+        LockMode::Try => guard,
+    }
+}
+
+/// Like [`read`], for writing.
+#[inline]
+#[track_caller]
+pub fn write<'l, T>(
+    lock: &'l RwLock<T>,
+    mode: LockMode<'_>,
+    id: u32,
+) -> Option<RwLockWriteGuard<'l, T>> {
+    let guard = lock.try_write();
+    match mode {
+        LockMode::Wait(blocking) => {
+            Some(guard.unwrap_or_else(|| {
+                blocking.wait(id, ComponentAccessType::Mutable, || lock.write())
+            }))
+        }
+        LockMode::Try => guard,
     }
 }
 

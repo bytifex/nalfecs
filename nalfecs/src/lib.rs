@@ -451,6 +451,14 @@
 //! [`Container::lock_view`] panics. [`Container::deferred_async`] ends its
 //! scope without blocking the executor either.
 //!
+//! A task can hold views across `.await`s, and lock more later, so tasks can
+//! wait for each other's views in a cycle, or for a thread acquiring a view
+//! that they hold part of: none of them would ever get its locks. Whoever
+//! would close such a cycle panics instead, a task in
+//! [`Container::lock_view_async`] or a thread in [`Container::lock_view`].
+//! To avoid it, lock the views a task needs together, or drop the views it
+//! holds before it awaits another.
+//!
 //! ```
 //! # use nalfecs::Container;
 //! # pub struct Position(pub f32);
@@ -516,6 +524,7 @@ mod component_view;
 mod component_view_descriptor;
 mod component_view_descriptor_for_object_container;
 mod container;
+mod deadlock;
 mod deferred;
 mod inline_vec;
 mod lock_async;

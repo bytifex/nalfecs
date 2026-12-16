@@ -28,6 +28,9 @@ same ones) at the same time.
   compile.
 - **No silent deadlocks.** Locks are taken in a fixed order, so threads cannot
   deadlock each other, and a thread that would deadlock itself panics instead.
+  Tasks can hold views across `.await`s, so they can wait for each other in a
+  cycle: the one that would close it panics instead. (Tasks are told apart by
+  their waker, so the branches of a `join!` or `select!` count as one task.)
 - **Async and web support.** Scopes end without waiting for locks or spawning
   threads, so `Container::deferred_async` never blocks the executor and works
   in the browser. `Container::lock_view_async` waits for locks by yielding

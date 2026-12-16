@@ -81,6 +81,7 @@ impl Item {
         });
         // At most `u16::MAX` fields, checked when parsing.
         let ids = 0..fields.len() as u16;
+        let lock_ids = ids.clone();
         let tracked = &self.tracked;
 
         // The container has the generic parameters of the object:
@@ -251,11 +252,15 @@ impl Item {
                     fn lock(
                         #container: &'a #container_type,
                         #token: &#private::Token,
-                        #mode: #private::LockMode,
+                        #mode: #private::LockMode<'_>,
                     ) -> #option<Self> {
                         #option::Some(Self {
-                            objects: #private::write(#container.objects.get(#token), #mode)?,
-                            #(#containers: #private::write(#container.#containers.get(#token), #mode)?,)*
+                            objects: #private::write(#container.objects.get(#token), #mode, #private::OBJECTS_LOCK)?,
+                            #(#containers: #private::write(
+                                #container.#containers.get(#token),
+                                #mode,
+                                #private::component_lock(#lock_ids),
+                            )?,)*
                         })
                     }
                 }
@@ -307,10 +312,10 @@ impl Item {
                         #token: &#private::Token,
                         #id: #private::ComponentContainerId,
                         #access: #private::ComponentAccessType,
-                        #mode: #private::LockMode,
+                        #mode: #private::LockMode<'_>,
                     ) -> #option<#private::ComponentContainerGuard<'_>> {
                         match #id {
-                            #(#ids => #private::ComponentContainerGuard::lock(self.#containers.get(#token), #access, #mode),)*
+                            #(#ids => #private::ComponentContainerGuard::lock(self.#containers.get(#token), #access, #mode, #id),)*
                             _ => ::core::unreachable!("component container {} does not exist", #id),
                         }
                     }
@@ -318,7 +323,7 @@ impl Item {
                     fn apply_pending(
                         &self,
                         #token: &#private::Token,
-                        #mode: #private::LockMode,
+                        #mode: #private::LockMode<'_>,
                         #change_ticks: &#private::ChangeTicks,
                         #removals: &#private::RemovalSubscribers,
                         #tries: &#private::Tries,
