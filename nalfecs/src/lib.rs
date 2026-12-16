@@ -285,13 +285,18 @@
 //! is dropped: its writes, then its removals, in the order they were made.
 //! [`Container::add_later`], [`Container::remove_later`] and
 //! [`Container::update_all_later`] commit right away. Committed operations
-//! of an object type wait in one queue, in order, and are applied together,
-//! holding every lock of the object type.
+//! of an object type wait in one queue, in order, and are applied together.
+//! If they add or remove objects, applying them holds every lock of the
+//! object type; if they only write, it holds the object positions for
+//! reading, and only the components they write (and those bulk updates
+//! read), so views of the other components run meanwhile.
 //!
-//! Nobody waits to apply them: the next access of their object type does,
-//! a view about to be locked before it takes any lock. A view does not
-//! start while operations of its object types are queued, so whatever reads
-//! an object type sees every operation queued before. Removals are also
+//! Nobody waits to apply them: the next access does, a view about to be
+//! locked before it takes any lock. A view does not start while operations
+//! that change what it reads are queued: adds and removes of the object
+//! types it covers, and writes of the components it reads. So whatever reads
+//! a component sees every write of it queued before, and a view of other
+//! components does not wait for them. Removals are also
 //! tried right away, without waiting, if anyone subscribes to them (see
 //! [Removed objects](#removed-objects)), so that they receive them as soon
 //! as possible.

@@ -53,8 +53,13 @@ The first release.
   `&mut` (or `Mut`) for the length of a closure.
   `Container::component_iter_mut` and `component_mut` write in place too.
 - Neither writers nor readers starve, in threads or in async tasks: a view
-  does not start while operations of its object types are queued, and a
+  does not start while operations that change what it reads are queued
+  (adds and removes of its object types, writes of its components), and a
   reader waits for the operations it found, not for those queued after.
+- Queued writes couple readers and writers per component: applying writes
+  holds the object positions for reading and only the components they
+  write (and bulk updates read), so views of other components run
+  meanwhile; adds and removes still hold the whole object type.
   Threads apply the queue waiting for the locks (a waiting writer goes
   first); tasks wait until it is applied. See
   `docs/design/deferred-writes.md`.

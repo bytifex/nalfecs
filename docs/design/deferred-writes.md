@@ -257,6 +257,30 @@ the locks are released, its buffers are emptied (dropping the values they
 replaced) and returned. A frame that queues the same amounts as the last one
 allocates nothing (tested in `tests/allocations.rs`).
 
+### Per component, not per object type
+
+Each queued operation knows what it changes: adds and removes change which
+objects there are; a batch of writes writes one component; a bulk update
+writes some components and reads others. The queue keeps the union, as bits
+per component (`QueueSummary`, in atomics, so checking takes no lock).
+
+- A view waits only if the queued operations add or remove objects of an
+  object type it covers, or write a component it reads. Readers of other
+  components neither wait for the writes nor keep them from being applied.
+- Applying takes one snapshot of the summary. If it adds or removes objects,
+  it holds every lock of the object type and applies the whole queue, in
+  order. Otherwise it holds the object positions for reading (other views
+  keep theirs), the components written for writing, and those bulk updates
+  read for reading, in the order views lock them, and applies the run of
+  operations at the front of the queue those locks cover; what was queued
+  meanwhile and needs more waits for the next apply.
+- The deadlock detection registers exactly those locks, from the same
+  snapshot: registering every lock of the object type would report cycles
+  through components nobody waits for.
+
+Writes queued before an add wait for the add: a reader that has to wait for
+the add would otherwise read without it.
+
 ### The queue
 
 `PendingOperation` (per object type, in `PendingQueue`) gets a third kind
@@ -300,9 +324,6 @@ component list types gain the buffer per read component.
 
 ## Limits
 
-- Writes are applied per object type: queued writes to one component of an
-  object type make new readers of *any* of its components wait. Simpler
-  than per component, and the waits are short; it can be refined later.
 - A task holding a view across `.await`s delays every queued operation of
   that object type until it drops the view, and other readers wait with
   them. Keep views short, as before.

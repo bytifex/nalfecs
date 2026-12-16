@@ -20,6 +20,9 @@ pub(crate) struct ComponentViewDescriptorForObjectContainer {
     component_container_accesses: InlineVec<Option<ComponentContainerAccess>, INLINE_COMPONENTS>,
     /// The positions of the present components, by ascending id.
     lock_order: InlineVec<usize, INLINE_COMPONENTS>,
+    /// The bits of the components it locks (see
+    /// [`component_bit`](crate::__private::component_bit)).
+    mask: u64,
 }
 
 impl ComponentViewDescriptorForObjectContainer {
@@ -64,9 +67,16 @@ impl ComponentViewDescriptorForObjectContainer {
             .as_mut_slice()
             .sort_unstable_by_key(|&(_, id)| id);
 
+        let mask = component_container_accesses
+            .iter()
+            .flatten()
+            .fold(0, |mask, &(id, _)| {
+                mask | crate::__private::component_bit(id)
+            });
         Some(Self {
             component_container_accesses,
             lock_order: lock_order.iter().map(|&(position, _)| position).collect(),
+            mask,
         })
     }
 
@@ -78,5 +88,10 @@ impl ComponentViewDescriptorForObjectContainer {
     /// components, in the order their locks must be acquired.
     pub(crate) fn lock_order(&self) -> &[usize] {
         self.lock_order.as_slice()
+    }
+
+    /// The bits of the components it locks.
+    pub(crate) fn mask(&self) -> u64 {
+        self.mask
     }
 }

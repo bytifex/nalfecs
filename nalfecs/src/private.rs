@@ -32,7 +32,10 @@ pub use parking_lot;
 /// A view's writes of one component, committed to the queue.
 pub type WriteBatchBox = Box<dyn crate::writes::WriteBatch>;
 
-pub use crate::{bulk::ComponentSlots, writes::WritePool};
+pub use crate::{
+    bulk::{ComponentSlots, Slot},
+    writes::WritePool,
+};
 
 /// `view`, if its component list is `L`: for the macros, which check that
 /// their list is the view's. Another list does not compile.
@@ -374,13 +377,89 @@ pub enum PendingOperation<T> {
     /// The index has already been reserved for the object.
     Add(ObjectIndexInObjectContainer, T),
     Remove(ObjectIndexInObjectContainer),
-    /// The writes of one component, made through a view's handles.
-    Write(Box<dyn WriteBatch>),
-    /// A bulk update, for every object of the object type at the index.
+    /// The writes of one component, made through a view's handles, and the
+    /// component's bit (see [`component_bit`]).
+    Write(Box<dyn WriteBatch>, u64),
+    /// A bulk update, for every object of the object type at the index, and
+    /// the bits of the components it writes and of those it reads.
     Bulk(
         std::sync::Arc<dyn crate::bulk::BulkUpdate>,
         crate::ObjectContainerIndex,
+        u64,
+        u64,
     ),
+}
+
+impl<T> PendingOperation<T> {
+    /// What it changes.
+    fn summary(&self) -> QueueSummary {
+        match self {
+            PendingOperation::Add(..) | PendingOperation::Remove(_) => QueueSummary {
+                structural: true,
+                ..QueueSummary::default()
+            },
+            PendingOperation::Write(_, written) => QueueSummary {
+                written: *written,
+                ..QueueSummary::default()
+            },
+            PendingOperation::Bulk(_, _, written, read) => QueueSummary {
+                structural: false,
+                written: *written,
+                read: *read,
+            },
+        }
+    }
+}
+
+/// The bit of the component `id` in the masks of [`QueueSummary`]: ids from
+/// 63 on share the last bit, which only makes their operations wait for each
+/// other.
+#[inline]
+pub const fn component_bit(id: u16) -> u64 {
+    1 << if id < 63 { id } else { 63 }
+}
+
+/// What the operations queued on an object type change: which components
+/// they write and read, as bits (see [`component_bit`]), and whether they
+/// add or remove objects. Readers wait only for the operations that change
+/// what they read; an apply locks only what they change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueueSummary {
+    /// Objects are added or removed: every lock of the object type is
+    /// needed, and every reader waits.
+    pub structural: bool,
+    /// The components written.
+    pub written: u64,
+    /// The components read, by bulk updates.
+    pub read: u64,
+}
+
+impl QueueSummary {
+    /// Whether nothing is queued.
+    pub fn is_empty(&self) -> bool {
+        !self.structural && self.written == 0 && self.read == 0
+    }
+
+    /// Whether a reader of the components `mask` has to wait for these
+    /// operations: they add or remove objects, or write what it reads.
+    pub fn blocks(&self, mask: u64) -> bool {
+        self.structural || self.written & mask != 0
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            structural: self.structural || other.structural,
+            written: self.written | other.written,
+            read: self.read | other.read,
+        }
+    }
+
+    /// Whether `self` only needs locks that `locked` holds.
+    fn within(&self, locked: &Self) -> bool {
+        !self.structural
+            && self.written & !locked.written == 0
+            && self.read & !(locked.written | locked.read) == 0
+    }
 }
 
 /// The index allocator of an object container. Only held for short moments,
@@ -459,6 +538,11 @@ pub struct PendingQueue<T> {
     queue: Mutex<Queue<T>>,
     /// Whether `queue` has operations, so checking costs no lock.
     has_operations: AtomicBool,
+    /// What its operations change, so checking costs no lock: the union of
+    /// their [`QueueSummary`]s, updated under the lock.
+    structural: AtomicBool,
+    written: AtomicU64,
+    read: AtomicU64,
     /// How many times operations were applied, for the fairness of readers
     /// waiting for them.
     applied: AtomicU64,
@@ -472,6 +556,9 @@ struct Queue<T> {
     removed_before_added: Vec<ObjectIndexInObjectContainer>,
     /// An emptied list of removed objects, for the next batch.
     spare_removed: Vec<(ObjectIndexInObjectContainer, T)>,
+    /// An emptied list for the operations [`PendingQueue::apply_writes`]
+    /// takes.
+    spare_operations: Vec<PendingOperation<T>>,
 }
 
 /// The most operations the queue keeps room for once it is empty, so a
@@ -485,8 +572,12 @@ impl<T> Default for PendingQueue<T> {
                 operations: Vec::new(),
                 removed_before_added: Vec::new(),
                 spare_removed: Vec::new(),
+                spare_operations: Vec::new(),
             }),
             has_operations: AtomicBool::new(false),
+            structural: AtomicBool::new(false),
+            written: AtomicU64::new(0),
+            read: AtomicU64::new(0),
             applied: AtomicU64::new(0),
         }
     }
@@ -503,8 +594,105 @@ impl<T> PendingQueue<T> {
         let before = queue.operations.len();
         queue.operations.extend(operations);
         if queue.operations.len() > before {
+            let added = queue.operations[before..]
+                .iter()
+                .fold(QueueSummary::default(), |summary, operation| {
+                    summary.union(operation.summary())
+                });
+            self.store_summary(self.summary().union(added));
             self.has_operations.store(true, Ordering::Release);
         }
+    }
+
+    /// What the queued operations change.
+    pub fn summary(&self) -> QueueSummary {
+        QueueSummary {
+            structural: self.structural.load(Ordering::Acquire),
+            written: self.written.load(Ordering::Acquire),
+            read: self.read.load(Ordering::Acquire),
+        }
+    }
+
+    /// Records what the queued operations change; under the queue's lock.
+    fn store_summary(&self, summary: QueueSummary) {
+        self.structural.store(summary.structural, Ordering::Release);
+        self.written.store(summary.written, Ordering::Release);
+        self.read.store(summary.read, Ordering::Release);
+    }
+
+    /// Applies the writes and bulk updates at the front of the queue that
+    /// only need the locks `locked` says are held: the object positions for
+    /// reading, the components it writes for writing, and those it reads.
+    /// The others stay queued, in order: the first that needs more, or adds
+    /// or removes objects, stops it. Returns what to drop once the locks are
+    /// released, like [`PendingQueue::apply`].
+    pub fn apply_writes(
+        &self,
+        _token: &Token,
+        positions: &ObjectPositions,
+        slots: &mut crate::bulk::ComponentSlots<'_>,
+        tick: ChangeTick,
+        locked: QueueSummary,
+        writes: Vec<WriteBatchBox>,
+    ) -> Removed<T> {
+        let mut taken = {
+            let mut queue = self.queue.lock();
+            let covered = queue
+                .operations
+                .iter()
+                .take_while(|operation| operation.summary().within(&locked))
+                .count();
+            let mut taken = std::mem::take(&mut queue.spare_operations);
+            taken.extend(queue.operations.drain(..covered));
+            let left = queue
+                .operations
+                .iter()
+                .fold(QueueSummary::default(), |summary, operation| {
+                    summary.union(operation.summary())
+                });
+            self.store_summary(left);
+            self.has_operations
+                .store(!queue.operations.is_empty(), Ordering::Release);
+            taken
+        };
+        let _applying = crate::lock_tracking::Applying::enter();
+        let mut removed = Removed {
+            stored: Vec::new(),
+            never_stored: Vec::new(),
+            writes,
+            panic: None,
+        };
+        let applied = !taken.is_empty();
+        for operation in taken.drain(..) {
+            match operation {
+                PendingOperation::Write(mut batch, _) => {
+                    batch.apply(positions, slots, tick, &mut removed.panic);
+                    removed.writes.push(batch);
+                }
+                PendingOperation::Bulk(update, object_container_index, ..) => {
+                    update.apply(
+                        object_container_index,
+                        positions,
+                        slots,
+                        tick,
+                        &mut removed.panic,
+                    );
+                }
+                PendingOperation::Add(..) | PendingOperation::Remove(_) => {
+                    unreachable!("adds and removes stop the operations taken")
+                }
+            }
+        }
+        if applied {
+            self.applied.fetch_add(1, Ordering::Release);
+        }
+        let mut queue = self.queue.lock();
+        if taken.capacity() <= MAX_KEPT_CAPACITY
+            && queue.spare_operations.capacity() < taken.capacity()
+        {
+            queue.spare_operations = taken;
+        }
+        removed
     }
 
     /// Drops the removed objects of a batch nobody subscribed to, and keeps
@@ -559,6 +747,7 @@ impl<T> PendingQueue<T> {
         let (mut operations, mut removed_before_added, stored) = {
             let mut queue = self.queue.lock();
             self.has_operations.store(false, Ordering::Relaxed);
+            self.store_summary(QueueSummary::default());
             (
                 std::mem::take(&mut queue.operations),
                 std::mem::take(&mut queue.removed_before_added),
@@ -600,14 +789,14 @@ impl<T> PendingQueue<T> {
                         removed_before_added.push(index);
                     }
                 }
-                PendingOperation::Write(mut batch) => {
+                PendingOperation::Write(mut batch, _) => {
                     let panic = &mut removed.panic;
                     locked.with_components(&mut |positions, slots| {
                         batch.apply(positions, slots, tick, panic);
                     });
                     removed.writes.push(batch);
                 }
-                PendingOperation::Bulk(update, object_container_index) => {
+                PendingOperation::Bulk(update, object_container_index, ..) => {
                     let panic = &mut removed.panic;
                     locked.with_components(&mut |positions, slots| {
                         update.apply(object_container_index, positions, slots, tick, panic);

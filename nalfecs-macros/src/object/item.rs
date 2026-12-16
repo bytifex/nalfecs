@@ -82,6 +82,24 @@ impl Item {
         // At most `u16::MAX` fields, checked when parsing.
         let ids = 0..fields.len() as u16;
         let lock_ids = ids.clone();
+        let lock_ids_w = ids.clone();
+        let lock_ids_r = ids.clone();
+        let written_guards: Vec<syn::Ident> = (0..fields.len())
+            .map(|i| {
+                syn::Ident::new(
+                    &format!("__nalfecs_written_{i}"),
+                    proc_macro2::Span::mixed_site(),
+                )
+            })
+            .collect();
+        let read_guards: Vec<syn::Ident> = (0..fields.len())
+            .map(|i| {
+                syn::Ident::new(
+                    &format!("__nalfecs_read_{i}"),
+                    proc_macro2::Span::mixed_site(),
+                )
+            })
+            .collect();
         let tracked = &self.tracked;
 
         // The container has the generic parameters of the object:
@@ -135,6 +153,13 @@ impl Item {
             writes,
             panic,
             slots,
+            plan,
+            objects,
+            batch,
+            bits,
+            type_ids,
+            written,
+            read,
         ] = [
             "container",
             "token",
@@ -156,6 +181,13 @@ impl Item {
             "writes",
             "panic",
             "slots",
+            "plan",
+            "objects",
+            "batch",
+            "bits",
+            "type_ids",
+            "written",
+            "read",
         ]
         .map(|name| {
             syn::Ident::new(
@@ -300,7 +332,7 @@ impl Item {
                         let mut #slots = [#(
                             (
                                 #type_id::of::<#types>(),
-                                #option::Some(&mut *self.#containers as &mut dyn ::core::any::Any),
+                                #private::Slot::Mut(&mut *self.#containers as &mut dyn ::core::any::Any),
                             ),
                         )*];
                         #requested(&*self.objects, &mut #slots);
@@ -342,10 +374,19 @@ impl Item {
                         #writes: &mut dyn ::core::iter::Iterator<Item = #private::WriteBatchBox>,
                         #removals: &mut dyn ::core::iter::Iterator<Item = #krate::ObjectIndexInObjectContainer>,
                     ) {
+                        let #type_ids = [#(#type_id::of::<#types>(),)*];
                         self.pending.commit(
                             #token,
                             #writes
-                                .map(#private::PendingOperation::Write)
+                                .map(|#batch| {
+                                    // Its component's bit; unknown ones count as
+                                    // every component.
+                                    let #id = #type_ids
+                                        .iter()
+                                        .position(|#requested| *#requested == #batch.component_type());
+                                    let #bits = #id.map_or(u64::MAX, |#id| #private::component_bit(#id as u16));
+                                    #private::PendingOperation::Write(#batch, #bits)
+                                })
                                 .chain(#removals.map(#private::PendingOperation::Remove)),
                         );
                     }
@@ -355,8 +396,17 @@ impl Item {
                         #token: &#private::Token,
                         #writes: ::std::sync::Arc<dyn #krate::BulkUpdate>,
                         #index: #krate::ObjectContainerIndex,
+                        #written: u64,
+                        #read: u64,
                     ) {
-                        self.pending.commit(#token, [#private::PendingOperation::Bulk(#writes, #index)]);
+                        self.pending.commit(
+                            #token,
+                            [#private::PendingOperation::Bulk(#writes, #index, #written, #read)],
+                        );
+                    }
+
+                    fn pending_summary(&self, _: &#private::Token) -> #private::QueueSummary {
+                        self.pending.summary()
                     }
 
                     fn lock_component(
@@ -379,9 +429,71 @@ impl Item {
                         #change_ticks: &#private::ChangeTicks,
                         #removals: &#private::RemovalSubscribers,
                         #tries: &#private::Tries,
+                        #plan: #private::QueueSummary,
                     ) -> #result<bool, #krate::WouldBlock> {
                         if self.pending.is_empty() {
                             return #result::Ok(false);
+                        }
+                        if !#plan.structural {
+                            // Only writes: the object positions for reading,
+                            // and only the components they write and read,
+                            // in the order views lock them.
+                            let #serial = #tries.serialize(#mode);
+                            let #objects = #private::read(self.objects.get(#token), #mode, #private::OBJECTS_LOCK)
+                                .ok_or(#krate::WouldBlock)?;
+                            #(
+                                let mut #written_guards = if #plan.written & #private::component_bit(#lock_ids_w) != 0 {
+                                    #option::Some(
+                                        #private::write(self.#containers.get(#token), #mode, #private::component_lock(#lock_ids_w))
+                                            .ok_or(#krate::WouldBlock)?,
+                                    )
+                                } else {
+                                    #option::None
+                                };
+                                let #read_guards = if #written_guards.is_none()
+                                    && #plan.read & #private::component_bit(#lock_ids_r) != 0
+                                {
+                                    #option::Some(
+                                        #private::read(self.#containers.get(#token), #mode, #private::component_lock(#lock_ids_r))
+                                            .ok_or(#krate::WouldBlock)?,
+                                    )
+                                } else {
+                                    #option::None
+                                };
+                            )*
+                            // Taken once every lock is held (see `ChangeTick`).
+                            let #tick = #change_ticks.next(#token);
+                            let mut #slots = [#(
+                                (
+                                    #type_id::of::<#types>(),
+                                    match (&mut #written_guards, &#read_guards) {
+                                        (#option::Some(#locked), _) => {
+                                            #private::Slot::Mut(&mut **#locked as &mut dyn ::core::any::Any)
+                                        }
+                                        (#option::None, #option::Some(#locked)) => {
+                                            #private::Slot::Shared(&**#locked as &dyn ::core::any::Any)
+                                        }
+                                        (#option::None, #option::None) => #private::Slot::Empty,
+                                    },
+                                ),
+                            )*];
+                            let #removed = self.pending.apply_writes(
+                                #token,
+                                &#objects,
+                                &mut #slots,
+                                #tick,
+                                #plan,
+                                self.write_pool.take_list(),
+                            );
+                            // Released before the replaced values are dropped.
+                            #(::core::mem::drop(#written_guards); ::core::mem::drop(#read_guards);)*
+                            ::core::mem::drop(#objects);
+                            ::core::mem::drop(#serial);
+                            self.write_pool.recycle(#removed.writes);
+                            if let #option::Some(#panic) = #removed.panic {
+                                ::std::panic::resume_unwind(#panic);
+                            }
+                            return #result::Ok(true);
                         }
                         // Held until the locks are released (see `Tries`).
                         let #serial = #tries.serialize(#mode);

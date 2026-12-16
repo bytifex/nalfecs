@@ -39,7 +39,7 @@ use crate::{
 /// [`ObjectRef::remove_later`](crate::ObjectRef::remove_later),
 /// [`Container::add_later`], [`Container::remove_later`]), and applied by
 /// the next access of their object type; a view does not start while
-/// operations of its object types are queued (see
+/// operations that change what it reads are queued (see
 /// [the crate's documentation](crate#when-operations-are-applied)).
 /// [`Container::update_all_later`] queues one update of every object of
 /// some object types, and [`Container::write`] writes in place, right
@@ -419,7 +419,11 @@ impl Container {
     ) -> Option<ComponentView<'_, L>> {
         let foreign = self.view_descriptor_if_foreign(view_desc);
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
-        if !self.apply_queues(view_desc.positions(), !mode.is_try(), task) {
+        let parts = view_desc
+            .view_descriptors
+            .iter()
+            .map(|(index, desc)| (index.position, desc.mask()));
+        if !self.apply_queues(parts, !mode.is_try(), task) {
             return None;
         }
         // Only waiting needs it, and it checks that no view is held.
@@ -560,7 +564,12 @@ impl Container {
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
         let object_container_index = object_index.object_container_index;
         if object_container_index.container_id == self.0.id {
-            self.apply_queues([object_container_index.position], true, None);
+            let mask = view_desc
+                .view_descriptors
+                .iter()
+                .filter(|(index, _)| *index == object_container_index)
+                .fold(0, |mask, (_, desc)| mask | desc.mask());
+            self.apply_queues([(object_container_index.position, mask)], true, None);
         }
         let _acquisition = ViewAcquisition::start();
         // A deadlock found halfway releases the locks taken so far.
@@ -1166,11 +1175,24 @@ impl Container {
         let view_desc = foreign.as_ref().unwrap_or(view_desc);
         let update: Arc<dyn crate::BulkUpdate> = Arc::new(crate::bulk::Bulk::<L, F>::new(update));
         let token = &Token::new();
-        for (index, _) in view_desc.view_descriptors.iter() {
+        for (index, desc) in view_desc.view_descriptors.iter() {
+            // The components it writes and reads in this object type, so
+            // that applying it locks only those, and only their readers wait.
+            let (written, read) = desc.component_container_accesses().iter().flatten().fold(
+                (0, 0),
+                |(written, read), &(id, access)| match access {
+                    ComponentAccessType::Mutable => (written | __private::component_bit(id), read),
+                    ComponentAccessType::Immutable => {
+                        (written, read | __private::component_bit(id))
+                    }
+                },
+            );
             self.0.object_containers[index.position].commit_bulk(
                 token,
                 Arc::clone(&update),
                 *index,
+                written,
+                read,
             );
         }
     }
@@ -1190,8 +1212,7 @@ impl Container {
     pub fn apply_pending(&self) {
         assert_can_block_on_locks("applying the pending operations");
         self.for_each_object_container(|position| {
-            let needs = || self.apply_needs(position);
-            self.apply_pending_at(position, self.blocking(&needs))
+            self.apply_pending_at(position, true)
                 .expect("waiting for locks always gets them");
         });
     }
@@ -1211,7 +1232,7 @@ impl Container {
     pub fn try_apply_pending(&self) -> Result<(), WouldBlock> {
         let mut result = Ok(());
         self.for_each_object_container(|position| {
-            if self.apply_pending_at(position, LockMode::Try).is_err() {
+            if self.apply_pending_at(position, false).is_err() {
                 result = Err(WouldBlock);
             }
         });
@@ -1318,7 +1339,8 @@ impl Container {
     /// before a view of them is locked: not while it takes its locks, so
     /// the destructors of removed components and replaced values do not run
     /// under the new view's locks. A view does not start while operations
-    /// of an object type it covers are queued (see
+    /// are queued that add or remove objects of an object type it covers,
+    /// or write a component it locks (`mask`, see
     /// `docs/design/deferred-writes.md`):
     ///
     /// - Waiting (`wait`), it applies them, waiting for the locks. The
@@ -1331,21 +1353,24 @@ impl Container {
     #[track_caller]
     pub(crate) fn apply_queues(
         &self,
-        positions: impl IntoIterator<Item = usize>,
+        parts: impl IntoIterator<Item = (usize, u64)>,
         wait: bool,
         task: Option<&Task<'_>>,
     ) -> bool {
         let token = &Token::new();
-        for position in positions {
+        for (position, mask) in parts {
             let object_container = &self.0.object_containers[position];
-            if !object_container.has_pending(token) {
+            // Only what changes the components the view locks (`mask`), or
+            // adds or removes objects, keeps it waiting.
+            if !object_container.has_pending(token)
+                || !object_container.pending_summary(token).blocks(mask)
+            {
                 continue;
             }
             if wait {
-                let needs = || self.apply_needs(position);
-                self.apply_pending_at(position, self.blocking(&needs))
+                self.apply_pending_at(position, true)
                     .expect("waiting for locks always gets them");
-            } else if self.apply_pending_at(position, LockMode::Try).is_err() {
+            } else if self.apply_pending_at(position, false).is_err() {
                 let applied = object_container.applied_batches(token);
                 match task {
                     Some(task) if task.deferral.waited_through(position, applied) => {}
@@ -1382,36 +1407,81 @@ impl Container {
         }
         for position in positions {
             if self.0.removal_subscribers[position].has_subscribers() {
-                let _ = self.apply_pending_at(position, LockMode::Try);
+                let _ = self.apply_pending_at(position, false);
             }
         }
     }
 
-    /// Every lock of the object type at `position`, for writing: what
-    /// applying its queued operations takes.
+    /// What applying the operations queued on the object type at
+    /// `position` now takes.
     pub(crate) fn apply_needs(&self, position: usize) -> Vec<Need> {
+        let plan = self.0.object_containers[position].pending_summary(&Token::new());
+        self.needs_of_plan(position, plan)
+    }
+
+    /// The locks applying operations that change `plan` takes, in the
+    /// object type at `position`: every one of them, for writing, if they
+    /// add or remove objects; otherwise the object positions for reading,
+    /// and the components they write and read.
+    fn needs_of_plan(&self, position: usize, plan: __private::QueueSummary) -> Vec<Need> {
         let components = self.0.component_type_ids[position].len() as u16;
-        std::iter::once(OBJECTS_LOCK)
-            .chain((0..components).map(component_lock))
-            .map(|lock| (LockKey { position, lock }, ComponentAccessType::Mutable))
+        let objects = (
+            LockKey {
+                position,
+                lock: OBJECTS_LOCK,
+            },
+            if plan.structural {
+                ComponentAccessType::Mutable
+            } else {
+                ComponentAccessType::Immutable
+            },
+        );
+        std::iter::once(objects)
+            .chain((0..components).filter_map(|id| {
+                let bit = __private::component_bit(id);
+                let access = if plan.structural || plan.written & bit != 0 {
+                    ComponentAccessType::Mutable
+                } else if plan.read & bit != 0 {
+                    ComponentAccessType::Immutable
+                } else {
+                    return None;
+                };
+                Some((
+                    LockKey {
+                        position,
+                        lock: component_lock(id),
+                    },
+                    access,
+                ))
+            }))
             .collect()
     }
 
-    /// Applies the committed operations of the object container at
-    /// `position`, publishing its removed objects to their subscribers.
-    pub(crate) fn apply_pending_at(
-        &self,
-        position: usize,
-        mode: LockMode<'_>,
-    ) -> Result<(), WouldBlock> {
-        let mode = mode.at(position);
+    /// Applies the queued operations of the object type at `position`
+    /// (all of them, or the writes the locks of what they change cover, see
+    /// [`ObjectContainer::apply_pending`]), waiting for the locks if `wait`,
+    /// and publishing removed objects to their subscribers.
+    pub(crate) fn apply_pending_at(&self, position: usize, wait: bool) -> Result<(), WouldBlock> {
+        let token = &Token::new();
+        let object_container = &self.0.object_containers[position];
+        // One snapshot: the locks registered for the deadlock detection are
+        // the ones taken.
+        let plan = object_container.pending_summary(token);
+        let needs = || self.needs_of_plan(position, plan);
+        let mode = if wait {
+            self.blocking(&needs)
+        } else {
+            LockMode::Try
+        }
+        .at(position);
         let apply = || {
-            self.0.object_containers[position].apply_pending(
-                &Token::new(),
+            object_container.apply_pending(
+                token,
                 mode,
                 &self.0.change_ticks,
                 &self.0.removal_subscribers[position],
                 &self.0.waiters.tries,
+                plan,
             )
         };
         match catch_unwind(AssertUnwindSafe(apply)) {

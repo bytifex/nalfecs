@@ -81,7 +81,13 @@ pub trait ObjectContainer: Any + Send + Sync {
         token: &Token,
         update: std::sync::Arc<dyn crate::BulkUpdate>,
         index: crate::ObjectContainerIndex,
+        written: u64,
+        read: u64,
     );
+
+    /// What its queued operations change.
+    #[doc(hidden)]
+    fn pending_summary(&self, token: &Token) -> crate::__private::QueueSummary;
 
     /// Queues the writes and then the removals of a view part.
     #[doc(hidden)]
@@ -92,12 +98,16 @@ pub trait ObjectContainer: Any + Send + Sync {
         removals: &mut dyn Iterator<Item = ObjectIndexInObjectContainer>,
     );
 
-    /// Applies the committed adds and removes in order. `Ok(true)` if there
-    /// were any, so it took every lock of the object type (and released
-    /// them by now), `Ok(false)` if there were none. Fails only if `mode` is
-    /// [`LockMode::Try`] and a lock is held; the operations then stay
-    /// queued. A try is serialized with `tries` until the locks are
-    /// released, before the removed components are dropped.
+    /// Applies the queued operations in order, as `plan` (a
+    /// [`pending_summary`](ObjectContainer::pending_summary)) says: if they
+    /// add or remove objects, all of them, holding every lock of the object
+    /// type; otherwise the writes at the front of the queue that the locks
+    /// of `plan` cover, holding the object positions for reading and only
+    /// the components they write and read. `Ok(true)` if it applied any,
+    /// (and released the locks by now), `Ok(false)` if none were queued.
+    /// Fails only if `mode` is [`LockMode::Try`] and a lock is held; the
+    /// operations then stay queued. A try is serialized with `tries` until
+    /// the locks are released, before the removed components are dropped.
     #[doc(hidden)]
     fn apply_pending(
         &self,
@@ -106,6 +116,7 @@ pub trait ObjectContainer: Any + Send + Sync {
         change_ticks: &ChangeTicks,
         removals: &RemovalSubscribers,
         tries: &Tries,
+        plan: crate::__private::QueueSummary,
     ) -> Result<bool, WouldBlock>;
 }
 

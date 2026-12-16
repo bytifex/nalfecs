@@ -24,18 +24,55 @@ use crate::{
     writes::Panic,
 };
 
-/// The component containers of an object type, while every one of its locks
-/// is held for writing: each with the type of its components, taken by the
-/// entries of a bulk update's list.
-pub type ComponentSlots<'a> = [(TypeId, Option<&'a mut dyn Any>)];
+/// A component container of an object type, while its queued operations
+/// are applied: locked for writing, for reading, or not at all.
+#[doc(hidden)]
+pub enum Slot<'a> {
+    Mut(&'a mut dyn Any),
+    Shared(&'a dyn Any),
+    Empty,
+}
 
-/// Takes the container of the `T` components out of `slots`, if the object
-/// type has them.
-fn take<'a, T: 'static>(slots: &mut ComponentSlots<'a>) -> Option<&'a mut ComponentContainer<T>> {
+/// The component containers of an object type, while queued operations are
+/// applied: each with the type of its components, taken by the entries of a
+/// bulk update's list, and by the batches of writes.
+pub type ComponentSlots<'a> = [(TypeId, Slot<'a>)];
+
+/// The slot of the `T` components in `slots`, if the object type has them.
+fn slot_of<'s, 'a, T: 'static>(slots: &'s mut ComponentSlots<'a>) -> Option<&'s mut Slot<'a>> {
     let (_, slot) = slots
         .iter_mut()
-        .find(|(type_id, slot)| *type_id == TypeId::of::<T>() && slot.is_some())?;
-    slot.take()?.downcast_mut()
+        .find(|(type_id, _)| *type_id == TypeId::of::<T>())?;
+    Some(slot)
+}
+
+/// Takes the container of the `T` components out of `slots`, for writing:
+/// `None` if the object type does not have them, or they are not locked for
+/// writing.
+fn take<'a, T: 'static>(slots: &mut ComponentSlots<'a>) -> Option<&'a mut ComponentContainer<T>> {
+    let slot = slot_of::<T>(slots)?;
+    match std::mem::replace(slot, Slot::Empty) {
+        Slot::Mut(container) => container.downcast_mut(),
+        other => {
+            *slot = other;
+            None
+        }
+    }
+}
+
+/// The container of the `T` components in `slots`, for reading.
+fn take_shared<'a, T: 'static>(
+    slots: &mut ComponentSlots<'a>,
+) -> Option<&'a ComponentContainer<T>> {
+    let slot = slot_of::<T>(slots)?;
+    match std::mem::replace(slot, Slot::Empty) {
+        Slot::Mut(container) => (*container).downcast_ref(),
+        Slot::Shared(container) => {
+            *slot = Slot::Shared(container);
+            container.downcast_ref()
+        }
+        Slot::Empty => None,
+    }
 }
 
 /// An entry of a bulk update's component list: how it hands out its
@@ -67,7 +104,7 @@ impl<T: Send + 'static> BulkAccess for Read<T> {
     type Item<'a> = &'a T;
 
     fn take<'a>(slots: &mut ComponentSlots<'a>) -> Option<Self::Container<'a>> {
-        take::<T>(slots).map(|container| &*container)
+        take_shared::<T>(slots)
     }
 
     fn iter<'a>(container: Self::Container<'a>, _len: usize, _tick: ChangeTick) -> Self::Iter<'a> {
@@ -95,7 +132,7 @@ impl<T: Send + 'static> BulkAccess for OptionalRead<T> {
     type Item<'a> = Option<&'a T>;
 
     fn take<'a>(slots: &mut ComponentSlots<'a>) -> Option<Self::Container<'a>> {
-        Some(take::<T>(slots).map(|container| &*container))
+        Some(take_shared::<T>(slots))
     }
 
     fn iter<'a>(container: Self::Container<'a>, len: usize, _tick: ChangeTick) -> Self::Iter<'a> {

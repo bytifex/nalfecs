@@ -92,7 +92,11 @@ macro_rules! view_descriptor_tuples {
                 )+
                 // Before any lock is taken (see `Container::apply_queues`).
                 $(
-                    if !container.apply_queues($desc.positions(), !mode.is_try(), task) {
+                    let parts = $desc
+                        .view_descriptors
+                        .iter()
+                        .map(|(index, desc)| (index.position, desc.mask()));
+                    if !container.apply_queues(parts, !mode.is_try(), task) {
                         return None;
                     }
                 )+

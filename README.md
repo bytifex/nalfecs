@@ -18,8 +18,9 @@ components they change, and applied between two accesses.
   conflict with each other. `set_later` and `update_later` on the components a
   view hands out queue writes, `remove_later` queues removals, and
   `Container::add_later` queues adds. Queued operations are applied between two
-  accesses, and a view does not start while operations of its object types are
-  queued, so neither writers nor readers starve, in threads or in async tasks.
+  accesses, and a view does not start while operations that change what it
+  reads are queued, so neither writers nor readers starve, in threads or in
+  async tasks. Writes only hold up readers of the components they write.
   `update_later` runs on the value as it is then, so concurrent updates are
   never lost.
 - **Bulk updates.** `Container::update_all_later` queues one closure, applied

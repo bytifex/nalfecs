@@ -276,8 +276,12 @@ impl<T: Send + 'static> WriteBatch for ComponentWrites<T> {
         let Some(container) = slots
             .iter_mut()
             .find(|(type_id, _)| *type_id == TypeId::of::<T>())
-            .and_then(|(_, slot)| slot.as_deref_mut())
-            .and_then(|slot| slot.downcast_mut::<ComponentContainer<T>>())
+            .and_then(|(_, slot)| match slot {
+                crate::bulk::Slot::Mut(container) => {
+                    container.downcast_mut::<ComponentContainer<T>>()
+                }
+                _ => None,
+            })
         else {
             return;
         };
@@ -663,7 +667,10 @@ mod tests {
         let mut panic = None;
         let mut buffer: ComponentBuffer<i32> = RefCell::new(Some(Box::new(writes)));
         let mut batch = ComponentWrites::take(&mut buffer).expect("writes were made");
-        let mut slots = [(TypeId::of::<i32>(), Some(&mut container as &mut dyn Any))];
+        let mut slots = [(
+            TypeId::of::<i32>(),
+            crate::bulk::Slot::Mut(&mut container as &mut dyn Any),
+        )];
         batch.apply(positions, &mut slots, ChangeTick::START, &mut panic);
         (container.as_slice().to_vec(), panic)
     }
