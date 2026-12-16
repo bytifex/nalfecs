@@ -14,6 +14,52 @@ use std::cell::Cell;
 thread_local! {
     static HELD_VIEWS: Cell<usize> = const { Cell::new(0) };
     static ACQUIRING_VIEW: Cell<bool> = const { Cell::new(false) };
+    static APPLYING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Marks that the current thread applies queued operations, for as long as
+/// it lives: it holds every lock of an object type for writing, and runs the
+/// closures of `update_later` and `update_all_later`. A closure that locked
+/// anything would wait for itself, or break the lock order, so locking
+/// panics then ([`assert_not_applying`]).
+pub(crate) struct Applying(());
+
+impl Applying {
+    #[inline]
+    pub(crate) fn enter() -> Self {
+        APPLYING.with(|applying| applying.set(applying.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for Applying {
+    #[inline]
+    fn drop(&mut self) {
+        APPLYING.with(|applying| applying.set(applying.get() - 1));
+    }
+}
+
+/// Whether the current thread runs the closures of queued updates.
+#[inline]
+pub(crate) fn applying() -> bool {
+    APPLYING.with(Cell::get) > 0
+}
+
+/// Panics if the current thread runs the closures of queued updates: then it
+/// holds every lock of an object type for writing, so `operation`, which
+/// takes locks, would wait for itself, or break the order locks are taken
+/// in.
+#[inline]
+#[track_caller]
+pub fn assert_not_applying(operation: &str) {
+    if applying() {
+        panic!(
+            "nalfecs: {operation} from the closure of `update_later` or `update_all_later` \
+             would deadlock: the closure runs while its object type is locked for writing. \
+             Read what it needs before queuing it, and move it in; queuing (`add_later`, \
+             `remove_later`, `update_all_later`) is fine."
+        );
+    }
 }
 
 /// Registers a held view on the current thread for as long as it lives.
@@ -68,6 +114,7 @@ impl Drop for ViewAcquisition {
 #[inline]
 #[track_caller]
 pub fn assert_can_block_on_locks(operation: &str) {
+    assert_not_applying(operation);
     let held = HELD_VIEWS.with(Cell::get);
     let acquiring = ACQUIRING_VIEW.with(Cell::get);
     if held > 0 && !acquiring {

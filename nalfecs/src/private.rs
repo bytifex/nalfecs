@@ -450,9 +450,11 @@ pub trait LockedObjects<T> {
 }
 
 /// The operations committed to an object container, waiting to be applied.
-/// Never held while waiting for another lock, so it can be taken anywhere.
-/// Applying holds it for the whole batch (briefly taking [`ObjectIndices`]
-/// inside it). Nothing takes the two in the opposite order.
+/// Its mutex is never held while waiting for another lock, so it can be
+/// taken anywhere: applying only holds it to take the operations out and to
+/// put the emptied list back, so the closures it runs can queue more. Only
+/// one thread applies at a time, as applying holds every lock of the object
+/// type.
 pub struct PendingQueue<T> {
     queue: Mutex<Queue<T>>,
     /// Whether `queue` has operations, so checking costs no lock.
@@ -550,16 +552,26 @@ impl<T> PendingQueue<T> {
         tick: ChangeTick,
         writes: Vec<WriteBatchBox>,
     ) -> Removed<T> {
-        let mut queue = self.queue.lock();
-        self.has_operations.store(false, Ordering::Relaxed);
-        let Queue {
-            operations,
-            removed_before_added,
-            spare_removed,
-        } = &mut *queue;
+        // Taken out, so that the queue is free while they are applied: the
+        // closures they run may queue more (applied next time). Only one
+        // thread applies an object type at a time: applying holds all its
+        // locks.
+        let (mut operations, mut removed_before_added, stored) = {
+            let mut queue = self.queue.lock();
+            self.has_operations.store(false, Ordering::Relaxed);
+            (
+                std::mem::take(&mut queue.operations),
+                std::mem::take(&mut queue.removed_before_added),
+                std::mem::take(&mut queue.spare_removed),
+            )
+        };
+        let removed_before_added = &mut removed_before_added;
+        // The closures of the writes run now: what would wait for a lock
+        // the thread holds panics instead of hanging.
+        let _applying = crate::lock_tracking::Applying::enter();
 
         let mut removed = Removed {
-            stored: std::mem::take(spare_removed),
+            stored,
             never_stored: Vec::new(),
             writes,
             panic: None,
@@ -603,7 +615,17 @@ impl<T> PendingQueue<T> {
                 }
             }
         }
+        // Back in, keeping the room unless operations were queued meanwhile.
         operations.shrink_to(MAX_KEPT_CAPACITY);
+        let mut queue = self.queue.lock();
+        if queue.operations.is_empty() {
+            queue.operations = operations;
+        }
+        if queue.removed_before_added.is_empty() {
+            queue.removed_before_added = std::mem::take(removed_before_added);
+        } else {
+            queue.removed_before_added.append(removed_before_added);
+        }
         self.applied.fetch_add(1, Ordering::Release);
         removed
     }

@@ -528,8 +528,10 @@ impl<T: Send + 'static> ComponentRef<'_, T> {
     /// removed by then.
     ///
     /// `update` runs on whichever thread applies the write, while the
-    /// object type is locked: keep it short. If it panics, the other writes
-    /// are still applied, and the panic is resumed afterwards.
+    /// object type is locked for writing: keep it short. Locking anything
+    /// from it would wait for itself, so it panics instead; queuing works.
+    /// If it panics, the other writes are still applied, and the panic is
+    /// resumed afterwards.
     #[inline]
     pub fn update_later(&self, update: impl FnOnce(&mut T) + Send + 'static) {
         self.buffer(|writes| writes.update(self.target, update));

@@ -149,7 +149,11 @@ impl Tries {
     /// Held until the locks a try took are released, if `mode` is
     /// [`LockMode::Try`]; waiting cannot fail halfway, so it needs none.
     #[inline]
+    #[track_caller]
     pub fn serialize(&self, mode: LockMode<'_>) -> Option<MutexGuard<'_, ()>> {
+        if mode.is_try() {
+            crate::lock_tracking::assert_not_applying("trying locks");
+        }
         mode.is_try().then(|| self.0.lock())
     }
 }

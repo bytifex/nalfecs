@@ -285,3 +285,119 @@ fn a_task_s_bulk_update_gets_through_overlapping_readers() {
         stop.store(true, Ordering::Relaxed);
     });
 }
+
+/// Runs `f` on a thread of its own, and returns its panic's message, if it
+/// panicked: fails the test instead of hanging it if `f` deadlocks.
+fn panic_without_hanging(f: impl FnOnce() + Send + 'static) -> Option<String> {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err();
+        let message = panic.map(|panic| {
+            panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()
+        });
+        let _ = done.send(message);
+    });
+    finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("it deadlocked instead of panicking")
+}
+
+/// Whether it panicked for locking from an update's closure.
+fn panics_for_locking_from_a_closure(f: impl FnOnce() + Send + 'static) -> bool {
+    panic_without_hanging(f).is_some_and(|message| {
+        message.contains("from the closure of `update_later` or `update_all_later`")
+    })
+}
+
+/// A closure runs while its object type is locked for writing: locking
+/// anything from it would wait for itself, so it panics instead.
+#[test]
+fn locking_from_a_closure_panics_instead_of_hanging() {
+    // A bulk update reading its own object type.
+    let container = container();
+    container.add_later(ball(1, 0)).unwrap();
+    let all = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let inner = container.clone();
+    container.update_all_later(&all, move |(_, mut position)| {
+        let total = inner.component_iter::<Position, _>(|positions| positions.count());
+        position.change().0 += total as i64;
+    });
+    assert!(panics_for_locking_from_a_closure(
+        move || container.apply_pending()
+    ));
+
+    // An `update_later` closure doing the same.
+    let container = self::container();
+    container.add_later(ball(1, 0)).unwrap();
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<Position>));
+    {
+        let inner = container.clone();
+        let mut view = container.lock_view(&reading);
+        for (_, position) in nalfecs::container_iter!(<Position>, &mut view) {
+            let inner = inner.clone();
+            position.update_later(move |position| {
+                position.0 +=
+                    inner.component_iter::<Position, _>(|positions| positions.count()) as i64;
+            });
+        }
+    }
+    assert!(panics_for_locking_from_a_closure(
+        move || container.apply_pending()
+    ));
+
+    // Trying a lock, which would wait for the lock of the tries.
+    let container = self::container();
+    container.add_later(ball(1, 0)).unwrap();
+    let all = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let reading = container.view_descriptor(nalfecs::type_descriptors!(<Velocity>));
+    let inner = container.clone();
+    container.update_all_later(&all, move |_| {
+        let _ = inner.try_lock_view(&reading);
+    });
+    assert!(panics_for_locking_from_a_closure(
+        move || container.apply_pending()
+    ));
+}
+
+/// Queuing from a closure takes no lock of the object type: what it queues
+/// is applied after the batch that ran it.
+#[test]
+fn queuing_from_a_closure_works() {
+    let container = container();
+    let first = container.add_later(ball(1, 0)).unwrap();
+    container.add_later(ball(2, 0)).unwrap();
+    container.apply_pending();
+    let removals = container
+        .subscribe_to_removals(&container.view_descriptor(nalfecs::type_descriptors!(<Position>)));
+
+    let all = container.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+    let inner = container.clone();
+    container.update_all_later(&all, move |(ball, mut position)| {
+        position.change().0 *= 10;
+        if ball == first {
+            inner.remove_later(ball);
+            inner.add_later(self::ball(3, 0)).unwrap();
+            assert!(inner.pending_operations::<Ball>().unwrap() >= 2);
+            let again = inner.view_descriptor(nalfecs::type_descriptors!(<mut Position>));
+            inner.update_all_later(&again, |(_, mut position)| position.change().0 += 1);
+        }
+    });
+    assert_eq!(
+        panic_without_hanging({
+            let container = container.clone();
+            move || container.apply_pending()
+        }),
+        None
+    );
+    // 1 and 2 were multiplied, then 1 removed and 3 added, then every
+    // position incremented, all applied by this access.
+    assert_eq!(positions(&container), [4, 21]);
+    let removed: Vec<i64> = nalfecs::removed_iter!(<Position>, &removals.drain())
+        .map(|(_, position)| position.0)
+        .collect();
+    assert_eq!(removed, [10]);
+}

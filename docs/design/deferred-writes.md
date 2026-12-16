@@ -208,6 +208,16 @@ detection counts a task waiting for a queue to be applied as waiting to
 as before. A thread applying a queue registers like any thread blocked on
 its locks.
 
+The closures of queued writes run while the applying thread holds every
+lock of the object type for writing. Locking anything from one would wait
+for itself, unseen by the detection (the thread holds no view), or break
+the lock order. So the thread is marked while it applies, and every lock
+taken then (a view, `write`, `apply_pending`, a try) panics instead. The
+queue's mutex is only held to take the operations out and to put the list
+back, not while they are applied: a closure can queue (`add_later`,
+`remove_later`, `update_all_later`), and what it queues is applied by the
+next batch. Destructors run once the locks are released, and may lock.
+
 ## Implementation
 
 ### Handles and buffers

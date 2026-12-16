@@ -42,6 +42,9 @@ The first release.
   is recorded as changed only if the closure writes it;
   `Mut::set_if_changed` only if the value differs. One allocation, whatever
   the number of objects.
+- Locking from the closure of `update_later` or `update_all_later`, which
+  runs while its object type is locked for writing, panics instead of
+  waiting for itself; queuing from it works, and is applied after it.
 - The buffers of queued writes and removals are reused (a pool per object
   type), so a steady frame of queued writes, removals and adds allocates
   nothing.

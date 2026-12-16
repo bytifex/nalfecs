@@ -1149,10 +1149,14 @@ impl Container {
     /// ```
     ///
     /// The closure runs on whichever thread applies the queue, while the
-    /// object type is locked: it cannot look up other objects. Collect what
-    /// it needs before, and move it in. If it panics, the rest of its
-    /// objects are skipped, and the panic is resumed once the locks are
-    /// released, in the access applying it.
+    /// object type is locked for writing: it cannot look up other objects.
+    /// Collect what it needs before, and move it in. Locking anything from
+    /// it (a view, [`Container::write`], [`Container::component`], ...)
+    /// would wait for itself, so it panics instead; queuing
+    /// ([`Container::add_later`], [`Container::remove_later`],
+    /// [`Container::update_all_later`]) works, and is applied after it. If
+    /// it panics, the rest of its objects are skipped, and the panic is
+    /// resumed once the locks are released, in the access applying it.
     pub fn update_all_later<L, F>(&self, view_desc: &ComponentViewDescriptor<L>, update: F)
     where
         L: crate::BulkList,
@@ -1371,6 +1375,11 @@ impl Container {
         &self,
         positions: impl IntoIterator<Item = usize>,
     ) {
+        // Queued from an update's closure: applied after it, by the next
+        // access, as it cannot be applied while the closure runs.
+        if crate::lock_tracking::applying() {
+            return;
+        }
         for position in positions {
             if self.0.removal_subscribers[position].has_subscribers() {
                 let _ = self.apply_pending_at(position, LockMode::Try);
