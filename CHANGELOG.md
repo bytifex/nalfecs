@@ -40,6 +40,13 @@ The first release.
   tasks can hold views across `.await`s, even several tasks on one thread
   (single-threaded executors, the web), where `lock_view` panics. It takes
   one view descriptor, or a tuple of them; so does `try_lock_view`.
+- Deadlocks of tasks holding views across `.await`s are found: tasks
+  waiting for each other's views in a cycle, a task awaiting a view that
+  conflicts with one it holds, or tasks and a thread acquiring a view
+  waiting for each other. Whoever would close the cycle panics instead of
+  waiting forever (`lock_view_async` in a task, `lock_view` or
+  `apply_pending` in a thread). Tasks are told apart by their waker; tasks
+  polled with a waker without data (`Waker::noop()`) are not checked.
 - The macros take a view locked in their argument
   (`container_iter!(<A>, &mut container.lock_view(&desc))`): it lives as long
   as the statement using it.

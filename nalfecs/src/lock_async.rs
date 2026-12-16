@@ -24,6 +24,7 @@
 //! ([`NotifyIfUnwinding`]), and so does applying whose destructors panic.
 
 use std::{
+    cell::{Cell, OnceCell},
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicBool, Ordering, fence},
@@ -32,7 +33,11 @@ use std::{
 
 use parking_lot::{Mutex, MutexGuard};
 
-use crate::{__private::LockMode, Container, ViewDescriptors};
+use crate::{
+    __private::LockMode,
+    Container, ViewDescriptors,
+    deadlock::{Deadlock, Holder, Need, Owner, TASK_DEADLOCK},
+};
 
 /// The tasks waiting in [`Container::lock_view_async`] for a lock to be
 /// released, one list per `Container`.
@@ -100,8 +105,8 @@ impl Tries {
     /// Held until the locks a try took are released, if `mode` is
     /// [`LockMode::Try`]; waiting cannot fail halfway, so it needs none.
     #[inline]
-    pub fn serialize(&self, mode: LockMode) -> Option<MutexGuard<'_, ()>> {
-        (mode == LockMode::Try).then(|| self.0.lock())
+    pub fn serialize(&self, mode: LockMode<'_>) -> Option<MutexGuard<'_, ()>> {
+        mode.is_try().then(|| self.0.lock())
     }
 }
 
@@ -137,6 +142,10 @@ impl Drop for NotifyIfUnwinding<'_> {
 pub struct LockView<'c, D> {
     container: &'c Container,
     view_descs: D,
+    /// Every lock the views take, once worked out.
+    needs: OnceCell<Vec<Need>>,
+    /// Its wait in the deadlock detection's graph, while it waits.
+    waiting: Cell<Option<u64>>,
 }
 
 impl<'c, D> LockView<'c, D> {
@@ -144,6 +153,16 @@ impl<'c, D> LockView<'c, D> {
         Self {
             container,
             view_descs,
+            needs: OnceCell::new(),
+            waiting: Cell::new(None),
+        }
+    }
+}
+
+impl<D> Drop for LockView<'_, D> {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.waiting.take() {
+            self.container.wait_graph().forget_waiting(waiting);
         }
     }
 }
@@ -159,21 +178,44 @@ impl<D> std::fmt::Debug for LockView<'_, D> {
 impl<'c, D: ViewDescriptors> Future for LockView<'c, D> {
     type Output = D::Views<'c>;
 
+    #[track_caller]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<D::Views<'c>> {
         let container: &'c Container = self.container;
-        if let Some(views) = self.view_descs.lock(container, LockMode::Try) {
+        // The task's views are recorded as its own, for the deadlock
+        // detection, unless the task cannot be told apart from others.
+        let owner = Owner::task(cx.waker());
+        let lock = || {
+            let holder = owner.clone().map(|owner| Holder {
+                owner,
+                waited: self.waiting.get(),
+            });
+            let views = self
+                .view_descs
+                .lock(container, LockMode::Try, holder.as_ref())?;
+            // Forgotten from the graph as the views were recorded.
+            self.waiting.set(None);
+            Some(views)
+        };
+
+        if let Some(views) = lock() {
             return Poll::Ready(views);
         }
         container.waiters().register(cx.waker());
-        match self.view_descs.lock(container, LockMode::Try) {
+        if let Some(owner) = owner.clone() {
+            let needs = self.needs.get_or_init(|| self.view_descs.needs(container));
+            let graph = container.wait_graph();
+            match graph.wait(self.waiting.take(), owner, needs.clone()) {
+                Ok(waiting) => self.waiting.set(Some(waiting)),
+                Err(Deadlock) => panic!("{TASK_DEADLOCK}"),
+            }
+        }
+        match lock() {
             Some(views) => Poll::Ready(views),
             None => Poll::Pending,
         }
     }
 }
 
-/// Hooks for the tests: code run at chosen moments of locking, on the
-/// thread that set it.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use std::cell::RefCell;

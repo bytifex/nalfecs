@@ -5,6 +5,7 @@ use crate::{
     ChangeTick, ObjectContainerIndex, ObjectContainerView,
     change_tick::ViewTick,
     component_list::AccessListTail,
+    deadlock::HoldingGuard,
     inline_vec::InlineVec,
     lock_async::{NotifyOnDrop, Waiters},
 };
@@ -23,6 +24,10 @@ pub(crate) type Parts<'a, L> = InlineVec<ObjectContainerView<'a, L>, 1>;
 /// are released when this value is dropped, and every reference obtained
 /// through it borrows from it, so references can never outlive the locks.
 pub struct ComponentView<'a, L: AccessListTail> {
+    /// The record of its locks in the deadlock detection's graph, if a task
+    /// locked it. First, so that it is forgotten before the locks are
+    /// released: a released lock is never taken for held.
+    _holding: Option<HoldingGuard<'a>>,
     object_container_views: Parts<'a, L>,
     number_of_components: usize,
     change_tick: ViewTick<'a>,
@@ -53,12 +58,14 @@ impl<'a, L: AccessListTail> ComponentView<'a, L> {
         change_tick: Option<ChangeTick>,
         change_ticks: &'a ChangeTicks,
         waiters: &'a Waiters,
+        holding: Option<HoldingGuard<'a>>,
     ) -> Self {
         for view in object_container_views.iter_mut() {
             view.set_change_tick(change_tick);
         }
         let change_tick = ViewTick::new(change_tick, change_ticks);
         Self {
+            _holding: holding,
             object_container_views,
             number_of_components,
             change_tick,
