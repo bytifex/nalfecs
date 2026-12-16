@@ -401,3 +401,34 @@ fn queuing_from_a_closure_works() {
         .collect();
     assert_eq!(removed, [10]);
 }
+
+/// A bulk update, then other writes of the components it used, applied in
+/// one run (writes only, so the run shares its locked components): the
+/// later writes still find them. Found by `tests/model.rs`.
+#[test]
+fn writes_after_a_bulk_update_in_one_run_are_applied() {
+    let container = container();
+    let ball = container.add_later(ball(1, 2)).unwrap();
+    container.apply_pending();
+
+    let movement = container.view_descriptor(nalfecs::type_descriptors!(<mut Position, Velocity>));
+    container.update_all_later(&movement, |(_, mut position, velocity)| {
+        position.change().0 += velocity.0;
+    });
+    let both = container.view_descriptor(nalfecs::type_descriptors!(<Position, Velocity>));
+    {
+        // Locking this view applies the bulk update, so lock it before
+        // queuing it again, behind the view's own writes.
+        let velocities = container.view_descriptor(nalfecs::type_descriptors!(<Velocity>));
+        let mut view = container.lock_view(&velocities);
+        for (_, velocity) in nalfecs::container_iter!(<Velocity>, &mut view) {
+            velocity.update_later(|velocity| velocity.0 *= 10);
+        }
+    }
+    container.update_all_later(&movement, |(_, mut position, _)| position.change().0 *= 100);
+    let mut view = container.lock_view(&both);
+    let (position, velocity) =
+        nalfecs::container_get!(<Position, Velocity>, &mut view, ball).unwrap();
+    // (1 + 2) * 100, and 2 * 10.
+    assert_eq!((position.0, velocity.0), (300, 20));
+}

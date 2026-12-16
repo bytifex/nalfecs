@@ -21,6 +21,7 @@ use crate::{
     ChangeTick, ComponentContainer, Mut, ObjectContainerIndex, ObjectIndex, OptionalRead,
     OptionalWrite, Read, TrackedIterMut, Write,
     component_list::AccessList,
+    inline_vec::InlineVec,
     writes::Panic,
 };
 
@@ -31,6 +32,17 @@ pub enum Slot<'a> {
     Mut(&'a mut dyn Any),
     Shared(&'a dyn Any),
     Empty,
+}
+
+impl Slot<'_> {
+    /// The same container, borrowed for a shorter time.
+    fn reborrow(&mut self) -> Slot<'_> {
+        match self {
+            Slot::Mut(container) => Slot::Mut(&mut **container),
+            Slot::Shared(container) => Slot::Shared(*container),
+            Slot::Empty => Slot::Empty,
+        }
+    }
 }
 
 /// The component containers of an object type, while queued operations are
@@ -279,7 +291,13 @@ where
         tick: ChangeTick,
         panic: &mut Panic,
     ) {
-        let Some(containers) = L::take(slots) else {
+        // Taken from a borrow of the slots, so that the operations applied
+        // after this one, in the same run, find them all again.
+        let mut borrowed: InlineVec<(TypeId, Slot<'_>), 8> = slots
+            .iter_mut()
+            .map(|(type_id, slot)| (*type_id, slot.reborrow()))
+            .collect();
+        let Some(containers) = L::take(borrowed.as_mut_slice()) else {
             return;
         };
         let run = catch_unwind(AssertUnwindSafe(|| {

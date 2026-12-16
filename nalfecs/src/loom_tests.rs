@@ -295,3 +295,255 @@ fn loom_ticks_follow_the_lock_order() {
         assert!(taken[0] < taken[1], "in lock order: {taken:?}");
     });
 }
+
+/// Queued writes that only write, applied holding the object positions for
+/// reading and only the components they write (see
+/// `PendingQueue::apply_writes`). Two components, each behind its own
+/// read-write lock, like the component locks; the object positions behind a
+/// third. Each write is a bulk update that turns a component's value `v`
+/// into `v * 10 + digit`, so the final value spells out the order the
+/// writes were applied in.
+mod writes_only {
+    use std::{any::TypeId, sync::Arc};
+
+    use loom::{
+        sync::{
+            RwLock,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
+
+    use crate::{
+        __private::{
+            ObjectPositions, PendingOperation, PendingQueue, QueueSummary, Token, component_bit,
+        },
+        ChangeTick, ObjectContainerIndex,
+        bulk::{BulkUpdate, ComponentSlots, Slot},
+        object_container_index::ContainerId,
+        writes::Panic,
+    };
+
+    /// The two components, as marker types: their `TypeId`s key the slots.
+    struct Position;
+    struct Velocity;
+
+    /// Appends `digit` to the value of the component `component`.
+    struct Append {
+        component: TypeId,
+        digit: i64,
+    }
+
+    impl BulkUpdate for Append {
+        fn apply(
+            &self,
+            _object_container_index: ObjectContainerIndex,
+            _positions: &ObjectPositions,
+            slots: &mut ComponentSlots<'_>,
+            _tick: ChangeTick,
+            _panic: &mut Panic,
+        ) {
+            for (type_id, slot) in slots.iter_mut() {
+                if *type_id == self.component
+                    && let Slot::Mut(value) = slot
+                {
+                    let value = value.downcast_mut::<i64>().expect("an i64 component");
+                    *value = *value * 10 + self.digit;
+                }
+            }
+        }
+    }
+
+    /// The slot of a component locked for writing, or not locked.
+    fn slot<'a>(guard: &'a mut Option<loom::sync::RwLockWriteGuard<'_, i64>>) -> Slot<'a> {
+        match guard {
+            Some(guard) => Slot::Mut(&mut **guard as &mut dyn std::any::Any),
+            None => Slot::Empty,
+        }
+    }
+
+    #[derive(Default)]
+    struct Model {
+        pending: PendingQueue<u32>,
+        objects: RwLock<()>,
+        position: RwLock<i64>,
+        velocity: RwLock<i64>,
+    }
+
+    const POSITION: u64 = component_bit(0);
+    const VELOCITY: u64 = component_bit(1);
+
+    impl Model {
+        /// Queues appending `digit` to the component with the bit `bit`.
+        fn queue(&self, bit: u64, digit: i64) {
+            let component = if bit == POSITION {
+                TypeId::of::<Position>()
+            } else {
+                TypeId::of::<Velocity>()
+            };
+            let index = ObjectContainerIndex {
+                container_id: ContainerId::unique(),
+                position: 0,
+            };
+            self.pending.commit(
+                &Token::new(),
+                [PendingOperation::Bulk(
+                    Arc::new(Append { component, digit }),
+                    index,
+                    bit,
+                    0,
+                )],
+            );
+        }
+
+        /// What the generated `apply_pending` does for a queue of writes:
+        /// one snapshot of what they change, the object positions for
+        /// reading, the written components for writing (in id order), then
+        /// the run of operations those locks cover. Gives up if `try_only`
+        /// and a lock is held.
+        fn apply(&self, try_only: bool) {
+            if self.pending.is_empty() {
+                return;
+            }
+            let plan = self.pending.summary();
+            assert!(!plan.structural, "these models only queue writes");
+            macro_rules! lock {
+                ($lock:expr, $how:ident, $try_how:ident) => {
+                    if try_only {
+                        match $lock.$try_how() {
+                            Ok(guard) => guard,
+                            Err(_) => return,
+                        }
+                    } else {
+                        $lock.$how().unwrap()
+                    }
+                };
+            }
+            let objects = lock!(self.objects, read, try_read);
+            let mut position = if plan.written & POSITION != 0 {
+                Some(lock!(self.position, write, try_write))
+            } else {
+                None
+            };
+            let mut velocity = if plan.written & VELOCITY != 0 {
+                Some(lock!(self.velocity, write, try_write))
+            } else {
+                None
+            };
+            let mut slots = [
+                (TypeId::of::<Position>(), slot(&mut position)),
+                (TypeId::of::<Velocity>(), slot(&mut velocity)),
+            ];
+            let positions = ObjectPositions::default();
+            drop(self.pending.apply_writes(
+                &Token::new(),
+                &positions,
+                &mut slots,
+                ChangeTick::START,
+                plan,
+                Vec::new(),
+            ));
+            drop(objects);
+        }
+
+        /// What a view does before it reads the component with the bit
+        /// `bit`: waits for the queued writes of it, applying them.
+        fn read(&self, bit: u64) -> i64 {
+            if self.pending.summary().blocks(bit) {
+                self.apply(false);
+            }
+            let _objects = self.objects.read().unwrap();
+            if bit == POSITION {
+                *self.position.read().unwrap()
+            } else {
+                *self.velocity.read().unwrap()
+            }
+        }
+    }
+
+    /// Writes of one component, queued in order, are applied in that order,
+    /// even by two threads trying to apply at the same time. Three threads
+    /// over four locks have too many interleavings to check them all in
+    /// reasonable time: loom checks every one with at most three preemptions,
+    /// which is where ordering bugs show up.
+    #[test]
+    fn loom_writes_of_a_component_keep_their_order_across_appliers() {
+        let mut builder = loom::model::Builder::new();
+        builder.preemption_bound = Some(3);
+        builder.check(|| {
+            let model = Arc::new(Model::default());
+            let appliers: Vec<_> = (0..2)
+                .map(|_| {
+                    let model = model.clone();
+                    thread::spawn(move || model.apply(true))
+                })
+                .collect();
+            model.queue(POSITION, 1);
+            model.queue(POSITION, 2);
+            for applier in appliers {
+                applier.join().unwrap();
+            }
+            model.apply(false);
+            assert!(model.pending.is_empty());
+            assert_eq!(*model.position.read().unwrap(), 12, "applied out of order");
+        });
+    }
+
+    /// A reader that starts after a write of what it reads was queued sees
+    /// it: whether it applies the write, or another thread is applying it
+    /// (then the summary no longer shows it, and the component's lock makes
+    /// the reader wait).
+    #[test]
+    fn loom_a_reader_sees_the_writes_queued_before_it() {
+        loom::model(|| {
+            let model = Arc::new(Model::default());
+            let queued = Arc::new(AtomicBool::new(false));
+            let writer = {
+                let (model, queued) = (model.clone(), queued.clone());
+                thread::spawn(move || {
+                    model.queue(POSITION, 5);
+                    queued.store(true, Ordering::Release);
+                    model.apply(true);
+                })
+            };
+            while !queued.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            assert_eq!(model.read(POSITION), 5, "the reader missed the write");
+            writer.join().unwrap();
+        });
+    }
+
+    /// While writes of one component are being taken and applied, writes of
+    /// another are queued: the summary never stops showing a write that is
+    /// still queued, so its readers still wait for it.
+    #[test]
+    fn loom_the_summary_never_hides_a_queued_write() {
+        loom::model(|| {
+            let model = Arc::new(Model::default());
+            model.queue(POSITION, 1);
+            let applier = {
+                let model = model.clone();
+                thread::spawn(move || model.apply(true))
+            };
+            let committer = {
+                let model = model.clone();
+                thread::spawn(move || model.queue(VELOCITY, 1))
+            };
+            applier.join().unwrap();
+            committer.join().unwrap();
+
+            let summary: QueueSummary = model.pending.summary();
+            let applied = |lock: &RwLock<i64>| *lock.read().unwrap() == 1;
+            assert!(
+                applied(&model.position) || summary.written & POSITION != 0,
+                "a queued position write is hidden"
+            );
+            assert!(
+                applied(&model.velocity) || summary.written & VELOCITY != 0,
+                "a queued velocity write is hidden"
+            );
+            assert_eq!(model.pending.is_empty(), summary.is_empty());
+        });
+    }
+}
