@@ -39,7 +39,7 @@ impl Item {
             .iter()
             .map(|(container_field_ident, field_ident, _field_type)| {
                 quote! {
-                    let #field_ident = self.#container_field_ident.write().remove(index.into())?;
+                    let #field_ident = self.#container_field_ident.write().__swap_remove(position);
                 }
             })
             .collect()
@@ -86,14 +86,14 @@ impl Item {
                 let type_id = Self::type_id_tokens(ty);
 
                 quote! {
-                    #index_literal => Some((
+                    #index_literal => (
                         #type_id,
                         if matches!(access_type, nalfecs::ComponentAccessType::Mutable) {
                             nalfecs::ComponentContainerGuard::mutable(&self.#container_field_ident)
                         } else {
                             nalfecs::ComponentContainerGuard::immutable(&self.#container_field_ident)
                         },
-                    )),
+                    ),
                 }
             })
             .collect()
@@ -167,7 +167,7 @@ impl Item {
         tokens.extend(quote! {
             #[derive(Default)]
             pub struct #container_name {
-                lock: nalfecs::parking_lot::RwLock<nalfecs::GenerationalSlotMap<()>>,
+                object_indices: nalfecs::parking_lot::RwLock<nalfecs::GenerationalSlotMap<()>>,
                 #container_field_definitions
             }
 
@@ -200,24 +200,35 @@ impl Item {
                     &self,
                     desc: &nalfecs::ComponentViewDescriptorForObjectContainer,
                 ) -> Option<nalfecs::ComponentViewIterator<'_>> {
-                    let _guard = self.lock.write();
-
                     if desc.object_container_type_id() != ::std::any::TypeId::of::<Self>() {
                         return None;
                     }
 
-                    let component_containers = desc
-                        .component_container_accesses()
-                        .iter()
-                        .map(|(component_container_id, access_type)| {
-                            match component_container_id {
-                                #iter_views_for_match_cases
-                                _ => None,
-                            }
-                        })
+                    // Lock order: the slot map first, then the component containers in
+                    // field order. `add` and `remove` follow the same order, and so does
+                    // every view whatever order its descriptor lists the components in.
+                    // `read_recursive` lets a thread that already holds a view open
+                    // another one while `add` or `remove` waits for the write lock.
+                    let object_indices = self.object_indices.read_recursive();
+
+                    let accesses = desc.component_container_accesses();
+                    let mut lock_order: ::std::vec::Vec<usize> = (0..accesses.len()).collect();
+                    lock_order.sort_by_key(|&access_index| accesses[access_index].0);
+
+                    let mut component_containers: ::std::vec::Vec<::std::option::Option<_>> =
+                        (0..accesses.len()).map(|_| None).collect();
+                    for access_index in lock_order {
+                        let (component_container_id, access_type) = &accesses[access_index];
+                        component_containers[access_index] = Some(match component_container_id {
+                            #iter_views_for_match_cases
+                            _ => return None,
+                        });
+                    }
+                    let component_containers = component_containers
+                        .into_iter()
                         .collect::<Option<_>>()?;
 
-                    Some(nalfecs::ComponentViewIterator::new(component_containers))
+                    Some(nalfecs::ComponentViewIterator::new(object_indices, component_containers))
                 }
             }
 
@@ -235,24 +246,26 @@ impl Item {
                 }
 
                 pub fn add(&self, object: #item_name) -> nalfecs::ObjectIndexInObjectContainer {
-                    let mut object_indices = self.lock.write();
+                    let mut object_indices = self.object_indices.write();
                     let object_index_in_object_container =
                         nalfecs::ObjectIndexInObjectContainer::from(object_indices.create_object(()));
 
                     #container_add_calls
 
-                    object_index_in_object_container.into()
+                    object_index_in_object_container
                 }
 
                 pub fn remove(
                     &self,
                     index: nalfecs::ObjectIndexInObjectContainer,
                 ) -> Option<#item_name> {
-                    let mut object_indices = self.lock.write();
+                    let mut object_indices = self.object_indices.write();
+
+                    // Every component container mirrors the slot map's swap-remove.
+                    let (position, ()) =
+                        object_indices.release_object_with_position(index.into())?;
 
                     #container_remove_calls
-
-                    object_indices.release_object(index.into())?;
 
                     Some(#item_name {
                         #object_builder_fields

@@ -21,7 +21,7 @@ impl Container {
             let object_container_index =
                 ObjectContainerIndex(object_containers.create_object(container));
 
-            // Keep the first container for a type to match previous first_index behavior.
+            // Keep the first container registered for a type; `add` uses it.
             object_container_indices_by_type
                 .entry(object_container_type)
                 .or_insert(object_container_index);

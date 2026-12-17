@@ -150,11 +150,11 @@ impl ToTokens for InputForIter {
     //                 "component length mismatch, component indices = (0, 2)"
     //             );
     //             container_0
-    //                 .iter_with_index()
+    //                 .iter()
     //                 .zip(container_1.iter_mut().zip(container_2.iter_mut()))
-    //                 .map(move |(component_0, (component_1, component_2))| {
-    //                     let (object_index_in_object_container, component_0) = component_0;
-    //                     let object_index = iter.object_index(object_index_in_object_container);
+    //                 .enumerate()
+    //                 .map(move |(position, (component_0, (component_1, component_2)))| {
+    //                     let object_index = iter.object_index_at(position);
     //                     (object_index, component_0, component_1, component_2)
     //                 })
     //         })
@@ -221,27 +221,9 @@ impl ToTokens for InputForIter {
                 let container_varname =
                     syn::Ident::new(&format!("container_{}", index), Span::call_site());
 
-                let container_iter_method = match (index, generic_type) {
-                    (0, AccessType::Immutable(_)) => {
-                        quote! {
-                            iter_with_index
-                        }
-                    }
-                    (0, AccessType::Mutable(_)) => {
-                        quote! {
-                            iter_mut_with_index
-                        }
-                    }
-                    (_, AccessType::Immutable(_)) => {
-                        quote! {
-                            iter
-                        }
-                    }
-                    (_, AccessType::Mutable(_)) => {
-                        quote! {
-                            iter_mut
-                        }
-                    }
+                let container_iter_method = match generic_type {
+                    AccessType::Immutable(_) => quote! { iter },
+                    AccessType::Mutable(_) => quote! { iter_mut },
                 };
 
                 quote! {
@@ -287,17 +269,12 @@ impl ToTokens for InputForIter {
             })
             .collect();
 
-        let first_component_name = component_varnames
-            .first()
-            .expect("at least one component has to be defined")
-            .clone();
-
         let last_component_name = component_varnames
             .last()
             .expect("at least one component has to be defined")
             .clone();
 
-        // .map(|(component_0, (component_1, component_2))| {
+        // .map(|(position, (component_0, (component_1, component_2)))| {
         let container_iter_zip_map_args: TokenStream2 = component_varnames
             .into_iter()
             .rev()
@@ -325,11 +302,12 @@ impl ToTokens for InputForIter {
 
                         #container_len_asserts
 
-                        #container_iter_zips.map(move |#container_iter_zip_map_args| {
-                            let (object_index_in_object_container, #first_component_name) = #first_component_name;
-                            let object_index = iter.object_index(object_index_in_object_container);
-                            (object_index, #component_enumeration)
-                        })
+                        #container_iter_zips
+                            .enumerate()
+                            .map(move |(position, #container_iter_zip_map_args)| {
+                                let object_index = iter.object_index_at(position);
+                                (object_index, #component_enumeration)
+                            })
                     })
                     .flatten()
             }
@@ -403,12 +381,12 @@ impl ToTokens for InputForGet {
                 match generic_type {
                     AccessType::Immutable(_) => {
                         quote! {
-                            #container_varname.get(component_index)?,
+                            #container_varname.get(position)?,
                         }
                     }
                     AccessType::Mutable(_) => {
                         quote! {
-                            #container_varname.get_mut(component_index)?,
+                            #container_varname.get_mut(position)?,
                         }
                     }
                 }
@@ -433,9 +411,8 @@ impl ToTokens for InputForGet {
 
                         #container_len_asserts
 
-                        let component_index = nalfecs::ComponentIndex::from(
-                            object_index.object_index_in_object_container(),
-                        );
+                        let position =
+                            iter.position_of(object_index.object_index_in_object_container())?;
 
                         Some((
                             #component_gets
@@ -504,11 +481,9 @@ impl ToTokens for InputForObjectContainerIter {
             .map(|(index, generic_type)| {
                 let container_varname =
                     syn::Ident::new(&format!("container_{}", index), Span::call_site());
-                let container_iter_method = match (index, generic_type) {
-                    (0, AccessType::Immutable(_)) => quote! { iter_with_index },
-                    (0, AccessType::Mutable(_)) => quote! { iter_mut_with_index },
-                    (_, AccessType::Immutable(_)) => quote! { iter },
-                    (_, AccessType::Mutable(_)) => quote! { iter_mut },
+                let container_iter_method = match generic_type {
+                    AccessType::Immutable(_) => quote! { iter },
+                    AccessType::Mutable(_) => quote! { iter_mut },
                 };
 
                 quote! { #container_varname.#container_iter_method() }
@@ -539,10 +514,6 @@ impl ToTokens for InputForObjectContainerIter {
             .iter()
             .map(|component_varname| quote! { #component_varname, })
             .collect();
-        let first_component_name = component_varnames
-            .first()
-            .expect("at least one component has to be defined")
-            .clone();
         let last_component_name = component_varnames
             .last()
             .expect("at least one component has to be defined")
@@ -575,7 +546,6 @@ impl ToTokens for InputForObjectContainerIter {
                         #container_len_asserts
 
                         #container_iter_zips.map(move |#container_iter_zip_map_args| {
-                            let (_, #first_component_name) = #first_component_name;
                             (#component_enumeration)
                         })
                     })

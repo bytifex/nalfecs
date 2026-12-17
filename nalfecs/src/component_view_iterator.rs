@@ -2,7 +2,10 @@ use std::any::Any;
 
 use parking_lot::RwLock;
 
-use crate::{ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
+use crate::{
+    ComponentContainer, GenerationalSlotMap, ObjectContainerIndex, ObjectIndex,
+    ObjectIndexInObjectContainer,
+};
 
 pub enum ComponentContainerGuard<'a> {
     Immutable(parking_lot::MappedRwLockReadGuard<'a, dyn Any>),
@@ -11,7 +14,11 @@ pub enum ComponentContainerGuard<'a> {
 
 impl<'a> ComponentContainerGuard<'a> {
     pub fn immutable<T: 'static>(rwlock: &'a RwLock<T>) -> Self {
-        let guard = parking_lot::RwLockReadGuard::map(rwlock.read(), |value| value as &dyn Any);
+        // `read_recursive` lets a thread that already reads this container open
+        // another read view of it even while a writer is queued; `read` would
+        // block behind the writer, which in turn waits for the first view.
+        let guard =
+            parking_lot::RwLockReadGuard::map(rwlock.read_recursive(), |value| value as &dyn Any);
         Self::Immutable(guard)
     }
 
@@ -56,13 +63,20 @@ impl<'a> ComponentContainerGuard<'a> {
 
 pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
+    /// The object container's slot map. Holding it keeps objects from being
+    /// added or removed while the view is alive.
+    object_indices: parking_lot::RwLockReadGuard<'a, GenerationalSlotMap<()>>,
     component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
 }
 
 impl<'a> ComponentViewIterator<'a> {
-    pub fn new(component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>) -> Self {
+    pub fn new(
+        object_indices: parking_lot::RwLockReadGuard<'a, GenerationalSlotMap<()>>,
+        component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
+    ) -> Self {
         Self {
             object_container_index: None,
+            object_indices,
             component_containers,
         }
     }
@@ -84,6 +98,37 @@ impl<'a> ComponentViewIterator<'a> {
         );
 
         ObjectIndex::new(object_container_index, object_index_in_object_container)
+    }
+
+    /// The number of objects in the view.
+    pub fn len(&self) -> usize {
+        self.object_indices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.object_indices.is_empty()
+    }
+
+    /// The index of the object whose components are at `position` in every
+    /// component container of the view.
+    #[track_caller]
+    pub fn object_index_at(&self, position: usize) -> ObjectIndex {
+        let object_index_in_object_container = self
+            .object_indices
+            .index_at(position)
+            .expect("position is out of range of the object container");
+
+        self.object_index(object_index_in_object_container.into())
+    }
+
+    /// The position of the object's components in every component container
+    /// of the view, if the object is alive.
+    pub fn position_of(
+        &self,
+        object_index_in_object_container: ObjectIndexInObjectContainer,
+    ) -> Option<usize> {
+        self.object_indices
+            .position_of(object_index_in_object_container.into())
     }
 
     #[track_caller]

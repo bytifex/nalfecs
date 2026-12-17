@@ -279,6 +279,80 @@ fn container_get_by_object_index() {
     assert!(removed.appearance.0.contains("|m2|"));
 }
 
+#[test]
+fn object_indices_follow_components_moved_by_removal() {
+    #[nalfecs::object(container_name = "RigidBoxContainer")]
+    struct RigidBox {
+        transform: component::Transform,
+        rigid_body: component::RigidBody,
+    }
+
+    let container = nalfecs::Container::new([
+        Box::new(RigidBoxContainer::new()) as Box<dyn nalfecs::ObjectContainer>
+    ]);
+
+    let object_indices: Vec<_> = (0..6)
+        .map(|i| {
+            container
+                .add(RigidBox {
+                    transform: component::Transform(format!("transform_{i}")),
+                    rigid_body: component::RigidBody(format!("rigid_body_{i}")),
+                })
+                .expect("expected matching object container")
+        })
+        .collect();
+
+    // Removing from the middle moves the last object's components into the gap.
+    for removed in [1, 3] {
+        let object = container
+            .remove::<RigidBox>(object_indices[removed])
+            .expect("expected to remove inserted object");
+        assert_eq!(object.transform.0, format!("transform_{removed}"));
+        assert_eq!(object.rigid_body.0, format!("rigid_body_{removed}"));
+    }
+    assert!(container.remove::<RigidBox>(object_indices[1]).is_none());
+
+    // The descriptor lists the components in the opposite of field order.
+    let view_desc = container.view_descriptor(&[
+        nalfecs::ComponentAccess::mutable::<component::RigidBody>(),
+        nalfecs::ComponentAccess::immutable::<component::Transform>(),
+    ]);
+
+    let mut seen = Vec::new();
+    for (object_index, rigid_body, transform) in nalfecs::container_iter!(
+        <mut component::RigidBody, component::Transform>,
+        container,
+        &view_desc,
+    ) {
+        let i = object_indices
+            .iter()
+            .position(|index| *index == object_index)
+            .expect("iteration yielded an unknown object index");
+        assert_eq!(transform.0, format!("transform_{i}"));
+        assert_eq!(rigid_body.0, format!("rigid_body_{i}"));
+        rigid_body.0.push_str("|seen|");
+        seen.push(i);
+    }
+    seen.sort();
+    assert_eq!(seen, [0, 2, 4, 5]);
+
+    for (i, object_index) in object_indices.iter().enumerate() {
+        let components = nalfecs::container_get!(
+            <mut component::RigidBody, component::Transform>,
+            container,
+            &view_desc,
+            *object_index,
+        );
+        if i == 1 || i == 3 {
+            assert!(components.is_none());
+        } else {
+            let (rigid_body, transform) = components.expect("expected live object");
+            assert_eq!(transform.0, format!("transform_{i}"));
+            assert_eq!(rigid_body.0, format!("rigid_body_{i}|seen|"));
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parallel_add_remove_through_container() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
