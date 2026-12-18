@@ -19,7 +19,7 @@
   ```
 
 * consider generating `Container` also
-  * remove `GenerationalSlotMap<Arc<dyn ContainerType>>` from it and generate fields for each 
+  * remove `DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>` from it and generate fields for each 
   * this may eliminate the possibility of dynamic container adding and removing
 
 * choose archetype or object

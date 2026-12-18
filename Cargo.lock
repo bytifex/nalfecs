@@ -9,6 +9,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "bytifex-utils"
+version = "0.1.0"
+source = "git+https://github.com/bytifex/bytifex-utils.git#a502a3bf9f606d0343bf482df57f8ec0f1e77ace"
+dependencies = [
+ "or-die",
+ "parking_lot",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -114,12 +123,19 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "nalfecs"
 version = "0.1.0"
 dependencies = [
+ "bytifex-utils",
  "macros",
  "parking_lot",
  "rand",
  "tokio",
  "trybuild",
 ]
+
+[[package]]
+name = "or-die"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "279fa18e74b6791239b3b577d6543e391a4311bfbc6c05953dbeaea543aee063"
 
 [[package]]
 name = "parking_lot"

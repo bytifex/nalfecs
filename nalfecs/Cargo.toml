@@ -9,6 +9,7 @@ keywords = ["soa", "structure-of-arrays", "game"]
 
 [dependencies]
 parking_lot.workspace = true
+bytifex-utils.workspace = true
 
 macros = { path = "../macros" }
 

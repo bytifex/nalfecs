@@ -167,7 +167,12 @@ impl Item {
         tokens.extend(quote! {
             #[derive(Default)]
             pub struct #container_name {
-                object_indices: nalfecs::parking_lot::RecursiveRwLock<nalfecs::GenerationalSlotMap<()>>,
+                object_indices: nalfecs::parking_lot::RecursiveRwLock<
+                    nalfecs::bytifex_utils::containers::dense_slot_map::DenseSlotMap<
+                        (),
+                        nalfecs::ObjectIndexInObjectContainer,
+                    >,
+                >,
                 #container_field_definitions
             }
 
@@ -248,8 +253,7 @@ impl Item {
 
                 pub fn add(&self, object: #item_name) -> nalfecs::ObjectIndexInObjectContainer {
                     let mut object_indices = self.object_indices.write();
-                    let object_index_in_object_container =
-                        nalfecs::ObjectIndexInObjectContainer::from(object_indices.create_object(()));
+                    let object_index_in_object_container = object_indices.insert(());
 
                     #container_add_calls
 
@@ -264,7 +268,7 @@ impl Item {
 
                     // Every component container mirrors the slot map's swap-remove.
                     let (position, ()) =
-                        object_indices.release_object_with_position(index.into())?;
+                        object_indices.remove_with_position(index)?;
 
                     #container_remove_calls
 

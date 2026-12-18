@@ -1,25 +1,26 @@
 use std::{any::TypeId, collections::HashMap, sync::Arc};
 
+use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
+
 use crate::{
-    ComponentAccess, ComponentViewDescriptor, ComponentViewIterator, GenerationalSlotMap, Object,
-    ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
+    ComponentAccess, ComponentViewDescriptor, ComponentViewIterator, Object, ObjectContainer,
+    ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
 };
 
 #[derive(Clone)]
 pub struct Container {
-    object_containers: Arc<GenerationalSlotMap<Box<dyn ObjectContainer>>>,
+    object_containers: Arc<DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>>,
     object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
 }
 
 impl Container {
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
-        let mut object_containers = GenerationalSlotMap::default();
+        let mut object_containers = DenseSlotMap::default();
         let mut object_container_indices_by_type = HashMap::new();
 
         for container in containers {
             let object_container_type = container.as_any().type_id();
-            let object_container_index =
-                ObjectContainerIndex(object_containers.create_object(container));
+            let object_container_index = object_containers.insert(container);
 
             // Keep the first container registered for a type; `add` uses it.
             object_container_indices_by_type
@@ -41,7 +42,7 @@ impl Container {
         let object_container_index = self
             .object_container_indices_by_type
             .get(&TypeId::of::<T::Container>())?;
-        let container = self.object_containers.get_ref(object_container_index.0)?;
+        let container = self.object_containers.get(*object_container_index)?;
         container.as_any().downcast_ref()
     }
 
@@ -51,12 +52,9 @@ impl Container {
     ) -> ComponentViewDescriptor {
         let view_descriptors = self
             .object_containers
-            .iter()
+            .iter_with_index()
             .filter_map(|(index, container)| {
-                Some((
-                    ObjectContainerIndex(index),
-                    container.view_descriptor(component_accesses)?,
-                ))
+                Some((index, container.view_descriptor(component_accesses)?))
             })
             .collect();
 
@@ -71,7 +69,7 @@ impl Container {
             .view_descriptors
             .iter()
             .filter_map(|(container_index, view_desc)| {
-                let container = self.object_containers.get_ref(container_index.0)?;
+                let container = self.object_containers.get(*container_index)?;
                 container
                     .iter_views_for(view_desc)
                     .map(|iter| iter.with_object_container_index(*container_index))
@@ -85,7 +83,7 @@ impl Container {
     ) -> Option<ComponentViewIterator<'a>> {
         for (container_index, view_desc_for_container) in &view_desc.view_descriptors {
             if *container_index == object_index.object_container_index {
-                let container = self.object_containers.get_ref(container_index.0)?;
+                let container = self.object_containers.get(*container_index)?;
                 return container
                     .iter_views_for(view_desc_for_container)
                     .map(|iter| iter.with_object_container_index(*container_index));
@@ -130,7 +128,7 @@ impl Container {
         let object_container_index = *self
             .object_container_indices_by_type
             .get(&TypeId::of::<T::Container>())?;
-        let container = self.object_containers.get_ref(object_container_index.0)?;
+        let container = self.object_containers.get(object_container_index)?;
         let typed_container = container.as_any().downcast_ref::<T::Container>()?;
 
         let object_in_object_container = typed_container.add_object(object);
@@ -146,9 +144,7 @@ impl Container {
         T: Object + 'static,
         T::Container: ObjectContainerFor<T>,
     {
-        let container = self
-            .object_containers
-            .get_ref(index.object_container_index.0)?;
+        let container = self.object_containers.get(index.object_container_index)?;
         let typed_container = container.as_any().downcast_ref::<T::Container>()?;
         typed_container.remove_object(index.object_index_in_object_container)
     }

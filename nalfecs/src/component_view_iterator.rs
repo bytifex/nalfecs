@@ -1,11 +1,9 @@
 use std::any::Any;
 
+use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 use parking_lot::RecursiveRwLock;
 
-use crate::{
-    ComponentContainer, GenerationalSlotMap, ObjectContainerIndex, ObjectIndex,
-    ObjectIndexInObjectContainer,
-};
+use crate::{ComponentContainer, ObjectContainerIndex, ObjectIndex, ObjectIndexInObjectContainer};
 
 pub enum ComponentContainerGuard<'a> {
     Immutable(parking_lot::MappedRecursiveRwLockReadGuard<'a, dyn Any>),
@@ -23,8 +21,9 @@ impl<'a> ComponentContainerGuard<'a> {
     }
 
     pub fn mutable<T: 'static>(rwlock: &'a RecursiveRwLock<T>) -> Self {
-        let guard =
-            parking_lot::RecursiveRwLockWriteGuard::map(rwlock.write(), |value| value as &mut dyn Any);
+        let guard = parking_lot::RecursiveRwLockWriteGuard::map(rwlock.write(), |value| {
+            value as &mut dyn Any
+        });
         Self::Mutable(guard)
     }
 
@@ -65,13 +64,17 @@ pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
     /// The object container's slot map. Holding it keeps objects from being
     /// added or removed while the view is alive.
-    object_indices: parking_lot::RecursiveRwLockReadGuard<'a, GenerationalSlotMap<()>>,
+    object_indices:
+        parking_lot::RecursiveRwLockReadGuard<'a, DenseSlotMap<(), ObjectIndexInObjectContainer>>,
     component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
 }
 
 impl<'a> ComponentViewIterator<'a> {
     pub fn new(
-        object_indices: parking_lot::RecursiveRwLockReadGuard<'a, GenerationalSlotMap<()>>,
+        object_indices: parking_lot::RecursiveRwLockReadGuard<
+            'a,
+            DenseSlotMap<(), ObjectIndexInObjectContainer>,
+        >,
         component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
     ) -> Self {
         Self {
@@ -118,7 +121,7 @@ impl<'a> ComponentViewIterator<'a> {
             .index_at(position)
             .expect("position is out of range of the object container");
 
-        self.object_index(object_index_in_object_container.into())
+        self.object_index(object_index_in_object_container)
     }
 
     /// The position of the object's components in every component container
@@ -128,7 +131,7 @@ impl<'a> ComponentViewIterator<'a> {
         object_index_in_object_container: ObjectIndexInObjectContainer,
     ) -> Option<usize> {
         self.object_indices
-            .position_of(object_index_in_object_container.into())
+            .position_of(object_index_in_object_container)
     }
 
     #[track_caller]
