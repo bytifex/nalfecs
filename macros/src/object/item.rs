@@ -167,7 +167,7 @@ impl Item {
         tokens.extend(quote! {
             #[derive(Default)]
             pub struct #container_name {
-                object_indices: nalfecs::parking_lot::RwLock<nalfecs::GenerationalSlotMap<()>>,
+                object_indices: nalfecs::parking_lot::RecursiveRwLock<nalfecs::GenerationalSlotMap<()>>,
                 #container_field_definitions
             }
 
@@ -207,9 +207,10 @@ impl Item {
                     // Lock order: the slot map first, then the component containers in
                     // field order. `add` and `remove` follow the same order, and so does
                     // every view whatever order its descriptor lists the components in.
-                    // `read_recursive` lets a thread that already holds a view open
-                    // another one while `add` or `remove` waits for the write lock.
-                    let object_indices = self.object_indices.read_recursive();
+                    // The slot map is a `RecursiveRwLock`, so a thread that already holds
+                    // a view can open another one while `add` or `remove` waits for the
+                    // write lock.
+                    let object_indices = self.object_indices.read();
 
                     let accesses = desc.component_container_accesses();
                     let mut lock_order: ::std::vec::Vec<usize> = (0..accesses.len()).collect();

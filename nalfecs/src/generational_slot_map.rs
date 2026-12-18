@@ -280,7 +280,10 @@ mod tests {
             .infallible()
             .0;
 
-        for (i, index) in [index0, index1, index2, index3, index4].into_iter().enumerate() {
+        for (i, index) in [index0, index1, index2, index3, index4]
+            .into_iter()
+            .enumerate()
+        {
             assert_eq!(
                 index,
                 GenerationalSlotMapIndex {
@@ -384,7 +387,11 @@ mod tests {
 
         assert_eq!(slot_map.release_object(index1), Some("item1".to_string()));
         assert!(slot_map.release_object(index1).is_none());
-        assert!(slot_map.release_object(GenerationalSlotMapIndex::invalid()).is_none());
+        assert!(
+            slot_map
+                .release_object(GenerationalSlotMapIndex::invalid())
+                .is_none()
+        );
 
         // A stale handle must not release the object that reused its slot.
         let index2 = slot_map.create_object("item2".to_string());
@@ -461,9 +468,18 @@ mod tests {
             assert_eq!(*item, format!("item{i}"));
         }
 
-        assert_eq!(slot_map.release_object(indices[1]), Some("item1".to_string()));
-        assert_eq!(slot_map.release_object(indices[3]), Some("item3".to_string()));
-        assert_eq!(slot_map.release_object(indices[4]), Some("item4".to_string()));
+        assert_eq!(
+            slot_map.release_object(indices[1]),
+            Some("item1".to_string())
+        );
+        assert_eq!(
+            slot_map.release_object(indices[3]),
+            Some("item3".to_string())
+        );
+        assert_eq!(
+            slot_map.release_object(indices[4]),
+            Some("item4".to_string())
+        );
 
         let items: Vec<_> = slot_map.iter().collect();
         assert_eq!(
@@ -483,9 +499,18 @@ mod tests {
             .map(|i| slot_map.create_object(format!("item{i}")))
             .collect();
 
-        assert_eq!(slot_map.release_object(indices[1]), Some("item1".to_string()));
-        assert_eq!(slot_map.release_object(indices[3]), Some("item3".to_string()));
-        assert_eq!(slot_map.release_object(indices[4]), Some("item4".to_string()));
+        assert_eq!(
+            slot_map.release_object(indices[1]),
+            Some("item1".to_string())
+        );
+        assert_eq!(
+            slot_map.release_object(indices[3]),
+            Some("item3".to_string())
+        );
+        assert_eq!(
+            slot_map.release_object(indices[4]),
+            Some("item4".to_string())
+        );
 
         let mut counter = 0;
         for (index, item) in slot_map.iter_mut() {

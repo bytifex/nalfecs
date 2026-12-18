@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use parking_lot::RwLock;
+use parking_lot::RecursiveRwLock;
 
 use crate::{
     ComponentContainer, GenerationalSlotMap, ObjectContainerIndex, ObjectIndex,
@@ -8,23 +8,23 @@ use crate::{
 };
 
 pub enum ComponentContainerGuard<'a> {
-    Immutable(parking_lot::MappedRwLockReadGuard<'a, dyn Any>),
-    Mutable(parking_lot::MappedRwLockWriteGuard<'a, dyn Any>),
+    Immutable(parking_lot::MappedRecursiveRwLockReadGuard<'a, dyn Any>),
+    Mutable(parking_lot::MappedRecursiveRwLockWriteGuard<'a, dyn Any>),
 }
 
 impl<'a> ComponentContainerGuard<'a> {
-    pub fn immutable<T: 'static>(rwlock: &'a RwLock<T>) -> Self {
-        // `read_recursive` lets a thread that already reads this container open
-        // another read view of it even while a writer is queued; `read` would
-        // block behind the writer, which in turn waits for the first view.
+    pub fn immutable<T: 'static>(rwlock: &'a RecursiveRwLock<T>) -> Self {
+        // A `RecursiveRwLock` lets a thread that already reads this container open
+        // another read view of it even while a writer is queued; a plain `RwLock`
+        // would block behind the writer, which in turn waits for the first view.
         let guard =
-            parking_lot::RwLockReadGuard::map(rwlock.read_recursive(), |value| value as &dyn Any);
+            parking_lot::RecursiveRwLockReadGuard::map(rwlock.read(), |value| value as &dyn Any);
         Self::Immutable(guard)
     }
 
-    pub fn mutable<T: 'static>(rwlock: &'a RwLock<T>) -> Self {
+    pub fn mutable<T: 'static>(rwlock: &'a RecursiveRwLock<T>) -> Self {
         let guard =
-            parking_lot::RwLockWriteGuard::map(rwlock.write(), |value| value as &mut dyn Any);
+            parking_lot::RecursiveRwLockWriteGuard::map(rwlock.write(), |value| value as &mut dyn Any);
         Self::Mutable(guard)
     }
 
@@ -65,13 +65,13 @@ pub struct ComponentViewIterator<'a> {
     object_container_index: Option<ObjectContainerIndex>,
     /// The object container's slot map. Holding it keeps objects from being
     /// added or removed while the view is alive.
-    object_indices: parking_lot::RwLockReadGuard<'a, GenerationalSlotMap<()>>,
+    object_indices: parking_lot::RecursiveRwLockReadGuard<'a, GenerationalSlotMap<()>>,
     component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
 }
 
 impl<'a> ComponentViewIterator<'a> {
     pub fn new(
-        object_indices: parking_lot::RwLockReadGuard<'a, GenerationalSlotMap<()>>,
+        object_indices: parking_lot::RecursiveRwLockReadGuard<'a, GenerationalSlotMap<()>>,
         component_containers: Vec<(std::any::TypeId, ComponentContainerGuard<'a>)>,
     ) -> Self {
         Self {
