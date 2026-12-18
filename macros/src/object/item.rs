@@ -34,12 +34,23 @@ impl Item {
         }
     }
 
+    /// The local of the generated `remove` that holds the removed component of a field.
+    ///
+    /// A local named after the field itself would shadow the other locals of `remove`, e.g.
+    /// `position` for a field called `position`.
+    fn removed_component_ident(field_ident: &syn::Ident) -> syn::Ident {
+        quote::format_ident!("__nalfecs_removed_{}", field_ident)
+    }
+
     fn container_remove_calls(container_fields: &[ContainerField<'_>]) -> proc_macro2::TokenStream {
         container_fields
             .iter()
             .map(|(container_field_ident, field_ident, _field_type)| {
+                let removed_component_ident = Self::removed_component_ident(field_ident);
+
                 quote! {
-                    let #field_ident = self.#container_field_ident.write().__swap_remove(position);
+                    let #removed_component_ident =
+                        self.#container_field_ident.write().__swap_remove(position);
                 }
             })
             .collect()
@@ -49,8 +60,10 @@ impl Item {
         container_fields
             .iter()
             .map(|(_container_field_ident, field_ident, _field_type)| {
+                let removed_component_ident = Self::removed_component_ident(field_ident);
+
                 quote! {
-                    #field_ident,
+                    #field_ident: #removed_component_ident,
                 }
             })
             .collect()

@@ -151,6 +151,42 @@ fn add_remove_through_container() {
 }
 
 #[test]
+fn field_names_used_by_generated_code() {
+    // Each field has a name that the generated `add` or `remove` also uses for a local.
+    #[nalfecs::object(container_name = "NamedContainer")]
+    #[derive(Debug, PartialEq)]
+    struct Named {
+        position: usize,
+        index: u8,
+        object: u16,
+        object_indices: u32,
+        component_container: u64,
+        object_index_in_object_container: i8,
+    }
+
+    fn named(seed: u8) -> Named {
+        Named {
+            // Far out of range as a position in the component containers.
+            position: 1000 + usize::from(seed),
+            index: seed,
+            object: u16::from(seed),
+            object_indices: u32::from(seed),
+            component_container: u64::from(seed),
+            object_index_in_object_container: seed as i8,
+        }
+    }
+
+    let container = NamedContainer::new();
+    let indices = [1, 2, 3].map(|seed| container.add(named(seed)));
+
+    // Removing the first object moves the last one into its place.
+    assert_eq!(container.remove(indices[0]), Some(named(1)));
+    assert_eq!(container.remove(indices[2]), Some(named(3)));
+    assert_eq!(container.remove(indices[1]), Some(named(2)));
+    assert_eq!(container.remove(indices[1]), None);
+}
+
+#[test]
 fn get_object_container_by_type() {
     #[nalfecs::object(container_name = "RigidBoxContainer")]
     struct RigidBox {
