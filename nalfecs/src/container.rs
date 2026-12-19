@@ -6,6 +6,7 @@ use crate::{
     ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
     Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex, View,
     ViewDescriptor, WouldBlock,
+    bulk_update::BulkUpdate,
     gate::Gate,
     pending::{PendingQueue, RemoveObject},
     view::WhenLocked,
@@ -228,6 +229,34 @@ impl Container {
     /// not specified, except that [`apply_pending`](Self::apply_pending) applies them.
     pub fn remove_later(&self, index: ObjectIndex) {
         self.pending.push(RemoveObject { index });
+    }
+
+    /// Queues `update` for every object that `descriptor` covers, with the object's components
+    /// for writing.
+    ///
+    /// It is called for the objects that exist when the queue is applied. `update` runs while
+    /// their object type is locked for writing, so taking a view in it panics.
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container, or if its list names a component type
+    /// twice.
+    #[track_caller]
+    pub fn bulk_update_later<L, F>(&self, descriptor: &ViewDescriptor<L>, update: F)
+    where
+        L: ComponentList,
+        F: for<'m> FnMut(ObjectIndex, L::Muts<'m>) + Send + 'static,
+    {
+        assert!(
+            Arc::ptr_eq(&self.object_containers, &descriptor.object_containers),
+            "the view descriptor was created by another container"
+        );
+
+        // Without an object type there is no object to call `update` for.
+        if !descriptor.parts.is_empty() {
+            self.pending
+                .push(BulkUpdate::<L, F>::new(&descriptor.parts, update));
+        }
     }
 
     /// Applies the operations queued before the call, in the order they were queued, and waits

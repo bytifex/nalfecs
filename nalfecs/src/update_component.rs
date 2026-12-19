@@ -32,12 +32,17 @@ impl<C, F> UpdateComponent<C, F> {
 }
 
 impl<C: 'static, F: FnOnce(&mut C) + Send> PendingOperation for UpdateComponent<C, F> {
-    fn object_container_index(&self) -> ObjectContainerIndex {
+    fn object_container_count(&self) -> usize {
+        1
+    }
+
+    fn object_container_index(&self, _n: usize) -> ObjectContainerIndex {
         self.index.object_container_index
     }
 
     fn apply(
         &mut self,
+        _n: usize,
         object_container: &dyn ObjectContainer,
         object_indices: &mut ObjectIndices,
     ) {

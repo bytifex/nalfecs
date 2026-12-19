@@ -8,13 +8,23 @@ use crate::{
     would_block::WouldBlock,
 };
 
-/// A change to the objects of one object container, to be applied later.
+/// A change to the objects of one or more object containers, to be applied later.
 pub(crate) trait PendingOperation: Send {
-    fn object_container_index(&self) -> ObjectContainerIndex;
+    /// The number of object containers whose objects the operation changes.
+    fn object_container_count(&self) -> usize;
 
-    /// Applies the change. `object_indices` are the object indices of `object_container`, which
-    /// the caller holds locked for writing.
-    fn apply(&mut self, object_container: &dyn ObjectContainer, object_indices: &mut ObjectIndices);
+    /// The `n`th of the object containers whose objects the operation changes.
+    fn object_container_index(&self, n: usize) -> ObjectContainerIndex;
+
+    /// Applies the change to the objects of the `n`th object container, which is
+    /// `object_container`. `object_indices` are its object indices, which the caller holds
+    /// locked for writing.
+    fn apply(
+        &mut self,
+        n: usize,
+        object_container: &dyn ObjectContainer,
+        object_indices: &mut ObjectIndices,
+    );
 }
 
 /// Removes an object, if it exists.
@@ -23,12 +33,17 @@ pub(crate) struct RemoveObject {
 }
 
 impl PendingOperation for RemoveObject {
-    fn object_container_index(&self) -> ObjectContainerIndex {
+    fn object_container_count(&self) -> usize {
+        1
+    }
+
+    fn object_container_index(&self, _n: usize) -> ObjectContainerIndex {
         self.index.object_container_index
     }
 
     fn apply(
         &mut self,
+        _n: usize,
         object_container: &dyn ObjectContainer,
         object_indices: &mut ObjectIndices,
     ) {
@@ -146,8 +161,10 @@ enum WhenBusy<'a> {
 #[derive(Default)]
 struct Batch {
     operations: DynVec<dyn PendingOperation>,
-    /// The number of operations at the front of `operations` that are applied already.
+    /// The number of operations at the front of `operations` that are applied entirely.
     applied: usize,
+    /// The number of object containers that the operation behind those is applied to already.
+    applied_object_containers: usize,
 }
 
 impl Batch {
@@ -163,31 +180,38 @@ impl Batch {
         let Self {
             operations,
             applied,
+            applied_object_containers,
         } = self;
         let mut locked: Option<LockedObjectContainer<'_>> = None;
 
         for operation in operations.iter_mut().skip(*applied) {
-            let index = operation.object_container_index();
+            while *applied_object_containers < operation.object_container_count() {
+                let n = *applied_object_containers;
+                let index = operation.object_container_index(n);
 
-            if locked.as_ref().is_none_or(|locked| locked.index != index) {
-                if let Some(previous) = locked.take() {
-                    previous.release();
+                if locked.as_ref().is_none_or(|locked| locked.index != index) {
+                    if let Some(previous) = locked.take() {
+                        previous.release();
+                    }
+                    // An index of another container may name no object container of this one.
+                    if let Some(object_container) = object_containers.get(index) {
+                        locked = Some(LockedObjectContainer {
+                            index,
+                            object_container: object_container.as_ref(),
+                            object_indices: write(object_container.object_indices(), when_busy)?,
+                        });
+                    }
                 }
-                // An index of another container may name no object container of this one.
-                if let Some(object_container) = object_containers.get(index) {
-                    locked = Some(LockedObjectContainer {
-                        index,
-                        object_container: object_container.as_ref(),
-                        object_indices: write(object_container.object_indices(), when_busy)?,
-                    });
+
+                // Counted first, so that a change that panics is not applied again.
+                *applied_object_containers += 1;
+                if let Some(locked) = &mut locked {
+                    operation.apply(n, locked.object_container, &mut locked.object_indices);
                 }
             }
 
-            // Counted first, so that an operation that panics is not applied again.
             *applied += 1;
-            if let Some(locked) = &mut locked {
-                operation.apply(locked.object_container, &mut locked.object_indices);
-            }
+            *applied_object_containers = 0;
         }
 
         // The operations are dropped without a lock held.

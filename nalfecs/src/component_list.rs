@@ -4,7 +4,8 @@ use std::{
 };
 
 use crate::{
-    ComponentContainer, ComponentContainerId, ComponentRef, component_ref::ComponentSource,
+    ComponentContainer, ComponentContainerId, ComponentMut, ComponentRef,
+    component_ref::ComponentSource,
 };
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
@@ -30,14 +31,22 @@ impl<L> Default for ComponentTypes<L> {
 /// component type `Head` followed by the list `Tail`.
 ///
 /// [`component_types!`](crate::component_types) builds such a list, and
-/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs).
+/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs) and
+/// [`Muts`](Self::Muts).
 pub trait ComponentList: sealed::Sealed + 'static {
-    /// The components of one object, nested like the list.
+    /// The components of one object for reading, nested like the list.
     type Refs<'v>;
+
+    /// The components of one object for writing, nested like the list.
+    type Muts<'m>;
 
     /// The components of every object of one object container, nested like the list.
     #[doc(hidden)]
     type Slices<'v>: Copy;
+
+    /// Like [`Slices`](Self::Slices), for writing.
+    #[doc(hidden)]
+    type SlicesMut<'m>;
 
     /// Calls `visit` with each component type of the list, in list order.
     #[doc(hidden)]
@@ -60,11 +69,24 @@ pub trait ComponentList: sealed::Sealed + 'static {
         position: usize,
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>>;
+
+    /// Takes one `ComponentContainer` per component type from `component_containers`, in list
+    /// order. Returns `None` if one is missing or stores another component type.
+    #[doc(hidden)]
+    fn slices_mut<'m>(
+        component_containers: &mut impl Iterator<Item = &'m mut dyn Any>,
+    ) -> Option<Self::SlicesMut<'m>>;
+
+    /// The components at `position` of each slice, or `None` if a slice is shorter than that.
+    #[doc(hidden)]
+    fn muts<'s>(slices: &'s mut Self::SlicesMut<'_>, position: usize) -> Option<Self::Muts<'s>>;
 }
 
 impl ComponentList for () {
     type Refs<'v> = ();
+    type Muts<'m> = ();
     type Slices<'v> = ();
+    type SlicesMut<'m> = ();
 
     fn component_types(_visit: &mut impl FnMut(TypeId)) {}
 
@@ -81,11 +103,23 @@ impl ComponentList for () {
     ) -> Option<Self::Refs<'v>> {
         Some(())
     }
+
+    fn slices_mut<'m>(
+        _component_containers: &mut impl Iterator<Item = &'m mut dyn Any>,
+    ) -> Option<Self::SlicesMut<'m>> {
+        Some(())
+    }
+
+    fn muts<'s>(_slices: &'s mut Self::SlicesMut<'_>, _position: usize) -> Option<Self::Muts<'s>> {
+        Some(())
+    }
 }
 
 impl<Head: 'static, Tail: ComponentList> ComponentList for (Head, Tail) {
     type Refs<'v> = (ComponentRef<'v, Head>, Tail::Refs<'v>);
+    type Muts<'m> = (ComponentMut<'m, Head>, Tail::Muts<'m>);
     type Slices<'v> = ((&'v [Head], ComponentContainerId), Tail::Slices<'v>);
+    type SlicesMut<'m> = (&'m mut [Head], Tail::SlicesMut<'m>);
 
     fn component_types(visit: &mut impl FnMut(TypeId)) {
         visit(TypeId::of::<Head>());
@@ -111,6 +145,27 @@ impl<Head: 'static, Tail: ComponentList> ComponentList for (Head, Tail) {
         Some((
             ComponentRef::new(head.get(position)?, source, position, id),
             Tail::refs(tail, position, source)?,
+        ))
+    }
+
+    fn slices_mut<'m>(
+        component_containers: &mut impl Iterator<Item = &'m mut dyn Any>,
+    ) -> Option<Self::SlicesMut<'m>> {
+        let head = component_containers
+            .next()?
+            .downcast_mut::<ComponentContainer<Head>>()?
+            .as_mut_slice();
+
+        Some((head, Tail::slices_mut(component_containers)?))
+    }
+
+    fn muts<'s>(
+        (head, tail): &'s mut Self::SlicesMut<'_>,
+        position: usize,
+    ) -> Option<Self::Muts<'s>> {
+        Some((
+            ComponentMut::new(head.get_mut(position)?),
+            Tail::muts(tail, position)?,
         ))
     }
 }

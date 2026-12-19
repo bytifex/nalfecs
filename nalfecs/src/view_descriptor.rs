@@ -56,6 +56,15 @@ pub(crate) struct ViewDescriptorPart {
 }
 
 impl ViewDescriptorPart {
+    /// The component containers of the list's component types, in list order.
+    pub(crate) fn component_container_ids_of_list_items(
+        &self,
+    ) -> impl Iterator<Item = ComponentContainerId> {
+        self.positions_of_list_items
+            .iter()
+            .map(|position| self.component_container_ids[*position])
+    }
+
     /// Returns `None` if `object_container` lacks one of `component_types`.
     fn new(
         object_container_index: ObjectContainerIndex,
