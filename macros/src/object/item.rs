@@ -147,6 +147,29 @@ impl Item {
             .collect()
     }
 
+    /// A statement that takes the components at `position` out of every component container.
+    ///
+    /// The components are dropped only after all of them are taken out, so that a `Drop` that
+    /// panics leaves the component containers in step with each other.
+    fn swap_remove_components(container_fields: &[ContainerField<'_>]) -> proc_macro2::TokenStream {
+        if container_fields.is_empty() {
+            return proc_macro2::TokenStream::new();
+        }
+
+        let removed_components: proc_macro2::TokenStream = container_fields
+            .iter()
+            .map(|(container_field_ident, _field_ident, _ty)| {
+                quote! {
+                    self.#container_field_ident.write().__swap_remove(position),
+                }
+            })
+            .collect();
+
+        quote! {
+            let _removed_components = (#removed_components);
+        }
+    }
+
     fn semantic_duplicate_component_type_check(
         container_fields: &[ContainerField<'_>],
     ) -> proc_macro2::TokenStream {
@@ -207,6 +230,7 @@ impl Item {
         let component_container_id_checks = Self::component_container_id_checks(&container_fields);
         let component_container_match_cases =
             Self::component_container_match_cases(&container_fields);
+        let swap_remove_components = Self::swap_remove_components(&container_fields);
         let semantic_duplicate_component_type_check =
             Self::semantic_duplicate_component_type_check(&container_fields);
 
@@ -317,6 +341,23 @@ impl Item {
                         #component_container_match_cases
                         _ => ::std::option::Option::None,
                     }
+                }
+
+                fn remove_locked(
+                    &self,
+                    object_indices: &mut ::nalfecs::bytifex_utils::containers::dense_slot_map::DenseSlotMap<
+                        (),
+                        ::nalfecs::ObjectIndexInObjectContainer,
+                    >,
+                    index: ::nalfecs::ObjectIndexInObjectContainer,
+                ) {
+                    let ::std::option::Option::Some((position, ())) =
+                        object_indices.remove_with_position(index)
+                    else {
+                        return;
+                    };
+
+                    #swap_remove_components
                 }
             }
 

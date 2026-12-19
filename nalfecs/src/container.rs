@@ -5,7 +5,9 @@ use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 use crate::{
     ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
     Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex, View,
-    ViewDescriptor, WouldBlock, view::WhenLocked,
+    ViewDescriptor, WouldBlock,
+    pending::{PendingQueue, RemoveObject},
+    view::WhenLocked,
 };
 
 pub(crate) type ObjectContainers = DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>;
@@ -54,6 +56,7 @@ impl<L: ComponentList> ViewDescriptorSource for ComponentTypes<L> {
 pub struct Container {
     object_containers: Arc<DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>>,
     object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
+    pending: Arc<PendingQueue>,
 }
 
 impl Container {
@@ -74,6 +77,7 @@ impl Container {
         Container {
             object_containers: Arc::new(object_containers),
             object_container_indices_by_type: Arc::new(object_container_indices_by_type),
+            pending: Arc::default(),
         }
     }
 
@@ -206,6 +210,37 @@ impl Container {
             object_container_index,
             object_in_object_container,
         ))
+    }
+
+    /// Queues the removal of an object. An object that doesn't exist when the removal is
+    /// applied is left out.
+    pub fn remove_later(&self, index: ObjectIndex) {
+        self.pending.push(RemoveObject { index });
+    }
+
+    /// Applies the operations queued before the call, in the order they were queued, and waits
+    /// for locks if it has to.
+    ///
+    /// # Panics
+    ///
+    /// If the current thread holds a view, or is applying queued operations already.
+    #[track_caller]
+    pub fn apply_pending(&self) {
+        match self
+            .pending
+            .apply(&self.object_containers, WhenLocked::Wait)
+        {
+            Ok(()) => {}
+            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+        }
+    }
+
+    /// Like [`apply_pending`](Self::apply_pending), but stops at the first operation it would
+    /// have to wait for. That operation and the ones after it stay queued.
+    #[track_caller]
+    pub fn try_apply_pending(&self) -> Result<(), WouldBlock> {
+        self.pending
+            .apply(&self.object_containers, WhenLocked::GiveUp)
     }
 
     #[must_use]

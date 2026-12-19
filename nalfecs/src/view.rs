@@ -1,20 +1,20 @@
 use std::{any::Any, marker::PhantomData, ops::Range};
 
-use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
+use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectContainer, ObjectIndex, ObjectIndexInObjectContainer, ViewDescriptor,
-    WouldBlock, container::ObjectContainers, view_descriptor::ViewDescriptorPart,
+    ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
+    container::ObjectContainers, lock_scope::ViewScope, object_container::ObjectIndices,
+    view_descriptor::ViewDescriptorPart,
 };
-
-type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 
 /// Read access to the components of the list `L`, for every object that has all of them.
 ///
 /// The components are locked for reading while the view exists.
 pub struct View<'a, L> {
     parts: SboVec<ViewPart<'a>, 8>,
+    _scope: ViewScope,
     _component_list: PhantomData<fn() -> L>,
 }
 
@@ -32,12 +32,17 @@ impl<'a, L: ComponentList> View<'a, L> {
     ///
     /// # Panics
     ///
-    /// If `descriptor` was not created for `object_containers`.
+    /// If `descriptor` was not created for `object_containers`, or if the current thread is
+    /// applying queued operations.
+    #[track_caller]
     pub(crate) fn lock(
         object_containers: &'a ObjectContainers,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
+        // Entered before any lock is taken, so that it panics instead of waiting.
+        let scope = ViewScope::enter();
+
         let parts = descriptor
             .parts
             .iter()
@@ -52,6 +57,7 @@ impl<'a, L: ComponentList> View<'a, L> {
 
         Ok(Self {
             parts,
+            _scope: scope,
             _component_list: PhantomData,
         })
     }

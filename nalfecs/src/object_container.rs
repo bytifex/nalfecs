@@ -8,6 +8,8 @@ use crate::{
     ComponentViewIterator, Object, ObjectIndexInObjectContainer,
 };
 
+pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
+
 pub trait AsAny {
     fn as_any(&self) -> &dyn Any;
 }
@@ -46,6 +48,17 @@ pub trait ObjectContainer: Any + AsAny + Send + Sync {
     /// `id` for.
     #[doc(hidden)]
     fn component_container(&self, id: ComponentContainerId) -> Option<&RecursiveRwLock<dyn Any>>;
+
+    /// Removes the object and drops its components, if the object exists.
+    ///
+    /// `object_indices` must be the [`object_indices`](Self::object_indices) of this object
+    /// container, locked for writing.
+    #[doc(hidden)]
+    fn remove_locked(
+        &self,
+        object_indices: &mut DenseSlotMap<(), ObjectIndexInObjectContainer>,
+        index: ObjectIndexInObjectContainer,
+    );
 }
 
 pub trait ObjectContainerFor<T>: ObjectContainer
