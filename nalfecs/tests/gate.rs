@@ -1,0 +1,194 @@
+//! Neither `apply_pending` nor views are kept waiting forever by the other.
+
+use std::{
+    hint::black_box,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use nalfecs::{Container, ObjectContainer, ObjectIndex, WouldBlock, component_types, components};
+
+/// How long a test waits for something that must happen before it fails.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct Position(i32);
+
+#[nalfecs::object(container_name = "RockContainer")]
+pub struct Rock {
+    position: Position,
+}
+
+fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex>) {
+    let container = Container::new([Box::new(RockContainer::new()) as Box<dyn ObjectContainer>]);
+    let rocks = (0..count)
+        .map(|seed| {
+            container
+                .add(Rock {
+                    position: Position(seed),
+                })
+                .expect("the container stores rocks")
+        })
+        .collect();
+
+    (container, rocks)
+}
+
+#[test]
+fn apply_pending_gets_in_while_views_overlap() {
+    let (container, rocks) = container_with_rocks(100);
+    let stop = Arc::new(AtomicBool::new(false));
+
+    // With this many threads, some view of the rocks exists at nearly every moment.
+    let readers: Vec<_> = (0..8)
+        .map(|_| {
+            let (container, stop) = (container.clone(), Arc::clone(&stop));
+            thread::spawn(move || {
+                let descriptor = container.view_descriptor(component_types!(Position));
+                while !stop.load(Ordering::Relaxed) {
+                    let _outer = container.view(&descriptor);
+                    for _ in 0..4 {
+                        let nested = container.view(&descriptor);
+                        let sum: i32 = nested
+                            .iter()
+                            .map(|(_index, components!(position))| position.0)
+                            .sum();
+                        black_box(sum);
+                    }
+                }
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(50));
+
+    let (applied_sender, applied) = mpsc::channel();
+    let applier = thread::spawn({
+        let container = container.clone();
+        move || {
+            container.remove_later(rocks[0]);
+            container.apply_pending();
+            // The test may have given up waiting.
+            let _ = applied_sender.send(());
+        }
+    });
+
+    let applied = applied.recv_timeout(TIMEOUT);
+    stop.store(true, Ordering::Relaxed);
+    for reader in readers {
+        reader.join().expect("a reader panicked");
+    }
+    applier.join().expect("the applier panicked");
+
+    assert!(
+        applied.is_ok(),
+        "apply_pending was kept waiting by the views"
+    );
+}
+
+#[test]
+fn views_get_in_while_apply_pending_is_called_in_a_loop() {
+    let (container, rocks) = container_with_rocks(100);
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let appliers: Vec<_> = (0..4)
+        .map(|_| {
+            let (container, stop) = (container.clone(), Arc::clone(&stop));
+            let rock = rocks[0];
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    // Removing the rock again changes nothing, but locks the rocks for writing.
+                    container.remove_later(rock);
+                    container.apply_pending();
+                }
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(50));
+
+    let (viewed_sender, viewed) = mpsc::channel();
+    let reader = thread::spawn({
+        let container = container.clone();
+        move || {
+            let descriptor = container.view_descriptor(component_types!(Position));
+            for _ in 0..1000 {
+                black_box(container.view(&descriptor).len());
+            }
+            // The test may have given up waiting.
+            let _ = viewed_sender.send(());
+        }
+    });
+
+    let viewed = viewed.recv_timeout(TIMEOUT);
+    stop.store(true, Ordering::Relaxed);
+    for applier in appliers {
+        applier.join().expect("an applier panicked");
+    }
+    reader.join().expect("the reader panicked");
+
+    assert!(
+        viewed.is_ok(),
+        "the views were kept waiting by apply_pending"
+    );
+}
+
+#[test]
+fn a_waiting_apply_pending_stops_new_views_but_not_nested_ones() {
+    let (container, rocks) = container_with_rocks(100);
+
+    let (viewing_sender, viewing) = mpsc::channel();
+    let (take_nested, take_nested_receiver) = mpsc::channel::<()>();
+    let (nested_len_sender, nested_len) = mpsc::channel();
+    let viewer = thread::spawn({
+        let container = container.clone();
+        move || {
+            let descriptor = container.view_descriptor(component_types!(Position));
+            let _outer = container.view(&descriptor);
+            viewing_sender.send(()).expect("the test waits");
+
+            take_nested_receiver
+                .recv_timeout(TIMEOUT)
+                .expect("the test asks for the nested view");
+            let nested = container.view(&descriptor);
+            nested_len_sender
+                .send(nested.len())
+                .expect("the test waits");
+        }
+    });
+    viewing
+        .recv_timeout(TIMEOUT)
+        .expect("the viewer takes its view");
+
+    // Waits for the viewer's views to end.
+    let applier = thread::spawn({
+        let container = container.clone();
+        move || {
+            container.remove_later(rocks[0]);
+            container.apply_pending();
+        }
+    });
+
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let deadline = Instant::now() + TIMEOUT;
+    while let Ok(view) = container.try_view(&descriptor) {
+        drop(view);
+        assert!(
+            Instant::now() < deadline,
+            "a new view was never stopped by the waiting apply_pending"
+        );
+        thread::yield_now();
+    }
+    assert!(matches!(container.try_view(&descriptor), Err(WouldBlock)));
+
+    // The viewer already holds a view, so its next one must not wait for `apply_pending`,
+    // which waits for the viewer.
+    take_nested.send(()).expect("the viewer waits");
+    assert_eq!(nested_len.recv_timeout(TIMEOUT), Ok(100));
+
+    viewer.join().expect("the viewer panicked");
+    applier.join().expect("the applier panicked");
+    assert_eq!(container.view(&descriptor).len(), 99);
+}

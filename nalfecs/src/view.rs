@@ -5,8 +5,8 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
     ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
-    container::ObjectContainers, lock_scope::ViewScope, object_container::ObjectIndices,
-    view_descriptor::ViewDescriptorPart,
+    container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
+    object_container::ObjectIndices, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -28,6 +28,8 @@ pub(crate) enum WhenLocked {
 impl<'a, L: ComponentList> View<'a, L> {
     /// Locks the components `descriptor` lists, in `object_containers`.
     ///
+    /// If the current thread holds no view yet, it passes `gate` first.
+    ///
     /// Fails only with [`WhenLocked::GiveUp`].
     ///
     /// # Panics
@@ -37,11 +39,15 @@ impl<'a, L: ComponentList> View<'a, L> {
     #[track_caller]
     pub(crate) fn lock(
         object_containers: &'a ObjectContainers,
+        gate: &Gate,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         // Entered before any lock is taken, so that it panics instead of waiting.
         let scope = ViewScope::enter();
+        if scope.is_outermost() {
+            gate.pass(when_locked)?;
+        }
 
         let parts = descriptor
             .parts

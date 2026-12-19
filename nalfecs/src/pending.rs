@@ -1,8 +1,8 @@
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
-    ObjectContainer, ObjectContainerIndex, ObjectIndex, WouldBlock, container::ObjectContainers,
-    dyn_vec::DynVec, lock_scope::ApplyScope, object_container::ObjectIndices, view::WhenLocked,
+    ObjectContainer, ObjectContainerIndex, ObjectIndex, container::ObjectContainers,
+    dyn_vec::DynVec, gate::Gate, lock_scope::ApplyScope, object_container::ObjectIndices,
 };
 
 /// A change to the objects of one object container, to be applied later.
@@ -51,30 +51,21 @@ impl PendingQueue {
     /// Applies the operations queued before the call to the objects in `object_containers`, in
     /// the order they were queued.
     ///
-    /// With [`WhenLocked::GiveUp`] it stops at the first operation it would have to wait for.
-    /// That operation and the ones after it stay queued.
+    /// It waits for the object containers it needs, and closes `gate` while it does.
     ///
     /// # Panics
     ///
     /// If the current thread holds a view, or is applying queued operations already.
     #[track_caller]
-    pub(crate) fn apply(
-        &self,
-        object_containers: &ObjectContainers,
-        when_locked: WhenLocked,
-    ) -> Result<(), WouldBlock> {
+    pub(crate) fn apply(&self, object_containers: &ObjectContainers, gate: &Gate) {
         let _scope = ApplyScope::enter();
+        let mut batch = self.batch.lock();
 
-        let mut batch = match when_locked {
-            WhenLocked::Wait => self.batch.lock(),
-            WhenLocked::GiveUp => self.batch.try_lock().ok_or(WouldBlock)?,
-        };
-
-        // What an earlier call left behind comes first.
-        batch.apply(object_containers, when_locked)?;
+        // What a call that panicked left behind comes first.
+        batch.apply(object_containers, gate);
 
         std::mem::swap(&mut batch.operations, &mut *self.queued.lock());
-        batch.apply(object_containers, when_locked)
+        batch.apply(object_containers, gate);
     }
 }
 
@@ -90,11 +81,7 @@ impl Batch {
     ///
     /// One object container is locked at a time, and it is released before the next one is
     /// waited for.
-    fn apply(
-        &mut self,
-        object_containers: &ObjectContainers,
-        when_locked: WhenLocked,
-    ) -> Result<(), WouldBlock> {
+    fn apply(&mut self, object_containers: &ObjectContainers, gate: &Gate) {
         let Self {
             operations,
             applied,
@@ -105,13 +92,15 @@ impl Batch {
             let index = operation.object_container_index();
 
             if locked.as_ref().is_none_or(|locked| locked.index != index) {
-                locked = None;
+                if let Some(previous) = locked.take() {
+                    previous.release();
+                }
                 // An index of another container may name no object container of this one.
                 if let Some(object_container) = object_containers.get(index) {
                     locked = Some(LockedObjectContainer {
                         index,
                         object_container: object_container.as_ref(),
-                        object_indices: write(object_container.object_indices(), when_locked)?,
+                        object_indices: write(object_container.object_indices(), gate),
                     });
                 }
             }
@@ -124,11 +113,11 @@ impl Batch {
         }
 
         // The operations are dropped without a lock held.
-        drop(locked);
+        if let Some(locked) = locked {
+            locked.release();
+        }
         operations.clear();
         *applied = 0;
-
-        Ok(())
     }
 }
 
@@ -139,12 +128,29 @@ struct LockedObjectContainer<'a> {
     object_indices: RecursiveRwLockWriteGuard<'a, ObjectIndices>,
 }
 
-fn write<T: ?Sized>(
-    lock: &RecursiveRwLock<T>,
-    when_locked: WhenLocked,
-) -> Result<RecursiveRwLockWriteGuard<'_, T>, WouldBlock> {
-    match when_locked {
-        WhenLocked::Wait => Ok(lock.write()),
-        WhenLocked::GiveUp => lock.try_write().ok_or(WouldBlock),
+impl LockedObjectContainer<'_> {
+    /// Releases the object container to the threads that wait for it, before any thread that
+    /// arrives later can lock it.
+    fn release(self) {
+        RecursiveRwLockWriteGuard::unlock_fair(self.object_indices);
     }
+}
+
+/// Locks `lock` for writing.
+///
+/// A thread that has to wait for the lock closes `gate` meanwhile. The lock's readers can then
+/// finish, and no thread without a lock becomes a new reader, so the wait ends.
+fn write<'a, T: ?Sized>(
+    lock: &'a RecursiveRwLock<T>,
+    gate: &Gate,
+) -> RecursiveRwLockWriteGuard<'a, T> {
+    if let Some(guard) = lock.try_write() {
+        return guard;
+    }
+
+    let closed_gate = gate.close();
+    let guard = lock.write();
+    closed_gate.open();
+
+    guard
 }

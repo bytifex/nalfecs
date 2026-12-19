@@ -8,6 +8,7 @@ mod component_view_descriptor_for_object_container;
 mod component_view_iterator;
 mod container;
 mod dyn_vec;
+mod gate;
 mod lock_scope;
 mod object;
 mod object_container;

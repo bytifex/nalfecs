@@ -6,6 +6,7 @@ use crate::{
     ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
     Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex, View,
     ViewDescriptor, WouldBlock,
+    gate::Gate,
     pending::{PendingQueue, RemoveObject},
     view::WhenLocked,
 };
@@ -57,6 +58,7 @@ pub struct Container {
     object_containers: Arc<DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>>,
     object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
     pending: Arc<PendingQueue>,
+    gate: Arc<Gate>,
 }
 
 impl Container {
@@ -78,6 +80,7 @@ impl Container {
             object_containers: Arc::new(object_containers),
             object_container_indices_by_type: Arc::new(object_container_indices_by_type),
             pending: Arc::default(),
+            gate: Arc::default(),
         }
     }
 
@@ -132,7 +135,7 @@ impl Container {
             "the view descriptor was created by another container"
         );
 
-        View::lock(&self.object_containers, descriptor, when_locked)
+        View::lock(&self.object_containers, &self.gate, descriptor, when_locked)
     }
 
     pub fn iter_component_view_iters<'a>(
@@ -226,21 +229,7 @@ impl Container {
     /// If the current thread holds a view, or is applying queued operations already.
     #[track_caller]
     pub fn apply_pending(&self) {
-        match self
-            .pending
-            .apply(&self.object_containers, WhenLocked::Wait)
-        {
-            Ok(()) => {}
-            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
-        }
-    }
-
-    /// Like [`apply_pending`](Self::apply_pending), but stops at the first operation it would
-    /// have to wait for. That operation and the ones after it stay queued.
-    #[track_caller]
-    pub fn try_apply_pending(&self) -> Result<(), WouldBlock> {
-        self.pending
-            .apply(&self.object_containers, WhenLocked::GiveUp)
+        self.pending.apply(&self.object_containers, &self.gate);
     }
 
     #[must_use]

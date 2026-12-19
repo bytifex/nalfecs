@@ -5,8 +5,8 @@ use std::sync::{
 };
 
 use nalfecs::{
-    Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex, WouldBlock,
-    component_types, components,
+    Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex, component_types,
+    components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,7 +122,6 @@ fn applying_with_nothing_queued_does_nothing() {
     let enemy = add(&container, enemy(1));
 
     container.apply_pending();
-    assert_eq!(container.try_apply_pending(), Ok(()));
 
     assert_eq!(positions(&container, &[enemy]), [Some(Position(1))]);
 }
@@ -137,48 +136,6 @@ fn apply_pending_panics_while_the_thread_holds_a_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
     let _view = container.view(&descriptor);
     container.apply_pending();
-}
-
-#[test]
-fn try_apply_pending_stops_at_an_object_type_that_is_read() {
-    let container = container();
-    let enemy = add(&container, enemy(1));
-    let rocks = [2, 3].map(|seed| add(&container, rock(seed)));
-    let enemies = container.view_descriptor(component_types!(Color));
-
-    std::thread::scope(|scope| {
-        let (viewing_sender, viewing) = mpsc::channel();
-        let (release, release_receiver) = mpsc::channel::<()>();
-
-        scope.spawn({
-            let (container, enemies) = (&container, &enemies);
-            move || {
-                let _view = container.view(enemies);
-                viewing_sender.send(()).expect("the main thread waits");
-                release_receiver.recv().expect("the main thread releases");
-            }
-        });
-        viewing.recv().expect("the other thread takes its view");
-
-        container.remove_later(rocks[0]);
-        container.remove_later(enemy);
-        container.remove_later(rocks[1]);
-
-        assert_eq!(container.try_apply_pending(), Err(WouldBlock));
-        // The second rock's removal is queued behind the enemy's.
-        assert_eq!(
-            positions(&container, &[rocks[0], enemy, rocks[1]]),
-            [None, Some(Position(1)), Some(Position(3))]
-        );
-
-        release.send(()).expect("the other thread waits");
-    });
-
-    assert_eq!(container.try_apply_pending(), Ok(()));
-    assert_eq!(
-        positions(&container, &[rocks[0], enemy, rocks[1]]),
-        [None, None, None]
-    );
 }
 
 #[test]
@@ -302,6 +259,45 @@ fn a_view_in_the_drop_of_a_removed_component_panics() {
 
     container.remove_later(viewing);
     container.apply_pending();
+}
+
+pub struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("dropped");
+    }
+}
+
+#[nalfecs::object(container_name = "PanickingContainer")]
+pub struct Panicking {
+    panics_on_drop: PanicsOnDrop,
+}
+
+#[test]
+fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
+    let container = Container::new([
+        Box::new(PanickingContainer::new()) as Box<dyn ObjectContainer>,
+        Box::new(RockContainer::new()),
+    ]);
+    let panicking = add(
+        &container,
+        Panicking {
+            panics_on_drop: PanicsOnDrop,
+        },
+    );
+    let rock = add(&container, rock(1));
+
+    container.remove_later(panicking);
+    container.remove_later(rock);
+    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        container.apply_pending();
+    }));
+    assert!(applied.is_err());
+    assert_eq!(positions(&container, &[rock]), [Some(Position(1))]);
+
+    container.apply_pending();
+    assert_eq!(positions(&container, &[rock]), [None]);
 }
 
 /// A view is counted for the thread that took it, so it must not move to another thread.

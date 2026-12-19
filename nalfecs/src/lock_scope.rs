@@ -18,6 +18,7 @@ use thread_locals::{APPLYING, HELD_VIEWS};
 
 /// Counts one view among those the current thread holds, for as long as it exists.
 pub(crate) struct ViewScope {
+    is_outermost: bool,
     /// The count belongs to the thread that entered the scope.
     _not_send: PhantomData<*const ()>,
 }
@@ -34,10 +35,17 @@ impl ViewScope {
              `Drop` of a removed component"
         );
 
-        HELD_VIEWS.set(HELD_VIEWS.get() + 1);
+        let held_views = HELD_VIEWS.get();
+        HELD_VIEWS.set(held_views + 1);
         Self {
+            is_outermost: held_views == 0,
             _not_send: PhantomData,
         }
+    }
+
+    /// Whether the current thread held no view when it entered this scope.
+    pub(crate) fn is_outermost(&self) -> bool {
+        self.is_outermost
     }
 }
 
