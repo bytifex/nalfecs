@@ -1,0 +1,306 @@
+use nalfecs::{
+    ComponentAccess, Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex,
+    WouldBlock, component_types, components,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position(i32);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Health(i32);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color(u8);
+
+#[nalfecs::object(container_name = "EnemyContainer")]
+pub struct Enemy {
+    position: Position,
+    health: Health,
+    color: Color,
+}
+
+// The same components as an enemy's first two, in another field order.
+#[nalfecs::object(container_name = "DogContainer")]
+pub struct Dog {
+    health: Health,
+    position: Position,
+}
+
+#[nalfecs::object(container_name = "RockContainer")]
+pub struct Rock {
+    position: Position,
+}
+
+fn container() -> Container {
+    Container::new([
+        Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
+        Box::new(DogContainer::new()),
+        Box::new(RockContainer::new()),
+    ])
+}
+
+fn add<T>(container: &Container, object: T) -> ObjectIndex
+where
+    T: Object + 'static,
+    T::Container: ObjectContainerFor<T>,
+{
+    container
+        .add(object)
+        .expect("the container stores this object type")
+}
+
+fn enemy(seed: i32) -> Enemy {
+    Enemy {
+        position: Position(seed),
+        health: Health(seed * 10),
+        color: Color(seed as u8),
+    }
+}
+
+fn dog(seed: i32) -> Dog {
+    Dog {
+        health: Health(seed * 10),
+        position: Position(seed),
+    }
+}
+
+fn rock(seed: i32) -> Rock {
+    Rock {
+        position: Position(seed),
+    }
+}
+
+#[test]
+fn view_covers_the_object_types_with_every_component() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let dog = add(&container, dog(2));
+    add(&container, rock(3));
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+
+    let mut objects = Vec::new();
+    for (index, components!(position, health)) in container.view(&descriptor).iter() {
+        objects.push((index, *position, *health));
+    }
+
+    assert_eq!(
+        objects,
+        [
+            (enemy, Position(1), Health(10)),
+            (dog, Position(2), Health(20)),
+        ]
+    );
+}
+
+#[test]
+fn components_come_in_the_order_of_the_list() {
+    let container = container();
+    add(&container, enemy(1));
+    add(&container, dog(2));
+
+    let descriptor = container.view_descriptor(component_types!(Health, Color, Position));
+    let view = container.view(&descriptor);
+
+    let mut objects = Vec::new();
+    for (_index, components!(health, color, position)) in &view {
+        objects.push((*health, *color, *position));
+    }
+
+    assert_eq!(objects, [(Health(10), Color(1), Position(1))]);
+}
+
+#[test]
+fn a_component_type_can_be_listed_twice() {
+    let container = container();
+    add(&container, dog(2));
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health, Position));
+
+    let mut objects = Vec::new();
+    for (_index, components!(first, health, second)) in container.view(&descriptor).iter() {
+        objects.push((*first, *health, *second));
+    }
+
+    assert_eq!(objects, [(Position(2), Health(20), Position(2))]);
+}
+
+#[test]
+fn the_empty_list_covers_every_object() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let dog = add(&container, dog(2));
+    let rock = add(&container, rock(3));
+
+    let descriptor = container.view_descriptor(component_types!());
+    let view = container.view(&descriptor);
+
+    let indices: Vec<ObjectIndex> = view.iter().map(|(index, components!())| index).collect();
+    assert_eq!(indices, [enemy, dog, rock]);
+    assert_eq!(view.len(), 3);
+    assert!(!view.is_empty());
+}
+
+#[test]
+fn view_without_objects_is_empty() {
+    let container = container();
+    add(&container, rock(3));
+
+    let descriptor = container.view_descriptor(component_types!(Health));
+    let view = container.view(&descriptor);
+
+    assert_eq!(view.len(), 0);
+    assert!(view.is_empty());
+    assert!(view.iter().next().is_none());
+}
+
+#[test]
+fn for_each_visits_the_objects_iter_yields() {
+    let container = container();
+    for seed in 0..5 {
+        add(&container, enemy(seed));
+        add(&container, dog(seed + 100));
+    }
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut visited = Vec::new();
+    view.for_each(|index, components!(position, health)| {
+        visited.push((index, *position, *health));
+    });
+
+    let yielded: Vec<_> = view
+        .iter()
+        .map(|(index, components!(position, health))| (index, *position, *health))
+        .collect();
+
+    assert_eq!(visited.len(), 10);
+    assert_eq!(visited, yielded);
+}
+
+#[test]
+fn get_finds_the_components_of_one_object() {
+    let container = container();
+    let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
+    let dog = add(&container, dog(4));
+    let rock = add(&container, rock(5));
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+
+    {
+        let view = container.view(&descriptor);
+
+        let components!(position, health) = view.get(enemies[1]).expect("the enemy exists");
+        assert_eq!((*position, *health), (Position(2), Health(20)));
+
+        let components!(position, health) = view.get(dog).expect("the dog exists");
+        assert_eq!((*position, *health), (Position(4), Health(40)));
+
+        assert!(view.get(rock).is_none(), "a rock has no health");
+    }
+
+    // Removing the first enemy moves the last one into its place.
+    assert!(container.remove::<Enemy>(enemies[0]).is_some());
+
+    let view = container.view(&descriptor);
+    assert!(view.get(enemies[0]).is_none());
+    let components!(position, _health) = view.get(enemies[2]).expect("the enemy exists");
+    assert_eq!(*position, Position(3));
+}
+
+#[test]
+fn a_descriptor_covers_objects_added_after_it_was_created() {
+    let container = container();
+    let descriptor = container.view_descriptor(component_types!(Position));
+    assert!(container.view(&descriptor).is_empty());
+
+    let rock = add(&container, rock(3));
+
+    let view = container.view(&descriptor);
+    let components!(position) = view.get(rock).expect("the rock exists");
+    assert_eq!(*position, Position(3));
+}
+
+#[test]
+fn views_can_be_nested_on_one_thread() {
+    let container = container();
+    for seed in 0..3 {
+        add(&container, enemy(seed));
+        add(&container, dog(seed));
+    }
+
+    let positions = container.view_descriptor(component_types!(Position));
+    let healths = container.view_descriptor(component_types!(Health, Position));
+
+    let mut pairs = 0;
+    for (_index, components!(position)) in container.view(&positions).iter() {
+        for (_other, components!(_health, other_position)) in container.view(&healths).iter() {
+            if *position == *other_position {
+                pairs += 1;
+            }
+        }
+    }
+
+    // Each of the 6 objects meets the enemy and the dog with its position.
+    assert_eq!(pairs, 12);
+}
+
+#[test]
+fn views_read_from_several_threads_at_once() {
+    let container = container();
+    for seed in 0..100 {
+        add(&container, enemy(seed));
+    }
+
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                // The first view stays locked while the other threads lock theirs.
+                let view = container.view(&descriptor);
+                let sum: i32 = view
+                    .iter()
+                    .map(|(_index, components!(position))| position.0)
+                    .sum();
+                assert_eq!(sum, (0..100).sum::<i32>());
+            });
+        }
+    });
+}
+
+#[test]
+fn try_view_fails_while_a_component_is_locked_for_writing() {
+    let container = container();
+    add(&container, enemy(1));
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let health_writes = container.view_descriptor(&[ComponentAccess::mutable::<Health>()]);
+
+    let writers: Vec<_> = container
+        .iter_component_view_iters(&health_writes)
+        .collect();
+    assert!(matches!(container.try_view(&descriptor), Err(WouldBlock)));
+
+    drop(writers);
+    let view = container
+        .try_view(&descriptor)
+        .expect("nothing is locked for writing");
+    assert_eq!(view.len(), 1);
+}
+
+#[test]
+#[should_panic(expected = "the view descriptor was created by another container")]
+fn a_descriptor_of_another_container_is_rejected() {
+    let descriptor = container().view_descriptor(component_types!(Position));
+
+    let other_container = container();
+    let _view = other_container.view(&descriptor);
+}
+
+#[test]
+fn components_cannot_outlive_their_view() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/view_components_outlive_view.rs");
+}

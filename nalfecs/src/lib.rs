@@ -1,6 +1,8 @@
 mod component_access;
 mod component_access_type;
 mod component_container;
+mod component_list;
+mod component_ref;
 mod component_view_descriptor;
 mod component_view_descriptor_for_object_container;
 mod component_view_iterator;
@@ -10,10 +12,15 @@ mod object_container;
 mod object_container_index;
 mod object_index;
 mod object_index_in_object_container;
+mod view;
+mod view_descriptor;
+mod would_block;
 
 pub use component_access::*;
 pub use component_access_type::*;
 pub use component_container::*;
+pub use component_list::{ComponentList, ComponentTypes};
+pub use component_ref::ComponentRef;
 pub use component_view_descriptor::*;
 pub use component_view_descriptor_for_object_container::*;
 pub use component_view_iterator::*;
@@ -24,6 +31,9 @@ pub use object_container::*;
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;
+pub use view::{View, ViewIter};
+pub use view_descriptor::ViewDescriptor;
+pub use would_block::WouldBlock;
 
 pub use bytifex_utils;
 pub use parking_lot;

@@ -3,9 +3,52 @@ use std::{any::TypeId, collections::HashMap, sync::Arc};
 use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 
 use crate::{
-    ComponentAccess, ComponentViewDescriptor, ComponentViewIterator, Object, ObjectContainer,
-    ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
+    ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
+    Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex, View,
+    ViewDescriptor, WouldBlock, view::WhenLocked,
 };
+
+pub(crate) type ObjectContainers = DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>;
+
+/// A description of components that a [`Container`] can create a view descriptor for.
+pub trait ViewDescriptorSource {
+    type ViewDescriptor;
+
+    #[doc(hidden)]
+    fn view_descriptor(self, container: &Container) -> Self::ViewDescriptor;
+}
+
+impl ViewDescriptorSource for &[ComponentAccess] {
+    type ViewDescriptor = ComponentViewDescriptor;
+
+    fn view_descriptor(self, container: &Container) -> ComponentViewDescriptor {
+        let view_descriptors = container
+            .object_containers
+            .iter_with_index()
+            .filter_map(|(index, object_container)| {
+                Some((index, object_container.view_descriptor(self)?))
+            })
+            .collect();
+
+        ComponentViewDescriptor::new(view_descriptors, self.len())
+    }
+}
+
+impl<const N: usize> ViewDescriptorSource for &[ComponentAccess; N] {
+    type ViewDescriptor = ComponentViewDescriptor;
+
+    fn view_descriptor(self, container: &Container) -> ComponentViewDescriptor {
+        self.as_slice().view_descriptor(container)
+    }
+}
+
+impl<L: ComponentList> ViewDescriptorSource for ComponentTypes<L> {
+    type ViewDescriptor = ViewDescriptor<L>;
+
+    fn view_descriptor(self, container: &Container) -> ViewDescriptor<L> {
+        ViewDescriptor::new(&container.object_containers)
+    }
+}
 
 #[derive(Clone)]
 pub struct Container {
@@ -46,19 +89,46 @@ impl Container {
         container.as_any().downcast_ref()
     }
 
-    pub fn view_descriptor(
-        &self,
-        component_accesses: &[ComponentAccess],
-    ) -> ComponentViewDescriptor {
-        let view_descriptors = self
-            .object_containers
-            .iter_with_index()
-            .filter_map(|(index, container)| {
-                Some((index, container.view_descriptor(component_accesses)?))
-            })
-            .collect();
+    /// Creates a view descriptor for the components `source` lists, e.g.
+    /// `component_types!(Position, Health)`.
+    pub fn view_descriptor<S: ViewDescriptorSource>(&self, source: S) -> S::ViewDescriptor {
+        source.view_descriptor(self)
+    }
 
-        ComponentViewDescriptor::new(view_descriptors, component_accesses.len())
+    /// Locks the components of `descriptor` for reading, and waits for the locks if it has to.
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container.
+    #[track_caller]
+    pub fn view<'a, L: ComponentList>(&'a self, descriptor: &'a ViewDescriptor<L>) -> View<'a, L> {
+        match self.lock_view(descriptor, WhenLocked::Wait) {
+            Ok(view) => view,
+            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+        }
+    }
+
+    /// Like [`view`](Self::view), but fails instead of waiting for a lock.
+    #[track_caller]
+    pub fn try_view<'a, L: ComponentList>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+    ) -> Result<View<'a, L>, WouldBlock> {
+        self.lock_view(descriptor, WhenLocked::GiveUp)
+    }
+
+    #[track_caller]
+    fn lock_view<'a, L: ComponentList>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+        when_locked: WhenLocked,
+    ) -> Result<View<'a, L>, WouldBlock> {
+        assert!(
+            Arc::ptr_eq(&self.object_containers, &descriptor.object_containers),
+            "the view descriptor was created by another container"
+        );
+
+        View::lock(&self.object_containers, descriptor, when_locked)
     }
 
     pub fn iter_component_view_iters<'a>(

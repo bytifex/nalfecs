@@ -1,0 +1,220 @@
+use std::{any::Any, marker::PhantomData, ops::Range};
+
+use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
+use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
+
+use crate::{
+    ComponentList, ObjectContainer, ObjectIndex, ObjectIndexInObjectContainer, ViewDescriptor,
+    WouldBlock, container::ObjectContainers, view_descriptor::ViewDescriptorPart,
+};
+
+type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
+
+/// Read access to the components of the list `L`, for every object that has all of them.
+///
+/// The components are locked for reading while the view exists.
+pub struct View<'a, L> {
+    parts: SboVec<ViewPart<'a>, 8>,
+    _component_list: PhantomData<fn() -> L>,
+}
+
+/// What a lock taker does when a lock is held by a writer.
+#[derive(Clone, Copy)]
+pub(crate) enum WhenLocked {
+    Wait,
+    GiveUp,
+}
+
+impl<'a, L: ComponentList> View<'a, L> {
+    /// Locks the components `descriptor` lists, in `object_containers`.
+    ///
+    /// Fails only with [`WhenLocked::GiveUp`].
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was not created for `object_containers`.
+    pub(crate) fn lock(
+        object_containers: &'a ObjectContainers,
+        descriptor: &'a ViewDescriptor<L>,
+        when_locked: WhenLocked,
+    ) -> Result<Self, WouldBlock> {
+        let parts = descriptor
+            .parts
+            .iter()
+            .map(|part_descriptor| {
+                let object_container = object_containers
+                    .get(part_descriptor.object_container_index)
+                    .expect("the object container of a view descriptor's part exists");
+
+                ViewPart::lock(object_container.as_ref(), part_descriptor, when_locked)
+            })
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            parts,
+            _component_list: PhantomData,
+        })
+    }
+
+    /// The number of objects in the view.
+    pub fn len(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|part| part.object_indices.len())
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.iter().all(|part| part.object_indices.is_empty())
+    }
+
+    /// The components of the object, or `None` if the object doesn't exist or lacks a component
+    /// of the list.
+    pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'_>> {
+        let part = self
+            .parts
+            .iter()
+            .find(|part| part.descriptor.object_container_index == index.object_container_index)?;
+        let position = part
+            .object_indices
+            .position_of(index.object_index_in_object_container)?;
+
+        let (_index, components) = part.components::<L>().get(position)?;
+        Some(components)
+    }
+
+    /// Iterates over the objects of the view, with their components.
+    pub fn iter(&self) -> ViewIter<'_, L> {
+        ViewIter {
+            parts: self.parts.iter(),
+            current_part: None,
+        }
+    }
+
+    /// Calls `f` for each object of the view, with its components.
+    pub fn for_each(&self, mut f: impl FnMut(ObjectIndex, L::Refs<'_>)) {
+        for part in &self.parts {
+            let components = part.components::<L>();
+            for position in 0..part.object_indices.len() {
+                if let Some((index, components)) = components.get(position) {
+                    f(index, components);
+                }
+            }
+        }
+    }
+}
+
+impl<'v, L: ComponentList> IntoIterator for &'v View<'_, L> {
+    type Item = (ObjectIndex, L::Refs<'v>);
+    type IntoIter = ViewIter<'v, L>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The locks a view holds in one object container.
+struct ViewPart<'a> {
+    descriptor: &'a ViewDescriptorPart,
+    object_indices: RecursiveRwLockReadGuard<'a, ObjectIndices>,
+    /// The guards of `descriptor.component_container_ids`, in that order.
+    component_containers: SboVec<RecursiveRwLockReadGuard<'a, dyn Any>, 8>,
+}
+
+impl<'a> ViewPart<'a> {
+    fn lock(
+        object_container: &'a dyn ObjectContainer,
+        descriptor: &'a ViewDescriptorPart,
+        when_locked: WhenLocked,
+    ) -> Result<Self, WouldBlock> {
+        let object_indices = read(object_container.object_indices(), when_locked)?;
+
+        let component_containers = descriptor
+            .component_container_ids
+            .iter()
+            .map(|id| {
+                let component_container = object_container
+                    .component_container(*id)
+                    .expect("the component container of a view descriptor's part exists");
+
+                read(component_container, when_locked)
+            })
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            descriptor,
+            object_indices,
+            component_containers,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// If the part was not locked for the component list `L`.
+    fn components<L: ComponentList>(&self) -> PartComponents<'_, L> {
+        let mut component_containers = self
+            .descriptor
+            .positions_of_list_items
+            .iter()
+            .map(|position| &*self.component_containers[*position]);
+
+        PartComponents {
+            descriptor: self.descriptor,
+            object_indices: &self.object_indices,
+            slices: L::slices(&mut component_containers)
+                .expect("a view's part holds the component containers of its component list"),
+        }
+    }
+}
+
+fn read<T: ?Sized>(
+    lock: &RecursiveRwLock<T>,
+    when_locked: WhenLocked,
+) -> Result<RecursiveRwLockReadGuard<'_, T>, WouldBlock> {
+    match when_locked {
+        WhenLocked::Wait => Ok(lock.read()),
+        WhenLocked::GiveUp => lock.try_read().ok_or(WouldBlock),
+    }
+}
+
+/// The components of the list `L` of every object of one object container.
+struct PartComponents<'v, L: ComponentList> {
+    descriptor: &'v ViewDescriptorPart,
+    object_indices: &'v ObjectIndices,
+    slices: L::Slices<'v>,
+}
+
+impl<'v, L: ComponentList> PartComponents<'v, L> {
+    /// The object whose components are at `position` of the component containers.
+    fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
+        let index = ObjectIndex::new(
+            self.descriptor.object_container_index,
+            self.object_indices.index_at(position)?,
+        );
+
+        Some((index, L::refs(self.slices, position)?))
+    }
+}
+
+/// An iterator over the objects of a [`View`], with their components.
+pub struct ViewIter<'v, L: ComponentList> {
+    parts: std::slice::Iter<'v, ViewPart<'v>>,
+    current_part: Option<(PartComponents<'v, L>, Range<usize>)>,
+}
+
+impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
+    type Item = (ObjectIndex, L::Refs<'v>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some((components, positions)) = &mut self.current_part
+                && let Some(position) = positions.next()
+            {
+                return components.get(position);
+            }
+
+            let part = self.parts.next()?;
+            self.current_part = Some((part.components(), 0..part.object_indices.len()));
+        }
+    }
+}

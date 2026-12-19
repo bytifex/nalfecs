@@ -1,0 +1,19 @@
+error[E0716]: temporary value dropped while borrowed
+  --> tests/ui/view_components_outlive_view.rs:15:30
+   |
+15 |     let components: Vec<_> = container.view(&descriptor).iter().collect();
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^                 - temporary value is freed at the end of this statement
+   |                              |
+   |                              creates a temporary value which is freed while still in use
+16 |     println!("{}", components.len());
+   |                    ---------- borrow later used here
+   |
+help: consider consuming the `View<'_, (Position, ())>` when turning it into an `Iterator`
+   |
+15 |     let components: Vec<_> = container.view(&descriptor).into_iter().collect();
+   |                                                          +++++
+help: consider using a `let` binding to create a longer lived value
+   |
+15 ~     let binding = container.view(&descriptor);
+16 ~     let components: Vec<_> = binding.iter().collect();
+   |

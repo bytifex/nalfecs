@@ -112,6 +112,41 @@ impl Item {
             .collect()
     }
 
+    fn component_container_id_checks(
+        container_fields: &[ContainerField<'_>],
+    ) -> proc_macro2::TokenStream {
+        container_fields
+            .iter()
+            .enumerate()
+            .map(|(index, (_container_field_ident, _field_ident, ty))| {
+                let index_lit = Self::index_lit(index);
+                let type_id = Self::type_id_tokens(ty);
+
+                quote! {
+                    if component_type == #type_id {
+                        return ::std::option::Option::Some(#index_lit);
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn component_container_match_cases(
+        container_fields: &[ContainerField<'_>],
+    ) -> proc_macro2::TokenStream {
+        container_fields
+            .iter()
+            .enumerate()
+            .map(|(index, (container_field_ident, _field_ident, _ty))| {
+                let index_lit = Self::index_lit(index);
+
+                quote! {
+                    #index_lit => ::std::option::Option::Some(&self.#container_field_ident),
+                }
+            })
+            .collect()
+    }
+
     fn semantic_duplicate_component_type_check(
         container_fields: &[ContainerField<'_>],
     ) -> proc_macro2::TokenStream {
@@ -169,6 +204,9 @@ impl Item {
             Self::view_descriptor_component_access_checks(&container_fields);
 
         let iter_views_for_match_cases = Self::iter_views_for_match_cases(&container_fields);
+        let component_container_id_checks = Self::component_container_id_checks(&container_fields);
+        let component_container_match_cases =
+            Self::component_container_match_cases(&container_fields);
         let semantic_duplicate_component_type_check =
             Self::semantic_duplicate_component_type_check(&container_fields);
 
@@ -248,6 +286,37 @@ impl Item {
                         .collect::<Option<_>>()?;
 
                     Some(nalfecs::ComponentViewIterator::new(object_indices, component_containers))
+                }
+
+                fn object_indices(
+                    &self,
+                ) -> &::nalfecs::parking_lot::RecursiveRwLock<
+                    ::nalfecs::bytifex_utils::containers::dense_slot_map::DenseSlotMap<
+                        (),
+                        ::nalfecs::ObjectIndexInObjectContainer,
+                    >,
+                > {
+                    &self.object_indices
+                }
+
+                fn component_container_id(
+                    &self,
+                    component_type: ::std::any::TypeId,
+                ) -> ::std::option::Option<::nalfecs::ComponentContainerId> {
+                    #component_container_id_checks
+                    ::std::option::Option::None
+                }
+
+                fn component_container(
+                    &self,
+                    id: ::nalfecs::ComponentContainerId,
+                ) -> ::std::option::Option<
+                    &::nalfecs::parking_lot::RecursiveRwLock<dyn ::std::any::Any>,
+                > {
+                    match id {
+                        #component_container_match_cases
+                        _ => ::std::option::Option::None,
+                    }
                 }
             }
 

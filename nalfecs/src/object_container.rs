@@ -1,8 +1,11 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
+
+use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
+use parking_lot::RecursiveRwLock;
 
 use crate::{
-    ComponentAccess, ComponentViewDescriptorForObjectContainer, ComponentViewIterator, Object,
-    ObjectIndexInObjectContainer,
+    ComponentAccess, ComponentContainerId, ComponentViewDescriptorForObjectContainer,
+    ComponentViewIterator, Object, ObjectIndexInObjectContainer,
 };
 
 pub trait AsAny {
@@ -28,6 +31,21 @@ pub trait ObjectContainer: Any + AsAny + Send + Sync {
         &self,
         desc: &ComponentViewDescriptorForObjectContainer,
     ) -> Option<ComponentViewIterator<'_>>;
+
+    /// The indices of the stored objects.
+    #[doc(hidden)]
+    fn object_indices(&self) -> &RecursiveRwLock<DenseSlotMap<(), ObjectIndexInObjectContainer>>;
+
+    /// The id of the component container that stores the components of type `component_type`,
+    /// if there is one.
+    #[doc(hidden)]
+    fn component_container_id(&self, component_type: TypeId) -> Option<ComponentContainerId>;
+
+    /// The component container with the given id: a `ComponentContainer<T>`, where `T` is the
+    /// component type that [`component_container_id`](Self::component_container_id) returns
+    /// `id` for.
+    #[doc(hidden)]
+    fn component_container(&self, id: ComponentContainerId) -> Option<&RecursiveRwLock<dyn Any>>;
 }
 
 pub trait ObjectContainerFor<T>: ObjectContainer
