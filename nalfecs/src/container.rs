@@ -135,7 +135,13 @@ impl Container {
             "the view descriptor was created by another container"
         );
 
-        View::lock(&self.object_containers, &self.gate, descriptor, when_locked)
+        View::lock(
+            &self.object_containers,
+            &self.gate,
+            &self.pending,
+            descriptor,
+            when_locked,
+        )
     }
 
     pub fn iter_component_view_iters<'a>(
@@ -217,6 +223,9 @@ impl Container {
 
     /// Queues the removal of an object. An object that doesn't exist when the removal is
     /// applied is left out.
+    ///
+    /// Queued operations are applied in the order they were queued. When they are applied is
+    /// not specified, except that [`apply_pending`](Self::apply_pending) applies them.
     pub fn remove_later(&self, index: ObjectIndex) {
         self.pending.push(RemoveObject { index });
     }

@@ -6,16 +6,34 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 use crate::{
     ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
     container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
-    object_container::ObjectIndices, view_descriptor::ViewDescriptorPart,
+    object_container::ObjectIndices, pending::PendingQueue, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
 ///
 /// The components are locked for reading while the view exists.
 pub struct View<'a, L> {
+    // The fields are dropped in this order: the locks are released, then the view is no longer
+    // counted for its thread, and then queued operations are applied.
     parts: SboVec<ViewPart<'a>, 8>,
     _scope: ViewScope,
+    _try_apply_pending: TryApplyPendingOnDrop<'a>,
     _component_list: PhantomData<fn() -> L>,
+}
+
+/// Applies queued operations when it is dropped, as far as that needs no waiting.
+struct TryApplyPendingOnDrop<'a> {
+    pending: &'a PendingQueue,
+    object_containers: &'a ObjectContainers,
+}
+
+impl Drop for TryApplyPendingOnDrop<'_> {
+    fn drop(&mut self) {
+        // An operation that panics during a panic would abort the program.
+        if !std::thread::panicking() {
+            self.pending.try_apply(self.object_containers);
+        }
+    }
 }
 
 /// What a lock taker does when a lock is held by a writer.
@@ -28,7 +46,9 @@ pub(crate) enum WhenLocked {
 impl<'a, L: ComponentList> View<'a, L> {
     /// Locks the components `descriptor` lists, in `object_containers`.
     ///
-    /// If the current thread holds no view yet, it passes `gate` first.
+    /// If the current thread holds no view yet, it passes `gate` first. Before that, and when
+    /// the view is dropped, it applies the operations in `pending` as far as that needs no
+    /// waiting.
     ///
     /// Fails only with [`WhenLocked::GiveUp`].
     ///
@@ -40,9 +60,12 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub(crate) fn lock(
         object_containers: &'a ObjectContainers,
         gate: &Gate,
+        pending: &'a PendingQueue,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
+        pending.try_apply(object_containers);
+
         // Entered before any lock is taken, so that it panics instead of waiting.
         let scope = ViewScope::enter();
         if scope.is_outermost() {
@@ -64,6 +87,10 @@ impl<'a, L: ComponentList> View<'a, L> {
         Ok(Self {
             parts,
             _scope: scope,
+            _try_apply_pending: TryApplyPendingOnDrop {
+                pending,
+                object_containers,
+            },
             _component_list: PhantomData,
         })
     }

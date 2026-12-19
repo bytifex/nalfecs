@@ -1,8 +1,11 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
     ObjectContainer, ObjectContainerIndex, ObjectIndex, container::ObjectContainers,
     dyn_vec::DynVec, gate::Gate, lock_scope::ApplyScope, object_container::ObjectIndices,
+    would_block::WouldBlock,
 };
 
 /// A change to the objects of one object container, to be applied later.
@@ -41,11 +44,15 @@ pub(crate) struct PendingQueue {
     /// The operations taken from `queued` to be applied. It is locked for as long as a thread
     /// applies, which keeps the operations in order.
     batch: Mutex<Batch>,
+    /// False only if `queued` and `batch` hold nothing to apply. It lets a thread skip both
+    /// locks when nothing is queued.
+    maybe_pending: AtomicBool,
 }
 
 impl PendingQueue {
     pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
         self.queued.lock().push(operation, |operation| operation);
+        self.maybe_pending.store(true, Ordering::Release);
     }
 
     /// Applies the operations queued before the call to the objects in `object_containers`, in
@@ -61,12 +68,79 @@ impl PendingQueue {
         let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
 
-        // What a call that panicked left behind comes first.
-        batch.apply(object_containers, gate);
-
-        std::mem::swap(&mut batch.operations, &mut *self.queued.lock());
-        batch.apply(object_containers, gate);
+        match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait(gate)) {
+            Ok(()) => {}
+            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+        }
     }
+
+    /// Applies queued operations without waiting, in the order they were queued. It stops at
+    /// the first one whose object container is locked by other threads.
+    ///
+    /// It does nothing if the current thread holds a view or is applying queued operations
+    /// already, or if another thread is applying.
+    pub(crate) fn try_apply(&self, object_containers: &ObjectContainers) {
+        if !self.maybe_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(_scope) = ApplyScope::try_enter() else {
+            return;
+        };
+        let Some(mut batch) = self.batch.try_lock() else {
+            return;
+        };
+
+        // An operation that had to stay queued is tried again by a later call.
+        let _ = self.apply_batches(&mut batch, object_containers, WhenBusy::GiveUp);
+    }
+
+    /// Applies what is left of `batch`, and then the operations queued so far.
+    fn apply_batches(
+        &self,
+        batch: &mut Batch,
+        object_containers: &ObjectContainers,
+        when_busy: WhenBusy<'_>,
+    ) -> Result<(), WouldBlock> {
+        // Operations stay behind if this function fails or an operation panics.
+        let mut mark_pending = MarkPendingOnDrop {
+            maybe_pending: &self.maybe_pending,
+            is_armed: true,
+        };
+
+        batch.apply(object_containers, when_busy)?;
+
+        // Cleared before the queued operations are taken, so that an operation queued after
+        // that sets it again.
+        self.maybe_pending.store(false, Ordering::Release);
+        std::mem::swap(&mut batch.operations, &mut *self.queued.lock());
+        batch.apply(object_containers, when_busy)?;
+
+        mark_pending.is_armed = false;
+        Ok(())
+    }
+}
+
+/// Sets `maybe_pending` when it is dropped while armed.
+struct MarkPendingOnDrop<'a> {
+    maybe_pending: &'a AtomicBool,
+    is_armed: bool,
+}
+
+impl Drop for MarkPendingOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.is_armed {
+            self.maybe_pending.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// What applying does when an object container is locked by other threads.
+#[derive(Clone, Copy)]
+enum WhenBusy<'a> {
+    /// Waits for the object container, with the gate closed meanwhile.
+    Wait(&'a Gate),
+    /// Leaves the operation and the ones behind it for a later call.
+    GiveUp,
 }
 
 #[derive(Default)]
@@ -81,7 +155,11 @@ impl Batch {
     ///
     /// One object container is locked at a time, and it is released before the next one is
     /// waited for.
-    fn apply(&mut self, object_containers: &ObjectContainers, gate: &Gate) {
+    fn apply(
+        &mut self,
+        object_containers: &ObjectContainers,
+        when_busy: WhenBusy<'_>,
+    ) -> Result<(), WouldBlock> {
         let Self {
             operations,
             applied,
@@ -100,7 +178,7 @@ impl Batch {
                     locked = Some(LockedObjectContainer {
                         index,
                         object_container: object_container.as_ref(),
-                        object_indices: write(object_container.object_indices(), gate),
+                        object_indices: write(object_container.object_indices(), when_busy)?,
                     });
                 }
             }
@@ -118,6 +196,8 @@ impl Batch {
         }
         operations.clear();
         *applied = 0;
+
+        Ok(())
     }
 }
 
@@ -138,19 +218,24 @@ impl LockedObjectContainer<'_> {
 
 /// Locks `lock` for writing.
 ///
-/// A thread that has to wait for the lock closes `gate` meanwhile. The lock's readers can then
+/// A thread that waits for the lock closes the gate meanwhile. The lock's readers can then
 /// finish, and no thread without a lock becomes a new reader, so the wait ends.
 fn write<'a, T: ?Sized>(
     lock: &'a RecursiveRwLock<T>,
-    gate: &Gate,
-) -> RecursiveRwLockWriteGuard<'a, T> {
+    when_busy: WhenBusy<'_>,
+) -> Result<RecursiveRwLockWriteGuard<'a, T>, WouldBlock> {
     if let Some(guard) = lock.try_write() {
-        return guard;
+        return Ok(guard);
     }
 
-    let closed_gate = gate.close();
-    let guard = lock.write();
-    closed_gate.open();
+    match when_busy {
+        WhenBusy::Wait(gate) => {
+            let closed_gate = gate.close();
+            let guard = lock.write();
+            closed_gate.open();
 
-    guard
+            Ok(guard)
+        }
+        WhenBusy::GiveUp => Err(WouldBlock),
+    }
 }

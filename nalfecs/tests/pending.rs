@@ -232,6 +232,113 @@ fn the_components_of_a_removed_object_are_dropped_once() {
     assert_eq!(drops.load(Ordering::SeqCst), 2);
 }
 
+fn counted(seed: i32, drops: &Arc<AtomicUsize>) -> Counted {
+    Counted {
+        position: Position(seed),
+        counts_drops: CountsDrops(Arc::clone(drops)),
+    }
+}
+
+fn counted_container() -> Container {
+    Container::new([
+        Box::new(CountedContainer::new()) as Box<dyn ObjectContainer>,
+        Box::new(RockContainer::new()),
+    ])
+}
+
+#[test]
+fn a_view_applies_what_was_queued_before_it() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+
+    container.remove_later(enemy);
+
+    assert_eq!(positions(&container, &[enemy]), [None]);
+}
+
+#[test]
+fn what_is_queued_during_a_view_is_applied_when_the_view_ends() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = counted_container();
+    let counted = add(&container, counted(1, &drops));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    {
+        let view = container.view(&descriptor);
+        container.remove_later(counted);
+
+        assert!(view.get(counted).is_some());
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+    }
+
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn nothing_is_applied_when_a_nested_view_ends() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = counted_container();
+    let counted = add(&container, counted(1, &drops));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    {
+        let _outer = container.view(&descriptor);
+        {
+            let _nested = container.view(&descriptor);
+            container.remove_later(counted);
+        }
+        // A view taken while another one is held applies nothing either.
+        let _ = container.view(&descriptor);
+
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+    }
+
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = counted_container();
+    let counted = add(&container, counted(1, &drops));
+    let rocks = [2, 3].map(|seed| add(&container, rock(seed)));
+    let counted_objects = container.view_descriptor(component_types!(CountsDrops));
+
+    std::thread::scope(|scope| {
+        let (viewing_sender, viewing) = mpsc::channel();
+        let (release, release_receiver) = mpsc::channel::<()>();
+
+        scope.spawn({
+            let (container, counted_objects) = (&container, &counted_objects);
+            move || {
+                let _view = container.view(counted_objects);
+                viewing_sender.send(()).expect("the main thread waits");
+                release_receiver.recv().expect("the main thread releases");
+            }
+        });
+        viewing.recv().expect("the other thread takes its view");
+
+        container.remove_later(rocks[0]);
+        container.remove_later(counted);
+        container.remove_later(rocks[1]);
+
+        // The second rock's removal is queued behind the counted object's, which has to wait.
+        assert_eq!(
+            positions(&container, &[rocks[0], counted, rocks[1]]),
+            [None, Some(Position(1)), Some(Position(3))]
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+        release.send(()).expect("the other thread waits");
+    });
+
+    assert_eq!(
+        positions(&container, &[rocks[0], counted, rocks[1]]),
+        [None, None, None]
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
 pub struct ViewsOnDrop(Container);
 
 impl Drop for ViewsOnDrop {
@@ -294,7 +401,6 @@ fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
         container.apply_pending();
     }));
     assert!(applied.is_err());
-    assert_eq!(positions(&container, &[rock]), [Some(Position(1))]);
 
     container.apply_pending();
     assert_eq!(positions(&container, &[rock]), [None]);

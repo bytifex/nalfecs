@@ -82,6 +82,11 @@ impl ApplyScope {
             _not_send: PhantomData,
         }
     }
+
+    /// Like [`enter`](Self::enter), but returns `None` where that panics.
+    pub(crate) fn try_enter() -> Option<Self> {
+        (HELD_VIEWS.get() == 0 && !APPLYING.get()).then(Self::enter)
+    }
 }
 
 impl Drop for ApplyScope {
