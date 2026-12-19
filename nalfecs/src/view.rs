@@ -5,8 +5,8 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
     ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
-    container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
-    object_container::ObjectIndices, pending::PendingQueue, view_descriptor::ViewDescriptorPart,
+    component_ref::ComponentSource, container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
+    pending::PendingQueue, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -80,7 +80,12 @@ impl<'a, L: ComponentList> View<'a, L> {
                     .get(part_descriptor.object_container_index)
                     .expect("the object container of a view descriptor's part exists");
 
-                ViewPart::lock(object_container.as_ref(), part_descriptor, when_locked)
+                ViewPart::lock(
+                    object_container.as_ref(),
+                    part_descriptor,
+                    pending,
+                    when_locked,
+                )
             })
             .collect::<Result<_, _>>()?;
 
@@ -99,12 +104,14 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub fn len(&self) -> usize {
         self.parts
             .iter()
-            .map(|part| part.object_indices.len())
+            .map(|part| part.source.object_indices.len())
             .sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.parts.iter().all(|part| part.object_indices.is_empty())
+        self.parts
+            .iter()
+            .all(|part| part.source.object_indices.is_empty())
     }
 
     /// The components of the object, or `None` if the object doesn't exist or lacks a component
@@ -113,8 +120,9 @@ impl<'a, L: ComponentList> View<'a, L> {
         let part = self
             .parts
             .iter()
-            .find(|part| part.descriptor.object_container_index == index.object_container_index)?;
+            .find(|part| part.source.object_container_index == index.object_container_index)?;
         let position = part
+            .source
             .object_indices
             .position_of(index.object_index_in_object_container)?;
 
@@ -134,7 +142,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub fn for_each(&self, mut f: impl FnMut(ObjectIndex, L::Refs<'_>)) {
         for part in &self.parts {
             let components = part.components::<L>();
-            for position in 0..part.object_indices.len() {
+            for position in 0..part.source.object_indices.len() {
                 if let Some((index, components)) = components.get(position) {
                     f(index, components);
                 }
@@ -155,7 +163,7 @@ impl<'v, L: ComponentList> IntoIterator for &'v View<'_, L> {
 /// The locks a view holds in one object container.
 struct ViewPart<'a> {
     descriptor: &'a ViewDescriptorPart,
-    object_indices: RecursiveRwLockReadGuard<'a, ObjectIndices>,
+    source: ComponentSource<'a>,
     /// The guards of `descriptor.component_container_ids`, in that order.
     component_containers: SboVec<RecursiveRwLockReadGuard<'a, dyn Any>, 8>,
 }
@@ -164,6 +172,7 @@ impl<'a> ViewPart<'a> {
     fn lock(
         object_container: &'a dyn ObjectContainer,
         descriptor: &'a ViewDescriptorPart,
+        pending: &'a PendingQueue,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         let object_indices = read(object_container.object_indices(), when_locked)?;
@@ -182,7 +191,11 @@ impl<'a> ViewPart<'a> {
 
         Ok(Self {
             descriptor,
-            object_indices,
+            source: ComponentSource {
+                object_container_index: descriptor.object_container_index,
+                object_indices,
+                pending,
+            },
             component_containers,
         })
     }
@@ -191,15 +204,19 @@ impl<'a> ViewPart<'a> {
     ///
     /// If the part was not locked for the component list `L`.
     fn components<L: ComponentList>(&self) -> PartComponents<'_, L> {
-        let mut component_containers = self
-            .descriptor
-            .positions_of_list_items
-            .iter()
-            .map(|position| &*self.component_containers[*position]);
+        let mut component_containers =
+            self.descriptor
+                .positions_of_list_items
+                .iter()
+                .map(|position| {
+                    (
+                        self.descriptor.component_container_ids[*position],
+                        &*self.component_containers[*position],
+                    )
+                });
 
         PartComponents {
-            descriptor: self.descriptor,
-            object_indices: &self.object_indices,
+            source: &self.source,
             slices: L::slices(&mut component_containers)
                 .expect("a view's part holds the component containers of its component list"),
         }
@@ -218,8 +235,7 @@ fn read<T: ?Sized>(
 
 /// The components of the list `L` of every object of one object container.
 struct PartComponents<'v, L: ComponentList> {
-    descriptor: &'v ViewDescriptorPart,
-    object_indices: &'v ObjectIndices,
+    source: &'v ComponentSource<'v>,
     slices: L::Slices<'v>,
 }
 
@@ -227,11 +243,11 @@ impl<'v, L: ComponentList> PartComponents<'v, L> {
     /// The object whose components are at `position` of the component containers.
     fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
         let index = ObjectIndex::new(
-            self.descriptor.object_container_index,
-            self.object_indices.index_at(position)?,
+            self.source.object_container_index,
+            self.source.object_indices.index_at(position)?,
         );
 
-        Some((index, L::refs(self.slices, position)?))
+        Some((index, L::refs(self.slices, position, self.source)?))
     }
 }
 
@@ -253,7 +269,7 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
             }
 
             let part = self.parts.next()?;
-            self.current_part = Some((part.components(), 0..part.object_indices.len()));
+            self.current_part = Some((part.components(), 0..part.source.object_indices.len()));
         }
     }
 }

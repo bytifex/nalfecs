@@ -3,7 +3,9 @@ use std::{
     marker::PhantomData,
 };
 
-use crate::{ComponentContainer, ComponentRef};
+use crate::{
+    ComponentContainer, ComponentContainerId, ComponentRef, component_ref::ComponentSource,
+};
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
 pub struct ComponentTypes<L> {
@@ -42,15 +44,22 @@ pub trait ComponentList: sealed::Sealed + 'static {
     fn component_types(visit: &mut impl FnMut(TypeId));
 
     /// Takes one `ComponentContainer` per component type from `component_containers`, in list
-    /// order. Returns `None` if one is missing or stores another component type.
+    /// order, each with its id. Returns `None` if one is missing or stores another component
+    /// type.
     #[doc(hidden)]
     fn slices<'v>(
-        component_containers: &mut impl Iterator<Item = &'v dyn Any>,
+        component_containers: &mut impl Iterator<Item = (ComponentContainerId, &'v dyn Any)>,
     ) -> Option<Self::Slices<'v>>;
 
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
+    ///
+    /// `source` is the object container the slices come from.
     #[doc(hidden)]
-    fn refs<'v>(slices: Self::Slices<'v>, position: usize) -> Option<Self::Refs<'v>>;
+    fn refs<'v>(
+        slices: Self::Slices<'v>,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> Option<Self::Refs<'v>>;
 }
 
 impl ComponentList for () {
@@ -60,19 +69,23 @@ impl ComponentList for () {
     fn component_types(_visit: &mut impl FnMut(TypeId)) {}
 
     fn slices<'v>(
-        _component_containers: &mut impl Iterator<Item = &'v dyn Any>,
+        _component_containers: &mut impl Iterator<Item = (ComponentContainerId, &'v dyn Any)>,
     ) -> Option<Self::Slices<'v>> {
         Some(())
     }
 
-    fn refs<'v>(_slices: Self::Slices<'v>, _position: usize) -> Option<Self::Refs<'v>> {
+    fn refs<'v>(
+        _slices: Self::Slices<'v>,
+        _position: usize,
+        _source: &'v ComponentSource<'v>,
+    ) -> Option<Self::Refs<'v>> {
         Some(())
     }
 }
 
 impl<Head: 'static, Tail: ComponentList> ComponentList for (Head, Tail) {
     type Refs<'v> = (ComponentRef<'v, Head>, Tail::Refs<'v>);
-    type Slices<'v> = (&'v [Head], Tail::Slices<'v>);
+    type Slices<'v> = ((&'v [Head], ComponentContainerId), Tail::Slices<'v>);
 
     fn component_types(visit: &mut impl FnMut(TypeId)) {
         visit(TypeId::of::<Head>());
@@ -80,20 +93,24 @@ impl<Head: 'static, Tail: ComponentList> ComponentList for (Head, Tail) {
     }
 
     fn slices<'v>(
-        component_containers: &mut impl Iterator<Item = &'v dyn Any>,
+        component_containers: &mut impl Iterator<Item = (ComponentContainerId, &'v dyn Any)>,
     ) -> Option<Self::Slices<'v>> {
-        let head = component_containers
-            .next()?
+        let (id, component_container) = component_containers.next()?;
+        let head = component_container
             .downcast_ref::<ComponentContainer<Head>>()?
             .as_slice();
 
-        Some((head, Tail::slices(component_containers)?))
+        Some(((head, id), Tail::slices(component_containers)?))
     }
 
-    fn refs<'v>((head, tail): Self::Slices<'v>, position: usize) -> Option<Self::Refs<'v>> {
+    fn refs<'v>(
+        ((head, id), tail): Self::Slices<'v>,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> Option<Self::Refs<'v>> {
         Some((
-            ComponentRef::new(head.get(position)?),
-            Tail::refs(tail, position)?,
+            ComponentRef::new(head.get(position)?, source, position, id),
+            Tail::refs(tail, position, source)?,
         ))
     }
 }

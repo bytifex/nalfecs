@@ -16,6 +16,7 @@ mod object_container_index;
 mod object_index;
 mod object_index_in_object_container;
 mod pending;
+mod update_component;
 mod view;
 mod view_descriptor;
 mod would_block;
