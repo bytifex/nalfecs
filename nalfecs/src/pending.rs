@@ -3,8 +3,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
-    ObjectContainerIndex, ObjectIndex, container::ObjectContainers, dyn_vec::DynVec, gate::Gate,
-    lock_scope::ApplyScope, object_container::ErasedObjects, would_block::WouldBlock,
+    ObjectContainerIndex, ObjectIndex,
+    container::ObjectContainers,
+    dyn_vec::DynVec,
+    gate::Gate,
+    lock_scope::ApplyScope,
+    object_container::ErasedObjects,
+    tick::{ChangeClock, Tick},
+    would_block::WouldBlock,
 };
 
 /// A change to the objects of one or more object containers, to be applied later.
@@ -16,7 +22,8 @@ pub(crate) trait PendingOperation: Send {
     fn object_container_index(&self, n: usize) -> ObjectContainerIndex;
 
     /// Applies the change to `objects`, which are the objects of the `n`th object container.
-    fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects);
+    /// What it changes counts as changed at `tick`.
+    fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects, tick: Tick);
 }
 
 /// Removes an object, if it exists.
@@ -33,7 +40,7 @@ impl PendingOperation for RemoveObject {
         self.index.object_container_index
     }
 
-    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects, _tick: Tick) {
         objects.remove(self.index.object_index_in_object_container);
     }
 }
@@ -49,9 +56,15 @@ pub(crate) struct PendingQueue {
     /// False only if `queued` and `batch` hold nothing to apply. It lets a thread skip both
     /// locks when nothing is queued.
     maybe_pending: AtomicBool,
+    clock: ChangeClock,
 }
 
 impl PendingQueue {
+    /// The clock of the changes that are made to the objects this queue is applied to.
+    pub(crate) fn clock(&self) -> &ChangeClock {
+        &self.clock
+    }
+
     pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
         self.queued.lock().push(operation, |operation| operation);
         self.maybe_pending.store(true, Ordering::Release);
@@ -109,13 +122,13 @@ impl PendingQueue {
             is_armed: true,
         };
 
-        batch.apply(object_containers, when_busy)?;
+        batch.apply(object_containers, when_busy, &self.clock)?;
 
         // Cleared before the queued operations are taken, so that an operation queued after
         // that sets it again.
         self.maybe_pending.store(false, Ordering::Release);
         std::mem::swap(&mut batch.operations, &mut *self.queued.lock());
-        batch.apply(object_containers, when_busy)?;
+        batch.apply(object_containers, when_busy, &self.clock)?;
 
         mark_pending.is_armed = false;
         Ok(())
@@ -163,6 +176,7 @@ impl Batch {
         &mut self,
         object_containers: &ObjectContainers,
         when_busy: WhenBusy<'_>,
+        clock: &ChangeClock,
     ) -> Result<(), WouldBlock> {
         let Self {
             operations,
@@ -182,9 +196,11 @@ impl Batch {
                     }
                     // An index of another container may name no object container of this one.
                     if let Some(object_container) = object_containers.get(index) {
+                        let objects = write(object_container.objects(), when_busy)?;
                         locked = Some(LockedObjectContainer {
                             index,
-                            objects: write(object_container.objects(), when_busy)?,
+                            objects,
+                            tick: clock.next(),
                         });
                     }
                 }
@@ -192,7 +208,7 @@ impl Batch {
                 // Counted first, so that a change that panics is not applied again.
                 *applied_object_containers += 1;
                 if let Some(locked) = &mut locked {
-                    operation.apply(n, &mut *locked.objects);
+                    operation.apply(n, &mut *locked.objects, locked.tick);
                 }
             }
 
@@ -215,6 +231,8 @@ impl Batch {
 struct LockedObjectContainer<'a> {
     index: ObjectContainerIndex,
     objects: RecursiveRwLockWriteGuard<'a, dyn ErasedObjects>,
+    /// The tick of the changes that are made while it is locked.
+    tick: Tick,
 }
 
 impl LockedObjectContainer<'_> {

@@ -1,5 +1,6 @@
 mod add_object;
 mod bulk_update;
+mod change;
 mod component_container;
 mod component_containers;
 mod component_list;
@@ -18,12 +19,14 @@ mod object_index;
 mod object_index_in_object_container;
 mod optional_component;
 mod pending;
+mod tick;
 mod unknown_object_type;
 mod update_component;
 mod view;
 mod view_descriptor;
 mod would_block;
 
+pub use change::Change;
 pub use component_container::*;
 pub use component_containers::ComponentContainers;
 pub use component_list::{ComponentList, ComponentListItem, ComponentTypes, Optional, Required};

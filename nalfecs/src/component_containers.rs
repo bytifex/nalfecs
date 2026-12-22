@@ -2,7 +2,7 @@ use std::any::{Any, TypeId};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 
-use crate::{ComponentContainer, ComponentContainerId};
+use crate::{ComponentContainer, ComponentContainerId, tick::Tick};
 
 /// The component containers of one object type, as nested pairs: `()` is none, and
 /// `(ComponentContainer<Head>, Tail)` is the component container of `Head` followed by the
@@ -34,9 +34,14 @@ pub trait ComponentContainers: sealed::Sealed + Default + Send + Sync + 'static 
     #[doc(hidden)]
     fn all_mut<'a>(&'a mut self, all: &mut SboVec<Option<&'a mut dyn Any>, 16>);
 
-    /// Appends the components of one object.
+    /// Starts tracking the changes of the component container with the given id, if there is
+    /// one.
     #[doc(hidden)]
-    fn push(&mut self, components: Self::Components);
+    fn track(&mut self, id: ComponentContainerId);
+
+    /// Appends the components of one object, changed at `tick`.
+    #[doc(hidden)]
+    fn push(&mut self, components: Self::Components, tick: Tick);
 
     /// Takes out the components at `position`, and moves the last object's components there.
     ///
@@ -67,7 +72,9 @@ impl ComponentContainers for () {
 
     fn all_mut<'a>(&'a mut self, _all: &mut SboVec<Option<&'a mut dyn Any>, 16>) {}
 
-    fn push(&mut self, _components: Self::Components) {}
+    fn track(&mut self, _id: ComponentContainerId) {}
+
+    fn push(&mut self, _components: Self::Components, _tick: Tick) {}
 
     fn swap_remove(&mut self, _position: usize) -> Self::Components {}
 }
@@ -109,9 +116,16 @@ where
         self.1.all_mut(all);
     }
 
-    fn push(&mut self, (head, tail): Self::Components) {
-        self.0.__push(head);
-        self.1.push(tail);
+    fn track(&mut self, id: ComponentContainerId) {
+        match id.checked_sub(1) {
+            None => self.0.track(),
+            Some(id_in_tail) => self.1.track(id_in_tail),
+        }
+    }
+
+    fn push(&mut self, (head, tail): Self::Components, tick: Tick) {
+        self.0.__push(head, tick);
+        self.1.push(tail, tick);
     }
 
     fn swap_remove(&mut self, position: usize) -> Self::Components {

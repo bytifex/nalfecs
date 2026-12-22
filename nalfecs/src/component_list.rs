@@ -7,7 +7,7 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
     ComponentContainer, ComponentContainerId, ComponentMut, ComponentRef, OptionalComponent,
-    OptionalComponentMut, OptionalComponentRef, component_ref::ComponentSource,
+    OptionalComponentMut, OptionalComponentRef, component_ref::ComponentSource, tick::Tick,
 };
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
@@ -110,16 +110,21 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         component_container: Option<&'m mut dyn Any>,
     ) -> Option<Self::SliceMut<'m>>;
 
-    /// The component at `position`, or `None` if the slice is shorter than that.
+    /// The component at `position`, or `None` if the slice is shorter than that. What is
+    /// written through it counts as changed at `tick`.
     #[doc(hidden)]
-    fn at_mut<'s>(slice: &'s mut Self::SliceMut<'_>, position: usize) -> Option<Self::Mut<'s>>;
+    fn at_mut<'s>(
+        slice: &'s mut Self::SliceMut<'_>,
+        position: usize,
+        tick: Tick,
+    ) -> Option<Self::Mut<'s>>;
 }
 
 impl<C: 'static> ComponentListItem for Required<C> {
     type Ref<'v> = ComponentRef<'v, C>;
     type Mut<'m> = ComponentMut<'m, C>;
-    type Slice<'v> = (&'v [C], ComponentContainerId);
-    type SliceMut<'m> = &'m mut [C];
+    type Slice<'v> = (TrackedSlice<'v, C>, ComponentContainerId);
+    type SliceMut<'m> = TrackedSliceMut<'m, C>;
 
     fn locate(
         component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
@@ -136,24 +141,16 @@ impl<C: 'static> ComponentListItem for Required<C> {
         let ComponentLocation::Stored(id) = location else {
             return None;
         };
-        let components = component_container?
-            .downcast_ref::<ComponentContainer<C>>()?
-            .as_slice();
 
-        Some((components, id))
+        Some((TrackedSlice::of(component_container?)?, id))
     }
 
     fn at<'v>(
-        (components, id): Self::Slice<'v>,
+        (slice, id): Self::Slice<'v>,
         position: usize,
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
-        Some(ComponentRef::new(
-            components.get(position)?,
-            source,
-            position,
-            id,
-        ))
+        slice.at(position, source, id)
     }
 
     fn slice_mut<'m>(
@@ -164,23 +161,100 @@ impl<C: 'static> ComponentListItem for Required<C> {
             return None;
         };
 
-        Some(
-            component_container?
-                .downcast_mut::<ComponentContainer<C>>()?
-                .as_mut_slice(),
-        )
+        TrackedSliceMut::of(component_container?)
     }
 
-    fn at_mut<'s>(slice: &'s mut Self::SliceMut<'_>, position: usize) -> Option<Self::Mut<'s>> {
-        Some(ComponentMut::new(slice.get_mut(position)?))
+    fn at_mut<'s>(
+        slice: &'s mut Self::SliceMut<'_>,
+        position: usize,
+        tick: Tick,
+    ) -> Option<Self::Mut<'s>> {
+        slice.at_mut(position, tick)
+    }
+}
+
+/// The components of one component container, with the ticks of their last changes if the
+/// changes are tracked.
+#[doc(hidden)]
+pub struct TrackedSlice<'v, C> {
+    components: &'v [C],
+    changed_at: Option<&'v [Tick]>,
+}
+
+impl<C> Clone for TrackedSlice<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C> Copy for TrackedSlice<'_, C> {}
+
+impl<'v, C: 'static> TrackedSlice<'v, C> {
+    /// Returns `None` if `component_container` is not a `ComponentContainer<C>`.
+    fn of(component_container: &'v dyn Any) -> Option<Self> {
+        let component_container = component_container.downcast_ref::<ComponentContainer<C>>()?;
+
+        Some(Self {
+            components: component_container.as_slice(),
+            changed_at: component_container.changed_at(),
+        })
+    }
+
+    /// The component at `position`, which is in the component container `id` of `source`.
+    fn at(
+        self,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+        id: ComponentContainerId,
+    ) -> Option<ComponentRef<'v, C>> {
+        Some(ComponentRef::new(
+            self.components.get(position)?,
+            self.changed_at
+                .and_then(|changed_at| changed_at.get(position)),
+            source,
+            position,
+            id,
+        ))
+    }
+}
+
+/// Like [`TrackedSlice`], for writing.
+#[doc(hidden)]
+pub struct TrackedSliceMut<'m, C> {
+    components: &'m mut [C],
+    changed_at: Option<&'m mut [Tick]>,
+}
+
+impl<'m, C: 'static> TrackedSliceMut<'m, C> {
+    /// Returns `None` if `component_container` is not a `ComponentContainer<C>`.
+    fn of(component_container: &'m mut dyn Any) -> Option<Self> {
+        let (components, changed_at) = component_container
+            .downcast_mut::<ComponentContainer<C>>()?
+            .split_mut();
+
+        Some(Self {
+            components,
+            changed_at,
+        })
+    }
+
+    /// The component at `position`. What is written through it counts as changed at `tick`.
+    fn at_mut(&mut self, position: usize, tick: Tick) -> Option<ComponentMut<'_, C>> {
+        Some(ComponentMut::new(
+            self.components.get_mut(position)?,
+            self.changed_at
+                .as_deref_mut()
+                .and_then(|changed_at| changed_at.get_mut(position)),
+            tick,
+        ))
     }
 }
 
 /// The components of every object of one object container, for an [`Optional`] entry.
 #[doc(hidden)]
 pub enum OptionalSlice<'v, C> {
-    Present(&'v [C], ComponentContainerId),
-    Optional(&'v [Option<C>], ComponentContainerId),
+    Present(TrackedSlice<'v, C>, ComponentContainerId),
+    Optional(TrackedSlice<'v, Option<C>>, ComponentContainerId),
     Absent,
 }
 
@@ -195,8 +269,8 @@ impl<C> Copy for OptionalSlice<'_, C> {}
 /// Like [`OptionalSlice`], for writing.
 #[doc(hidden)]
 pub enum OptionalSliceMut<'m, C> {
-    Present(&'m mut [C]),
-    Optional(&'m mut [Option<C>]),
+    Present(TrackedSliceMut<'m, C>),
+    Optional(TrackedSliceMut<'m, Option<C>>),
     Absent,
 }
 
@@ -225,18 +299,12 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         component_container: Option<&'v dyn Any>,
     ) -> Option<Self::Slice<'v>> {
         Some(match location {
-            ComponentLocation::Stored(id) => OptionalSlice::Present(
-                component_container?
-                    .downcast_ref::<ComponentContainer<C>>()?
-                    .as_slice(),
-                id,
-            ),
-            ComponentLocation::StoredAsOption(id) => OptionalSlice::Optional(
-                component_container?
-                    .downcast_ref::<ComponentContainer<Option<C>>>()?
-                    .as_slice(),
-                id,
-            ),
+            ComponentLocation::Stored(id) => {
+                OptionalSlice::Present(TrackedSlice::of(component_container?)?, id)
+            }
+            ComponentLocation::StoredAsOption(id) => {
+                OptionalSlice::Optional(TrackedSlice::of(component_container?)?, id)
+            }
             ComponentLocation::Missing => OptionalSlice::Absent,
         })
     }
@@ -247,12 +315,12 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
         Some(match slice {
-            OptionalSlice::Present(components, id) => OptionalComponent::Present(
-                ComponentRef::new(components.get(position)?, source, position, id),
-            ),
-            OptionalSlice::Optional(components, id) => OptionalComponent::Optional(
-                ComponentRef::new(components.get(position)?, source, position, id),
-            ),
+            OptionalSlice::Present(slice, id) => {
+                OptionalComponent::Present(slice.at(position, source, id)?)
+            }
+            OptionalSlice::Optional(slice, id) => {
+                OptionalComponent::Optional(slice.at(position, source, id)?)
+            }
             OptionalSlice::Absent => OptionalComponent::Absent,
         })
     }
@@ -262,27 +330,27 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         component_container: Option<&'m mut dyn Any>,
     ) -> Option<Self::SliceMut<'m>> {
         Some(match location {
-            ComponentLocation::Stored(_id) => OptionalSliceMut::Present(
-                component_container?
-                    .downcast_mut::<ComponentContainer<C>>()?
-                    .as_mut_slice(),
-            ),
-            ComponentLocation::StoredAsOption(_id) => OptionalSliceMut::Optional(
-                component_container?
-                    .downcast_mut::<ComponentContainer<Option<C>>>()?
-                    .as_mut_slice(),
-            ),
+            ComponentLocation::Stored(_id) => {
+                OptionalSliceMut::Present(TrackedSliceMut::of(component_container?)?)
+            }
+            ComponentLocation::StoredAsOption(_id) => {
+                OptionalSliceMut::Optional(TrackedSliceMut::of(component_container?)?)
+            }
             ComponentLocation::Missing => OptionalSliceMut::Absent,
         })
     }
 
-    fn at_mut<'s>(slice: &'s mut Self::SliceMut<'_>, position: usize) -> Option<Self::Mut<'s>> {
+    fn at_mut<'s>(
+        slice: &'s mut Self::SliceMut<'_>,
+        position: usize,
+        tick: Tick,
+    ) -> Option<Self::Mut<'s>> {
         Some(match slice {
-            OptionalSliceMut::Present(components) => {
-                OptionalComponent::Present(ComponentMut::new(components.get_mut(position)?))
+            OptionalSliceMut::Present(slice) => {
+                OptionalComponent::Present(slice.at_mut(position, tick)?)
             }
-            OptionalSliceMut::Optional(components) => {
-                OptionalComponent::Optional(ComponentMut::new(components.get_mut(position)?))
+            OptionalSliceMut::Optional(slice) => {
+                OptionalComponent::Optional(slice.at_mut(position, tick)?)
             }
             OptionalSliceMut::Absent => OptionalComponent::Absent,
         })
@@ -345,8 +413,13 @@ pub trait ComponentList: sealed::Sealed + 'static {
     ) -> Option<Self::SlicesMut<'m>>;
 
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
+    /// What is written through them counts as changed at `tick`.
     #[doc(hidden)]
-    fn muts<'s>(slices: &'s mut Self::SlicesMut<'_>, position: usize) -> Option<Self::Muts<'s>>;
+    fn muts<'s>(
+        slices: &'s mut Self::SlicesMut<'_>,
+        position: usize,
+        tick: Tick,
+    ) -> Option<Self::Muts<'s>>;
 }
 
 impl ComponentList for () {
@@ -382,7 +455,11 @@ impl ComponentList for () {
         Some(())
     }
 
-    fn muts<'s>(_slices: &'s mut Self::SlicesMut<'_>, _position: usize) -> Option<Self::Muts<'s>> {
+    fn muts<'s>(
+        _slices: &'s mut Self::SlicesMut<'_>,
+        _position: usize,
+        _tick: Tick,
+    ) -> Option<Self::Muts<'s>> {
         Some(())
     }
 }
@@ -437,8 +514,12 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     fn muts<'s>(
         (head, tail): &'s mut Self::SlicesMut<'_>,
         position: usize,
+        tick: Tick,
     ) -> Option<Self::Muts<'s>> {
-        Some((Head::at_mut(head, position)?, Tail::muts(tail, position)?))
+        Some((
+            Head::at_mut(head, position, tick)?,
+            Tail::muts(tail, position, tick)?,
+        ))
     }
 }
 

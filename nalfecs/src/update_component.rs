@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use crate::{
     ComponentContainer, ComponentContainerId, ObjectContainerIndex, ObjectIndex,
-    object_container::ErasedObjects, pending::PendingOperation,
+    object_container::ErasedObjects, pending::PendingOperation, tick::Tick,
 };
 
 /// Calls a closure with one component of an object, if the object exists.
@@ -40,7 +40,7 @@ impl<C: 'static, F: FnOnce(&mut C) + Send> PendingOperation for UpdateComponent<
         self.index.object_container_index
     }
 
-    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects, tick: Tick) {
         let Some(update) = self.update.take() else {
             return;
         };
@@ -51,13 +51,21 @@ impl<C: 'static, F: FnOnce(&mut C) + Send> PendingOperation for UpdateComponent<
             return;
         };
 
-        let component = objects
+        let Some(component_container) = objects
             .component_container_mut(self.component_container_id)
             .and_then(|component_container| {
                 component_container.downcast_mut::<ComponentContainer<C>>()
             })
-            .and_then(|component_container| component_container.get_mut(position));
-        if let Some(component) = component {
+        else {
+            return;
+        };
+
+        let (components, changed_at) = component_container.split_mut();
+        if let Some(component) = components.get_mut(position) {
+            if let Some(changed_at) = changed_at.and_then(|changed_at| changed_at.get_mut(position))
+            {
+                *changed_at = tick;
+            }
             update(component);
         }
     }

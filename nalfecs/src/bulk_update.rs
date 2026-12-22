@@ -4,7 +4,7 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
     ComponentList, ObjectContainerIndex, ObjectIndex, component_list::ComponentLocation,
-    object_container::ErasedObjects, pending::PendingOperation,
+    object_container::ErasedObjects, pending::PendingOperation, tick::Tick,
     view_descriptor::ViewDescriptorPart,
 };
 
@@ -75,7 +75,7 @@ where
         self.parts[n].object_container_index
     }
 
-    fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects) {
+    fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects, tick: Tick) {
         let part = &self.parts[n];
         let (object_indices, mut all_component_containers) = objects.split_mut();
 
@@ -96,7 +96,7 @@ where
         for position in 0..object_indices.len() {
             let (Some(index), Some(components)) = (
                 object_indices.index_at(position),
-                L::muts(&mut slices, position),
+                L::muts(&mut slices, position, tick),
             ) else {
                 continue;
             };

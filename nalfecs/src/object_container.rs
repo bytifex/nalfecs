@@ -3,7 +3,9 @@ use std::any::{Any, TypeId};
 use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
 use parking_lot::RecursiveRwLock;
 
-use crate::{ComponentContainerId, ComponentContainers, Object, ObjectIndexInObjectContainer};
+use crate::{
+    ComponentContainerId, ComponentContainers, Object, ObjectIndexInObjectContainer, tick::Tick,
+};
 
 pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 
@@ -31,10 +33,15 @@ pub struct Objects<C> {
 }
 
 impl<C: ComponentContainers> Objects<C> {
-    /// Stores an object, given as its components, and returns its index.
-    pub(crate) fn add(&mut self, components: C::Components) -> ObjectIndexInObjectContainer {
+    /// Stores an object, given as its components, and returns its index. The components
+    /// count as changed at `tick`.
+    pub(crate) fn add(
+        &mut self,
+        components: C::Components,
+        tick: Tick,
+    ) -> ObjectIndexInObjectContainer {
         let index = self.object_indices.insert(());
-        self.component_containers.push(components);
+        self.component_containers.push(components, tick);
 
         index
     }
@@ -111,8 +118,13 @@ pub struct ObjectContainerOf<T: Object> {
 
 impl<T: Object> Default for ObjectContainerOf<T> {
     fn default() -> Self {
+        let mut objects = Objects::<T::ComponentContainers>::default();
+        for id in T::TRACKED_COMPONENT_CONTAINERS {
+            objects.component_containers.track(*id);
+        }
+
         Self {
-            objects: RecursiveRwLock::default(),
+            objects: RecursiveRwLock::new(objects),
         }
     }
 }

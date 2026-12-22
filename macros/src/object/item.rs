@@ -66,7 +66,24 @@ impl Item {
     }
 
     pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream, container_name: &syn::Ident) {
-        let item_struct = &self.0;
+        // The struct without the `#[tracked]` attributes, which only this macro understands.
+        let mut item_struct = self.0.clone();
+        let tracked_component_containers = item_struct
+            .fields
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, field)| {
+                let attribute_count = field.attrs.len();
+                field
+                    .attrs
+                    .retain(|attribute| !attribute.path().is_ident("tracked"));
+
+                (field.attrs.len() < attribute_count)
+                    .then(|| syn::LitInt::new(&id.to_string(), proc_macro2::Span::call_site()))
+            })
+            .collect::<Vec<_>>();
+
+        let item_struct = &item_struct;
         let item_name = &item_struct.ident;
         let visibility = &item_struct.vis;
 
@@ -121,6 +138,9 @@ impl Item {
 
             impl ::nalfecs::Object for #item_name {
                 type ComponentContainers = #component_containers;
+
+                const TRACKED_COMPONENT_CONTAINERS: &'static [::nalfecs::ComponentContainerId] =
+                    &[#(#tracked_component_containers),*];
 
                 fn into_components(
                     self,

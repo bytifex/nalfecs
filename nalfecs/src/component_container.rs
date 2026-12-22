@@ -1,3 +1,5 @@
+use crate::tick::Tick;
+
 /// The number of a component container within its object container.
 pub type ComponentContainerId = u16;
 
@@ -8,6 +10,8 @@ pub type ComponentContainerId = u16;
 /// components of the same objects in the same order.
 pub struct ComponentContainer<T> {
     inner: Vec<T>,
+    /// For each component the tick of its last change, if the changes are tracked.
+    changed_at: Option<Vec<Tick>>,
 }
 
 impl<T> Default for ComponentContainer<T> {
@@ -18,7 +22,10 @@ impl<T> Default for ComponentContainer<T> {
 
 impl<T> ComponentContainer<T> {
     pub fn new() -> Self {
-        Self { inner: Vec::new() }
+        Self {
+            inner: Vec::new(),
+            changed_at: None,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -33,16 +40,8 @@ impl<T> ComponentContainer<T> {
         &self.inner
     }
 
-    pub fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.inner
-    }
-
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.inner.iter()
-    }
-
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
-        self.inner.iter_mut()
     }
 
     /// The component at `position` in the dense storage.
@@ -50,16 +49,33 @@ impl<T> ComponentContainer<T> {
         self.inner.get(position)
     }
 
-    /// The component at `position` in the dense storage.
-    pub fn get_mut(&mut self, position: usize) -> Option<&mut T> {
-        self.inner.get_mut(position)
+    /// For each component the tick of its last change, if the changes are tracked.
+    pub(crate) fn changed_at(&self) -> Option<&[Tick]> {
+        self.changed_at.as_deref()
     }
 
-    /// Appends a component. The other component containers of the object type must get the
-    /// same object's components, or they no longer list the same objects in the same order.
+    /// The components, and for each of them the tick of its last change, if the changes are
+    /// tracked. Whoever changes a component writes the tick of the change there.
+    pub(crate) fn split_mut(&mut self) -> (&mut [T], Option<&mut [Tick]>) {
+        (&mut self.inner, self.changed_at.as_deref_mut())
+    }
+
+    /// Starts tracking changes. The components that exist already count as never changed.
+    pub(crate) fn track(&mut self) {
+        if self.changed_at.is_none() {
+            self.changed_at = Some(vec![0; self.inner.len()]);
+        }
+    }
+
+    /// Appends a component, changed at `tick`. The other component containers of the object
+    /// type must get the same object's components, or they no longer list the same objects in
+    /// the same order.
     #[doc(hidden)]
-    pub fn __push(&mut self, item: T) {
+    pub fn __push(&mut self, item: T, tick: Tick) {
         self.inner.push(item);
+        if let Some(changed_at) = &mut self.changed_at {
+            changed_at.push(tick);
+        }
     }
 
     /// Takes out the component at `position`, and moves the last one there. The other component
@@ -67,6 +83,10 @@ impl<T> ComponentContainer<T> {
     /// objects in the same order.
     #[doc(hidden)]
     pub fn __swap_remove(&mut self, position: usize) -> T {
+        if let Some(changed_at) = &mut self.changed_at {
+            changed_at.swap_remove(position);
+        }
+
         self.inner.swap_remove(position)
     }
 }

@@ -179,7 +179,13 @@ impl Container {
         };
 
         let mut objects = self.gate.write(&object_container.objects);
-        let index = objects.add(object.into_components());
+        // Without tracked components, nothing records the tick.
+        let tick = if T::TRACKED_COMPONENT_CONTAINERS.is_empty() {
+            0
+        } else {
+            self.pending.clock().next()
+        };
+        let index = objects.add(object.into_components(), tick);
         // The threads that waited meanwhile come before any thread that arrives later.
         parking_lot::RecursiveRwLockWriteGuard::unlock_fair(objects);
 

@@ -173,12 +173,17 @@ impl<'a> ViewPart<'a> {
         pending: &'a PendingQueue,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
+        let objects = read(object_container.objects(), when_locked)?;
+        // Read with the lock held, so that it covers every change made before the lock.
+        let last_visit = descriptor.visit(pending.clock().latest());
+
         Ok(Self {
             descriptor,
             source: ComponentSource {
                 object_container_index: descriptor.object_container_index,
-                objects: read(object_container.objects(), when_locked)?,
+                objects,
                 pending,
+                last_visit,
             },
         })
     }

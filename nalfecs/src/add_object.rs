@@ -2,6 +2,7 @@ use crate::{
     Object, ObjectContainerIndex,
     object_container::{ErasedObjects, Objects},
     pending::PendingOperation,
+    tick::Tick,
 };
 
 /// Stores an object.
@@ -30,7 +31,7 @@ impl<T: Object + Send> PendingOperation for AddObject<T> {
         self.object_container_index
     }
 
-    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects, tick: Tick) {
         let Some(objects) = objects
             .as_any_mut()
             .downcast_mut::<Objects<T::ComponentContainers>>()
@@ -39,7 +40,7 @@ impl<T: Object + Send> PendingOperation for AddObject<T> {
         };
 
         if let Some(object) = self.object.take() {
-            objects.add(object.into_components());
+            objects.add(object.into_components(), tick);
         }
     }
 }
