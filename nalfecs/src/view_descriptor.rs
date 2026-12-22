@@ -1,9 +1,9 @@
-use std::{any::TypeId, marker::PhantomData, sync::Arc};
+use std::{marker::PhantomData, sync::Arc};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
-    ComponentContainerId, ComponentList, ObjectContainer, ObjectContainerIndex,
+    ComponentList, ObjectContainer, ObjectContainerIndex, component_list::ComponentLocation,
     container::ObjectContainers,
 };
 
@@ -19,17 +19,10 @@ pub struct ViewDescriptor<L> {
 
 impl<L: ComponentList> ViewDescriptor<L> {
     pub(crate) fn new(object_containers: &Arc<ObjectContainers>) -> Self {
-        let mut component_types = SboVec::<TypeId, 8>::new();
-        L::component_types(&mut |component_type| component_types.push(component_type));
-
         let parts = object_containers
             .iter_with_index()
             .filter_map(|(object_container_index, object_container)| {
-                ViewDescriptorPart::new(
-                    object_container_index,
-                    object_container.as_ref(),
-                    &component_types,
-                )
+                ViewDescriptorPart::new::<L>(object_container_index, object_container.as_ref())
             })
             .collect();
 
@@ -41,28 +34,28 @@ impl<L: ComponentList> ViewDescriptor<L> {
     }
 }
 
-/// Where one object container stores the component types of a list.
+/// Where one object container stores the components of a list.
 pub(crate) struct ViewDescriptorPart {
     pub(crate) object_container_index: ObjectContainerIndex,
-    /// The component container of each component type of the list, in list order.
-    pub(crate) component_container_ids: SboVec<ComponentContainerId, 8>,
+    /// Where the component of each entry of the list is stored, in list order.
+    pub(crate) component_locations: SboVec<ComponentLocation, 8>,
 }
 
 impl ViewDescriptorPart {
-    /// Returns `None` if `object_container` lacks one of `component_types`.
-    fn new(
+    /// Returns `None` if the list `L` doesn't cover `object_container`.
+    fn new<L: ComponentList>(
         object_container_index: ObjectContainerIndex,
         object_container: &dyn ObjectContainer,
-        component_types: &[TypeId],
     ) -> Option<Self> {
-        let component_container_ids = component_types
-            .iter()
-            .map(|component_type| object_container.component_container_id(*component_type))
-            .collect::<Option<_>>()?;
+        let mut component_locations = SboVec::new();
+        L::locate(
+            &mut |component_type| object_container.component_container_id(component_type),
+            &mut component_locations,
+        )?;
 
         Some(Self {
             object_container_index,
-            component_container_ids,
+            component_locations,
         })
     }
 }

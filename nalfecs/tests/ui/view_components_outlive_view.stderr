@@ -8,7 +8,7 @@ error[E0716]: temporary value dropped while borrowed
 16 |     println!("{}", components.len());
    |                    ---------- borrow later used here
    |
-help: consider consuming the `View<'_, (Position, ())>` when turning it into an `Iterator`
+help: consider consuming the `View<'_, (Required<Position>, ())>` when turning it into an `Iterator`
    |
 15 |     let components: Vec<_> = container.view(&descriptor).into_iter().collect();
    |                                                          +++++

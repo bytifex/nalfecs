@@ -17,12 +17,38 @@ impl syn::parse::Parse for Item {
 }
 
 impl Item {
+    /// `C`, if `ty` is written as `Option<C>`.
+    fn option_argument(ty: &syn::Type) -> Option<&syn::Type> {
+        let syn::Type::Path(type_path) = ty else {
+            return None;
+        };
+        let segment = type_path.path.segments.last()?;
+        if segment.ident != "Option" {
+            return None;
+        }
+        let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return None;
+        };
+
+        match arguments.args.first() {
+            Some(syn::GenericArgument::Type(argument)) if arguments.args.len() == 1 => {
+                Some(argument)
+            }
+            _ => None,
+        }
+    }
+
+    /// Code that doesn't compile if two fields have the same component type, or if one field
+    /// is the `Option` of another field's type. A list entry `Option<C>` could mean either
+    /// field then.
     fn semantic_duplicate_component_type_check(
         component_types: &[&syn::Type],
     ) -> proc_macro2::TokenStream {
         let uniqueness_impls: proc_macro2::TokenStream = component_types
             .iter()
             .map(|ty| {
+                let ty = Self::option_argument(ty).unwrap_or(ty);
+
                 quote! {
                     impl __NalfecsUniqueComponentType<#ty> for __NalfecsUniqueComponentTypeChecker {}
                 }

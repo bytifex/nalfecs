@@ -188,17 +188,19 @@ impl<'a> ViewPart<'a> {
     ///
     /// If the part was not locked for the component list `L`.
     fn components<L: ComponentList>(&self) -> PartComponents<'_, L> {
-        let mut component_containers = self
-            .descriptor
-            .component_container_ids
-            .iter()
-            .map_while(|id| Some((*id, self.source.objects.component_container(*id)?)));
+        let mut component_containers = self.descriptor.component_locations.iter().map(|location| {
+            let component_container = location
+                .component_container_id()
+                .and_then(|id| self.source.objects.component_container(id));
+
+            (*location, component_container)
+        });
 
         PartComponents {
             source: &self.source,
             object_indices: self.source.objects.object_indices(),
             slices: L::slices(&mut component_containers)
-                .expect("a view's part stores the component types of its component list"),
+                .expect("a view's part stores the components of its component list"),
         }
     }
 }
