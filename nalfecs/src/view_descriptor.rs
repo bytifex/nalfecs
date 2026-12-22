@@ -44,51 +44,25 @@ impl<L: ComponentList> ViewDescriptor<L> {
 /// Where one object container stores the component types of a list.
 pub(crate) struct ViewDescriptorPart {
     pub(crate) object_container_index: ObjectContainerIndex,
-    /// The component containers of the list's component types, ascending and without
-    /// duplicates.
-    ///
-    /// Component containers of one object container are locked in ascending order of their
-    /// ids, so that two threads can't wait for each other's locks.
+    /// The component container of each component type of the list, in list order.
     pub(crate) component_container_ids: SboVec<ComponentContainerId, 8>,
-    /// For each component type of the list, in list order: the position of its component
-    /// container in `component_container_ids`.
-    pub(crate) positions_of_list_items: SboVec<usize, 8>,
 }
 
 impl ViewDescriptorPart {
-    /// The component containers of the list's component types, in list order.
-    pub(crate) fn component_container_ids_of_list_items(
-        &self,
-    ) -> impl Iterator<Item = ComponentContainerId> {
-        self.positions_of_list_items
-            .iter()
-            .map(|position| self.component_container_ids[*position])
-    }
-
     /// Returns `None` if `object_container` lacks one of `component_types`.
     fn new(
         object_container_index: ObjectContainerIndex,
         object_container: &dyn ObjectContainer,
         component_types: &[TypeId],
     ) -> Option<Self> {
-        let ids_of_list_items = component_types
+        let component_container_ids = component_types
             .iter()
             .map(|component_type| object_container.component_container_id(*component_type))
-            .collect::<Option<SboVec<ComponentContainerId, 8>>>()?;
-
-        let mut component_container_ids = ids_of_list_items.clone();
-        component_container_ids.sort_unstable();
-        component_container_ids.dedup();
-
-        let positions_of_list_items = ids_of_list_items
-            .iter()
-            .map(|id| component_container_ids.partition_point(|smaller_id| smaller_id < id))
-            .collect();
+            .collect::<Option<_>>()?;
 
         Some(Self {
             object_container_index,
             component_container_ids,
-            positions_of_list_items,
         })
     }
 }

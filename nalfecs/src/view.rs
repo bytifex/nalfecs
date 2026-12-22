@@ -1,4 +1,4 @@
-use std::{any::Any, marker::PhantomData, ops::Range};
+use std::{marker::PhantomData, ops::Range};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
@@ -6,7 +6,7 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 use crate::{
     ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
     component_ref::ComponentSource, container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
-    pending::PendingQueue, view_descriptor::ViewDescriptorPart,
+    object_container::ObjectIndices, pending::PendingQueue, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -104,14 +104,14 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub fn len(&self) -> usize {
         self.parts
             .iter()
-            .map(|part| part.source.object_indices.len())
+            .map(|part| part.source.objects.object_indices().len())
             .sum()
     }
 
     pub fn is_empty(&self) -> bool {
         self.parts
             .iter()
-            .all(|part| part.source.object_indices.is_empty())
+            .all(|part| part.source.objects.object_indices().is_empty())
     }
 
     /// The components of the object, or `None` if the object doesn't exist or lacks a component
@@ -123,7 +123,8 @@ impl<'a, L: ComponentList> View<'a, L> {
             .find(|part| part.source.object_container_index == index.object_container_index)?;
         let position = part
             .source
-            .object_indices
+            .objects
+            .object_indices()
             .position_of(index.object_index_in_object_container)?;
 
         let (_index, components) = part.components::<L>().get(position)?;
@@ -142,7 +143,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub fn for_each(&self, mut f: impl FnMut(ObjectIndex, L::Refs<'_>)) {
         for part in &self.parts {
             let components = part.components::<L>();
-            for position in 0..part.source.object_indices.len() {
+            for position in 0..part.source.objects.object_indices().len() {
                 if let Some((index, components)) = components.get(position) {
                     f(index, components);
                 }
@@ -160,12 +161,10 @@ impl<'v, L: ComponentList> IntoIterator for &'v View<'_, L> {
     }
 }
 
-/// The locks a view holds in one object container.
+/// One object container of a view, locked for reading.
 struct ViewPart<'a> {
     descriptor: &'a ViewDescriptorPart,
     source: ComponentSource<'a>,
-    /// The guards of `descriptor.component_container_ids`, in that order.
-    component_containers: SboVec<RecursiveRwLockReadGuard<'a, dyn Any>, 8>,
 }
 
 impl<'a> ViewPart<'a> {
@@ -175,28 +174,13 @@ impl<'a> ViewPart<'a> {
         pending: &'a PendingQueue,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
-        let object_indices = read(object_container.object_indices(), when_locked)?;
-
-        let component_containers = descriptor
-            .component_container_ids
-            .iter()
-            .map(|id| {
-                let component_container = object_container
-                    .component_container(*id)
-                    .expect("the component container of a view descriptor's part exists");
-
-                read(component_container, when_locked)
-            })
-            .collect::<Result<_, _>>()?;
-
         Ok(Self {
             descriptor,
             source: ComponentSource {
                 object_container_index: descriptor.object_container_index,
-                object_indices,
+                objects: read(object_container.objects(), when_locked)?,
                 pending,
             },
-            component_containers,
         })
     }
 
@@ -204,21 +188,17 @@ impl<'a> ViewPart<'a> {
     ///
     /// If the part was not locked for the component list `L`.
     fn components<L: ComponentList>(&self) -> PartComponents<'_, L> {
-        let mut component_containers =
-            self.descriptor
-                .positions_of_list_items
-                .iter()
-                .map(|position| {
-                    (
-                        self.descriptor.component_container_ids[*position],
-                        &*self.component_containers[*position],
-                    )
-                });
+        let mut component_containers = self
+            .descriptor
+            .component_container_ids
+            .iter()
+            .map_while(|id| Some((*id, self.source.objects.component_container(*id)?)));
 
         PartComponents {
             source: &self.source,
+            object_indices: self.source.objects.object_indices(),
             slices: L::slices(&mut component_containers)
-                .expect("a view's part holds the component containers of its component list"),
+                .expect("a view's part stores the component types of its component list"),
         }
     }
 }
@@ -236,6 +216,8 @@ fn read<T: ?Sized>(
 /// The components of the list `L` of every object of one object container.
 struct PartComponents<'v, L: ComponentList> {
     source: &'v ComponentSource<'v>,
+    /// The object indices of `source`, looked up once for all objects.
+    object_indices: &'v ObjectIndices,
     slices: L::Slices<'v>,
 }
 
@@ -244,7 +226,7 @@ impl<'v, L: ComponentList> PartComponents<'v, L> {
     fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
         let index = ObjectIndex::new(
             self.source.object_container_index,
-            self.source.object_indices.index_at(position)?,
+            self.object_indices.index_at(position)?,
         );
 
         Some((index, L::refs(self.slices, position, self.source)?))
@@ -269,7 +251,10 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
             }
 
             let part = self.parts.next()?;
-            self.current_part = Some((part.components(), 0..part.source.object_indices.len()));
+            self.current_part = Some((
+                part.components(),
+                0..part.source.objects.object_indices().len(),
+            ));
         }
     }
 }

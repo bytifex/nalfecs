@@ -1,6 +1,6 @@
 use std::any::{TypeId, type_name};
 
-use crate::{Container, Object, ObjectContainer};
+use crate::{Container, Object, ObjectContainer, ObjectContainerOf};
 
 /// Builds a [`Container`] that stores the object types given to
 /// [`with_container_of`](Self::with_container_of).
@@ -29,12 +29,8 @@ impl ContainerBuilder {
     ///
     /// If `T` was given to this builder before.
     #[track_caller]
-    pub fn with_container_of<T>(mut self) -> Self
-    where
-        T: Object,
-        T::Container: Default,
-    {
-        let object_container_type = TypeId::of::<T::Container>();
+    pub fn with_container_of<T: Object>(mut self) -> Self {
+        let object_container_type = TypeId::of::<ObjectContainerOf<T>>();
         assert!(
             self.object_containers
                 .iter()
@@ -43,8 +39,10 @@ impl ContainerBuilder {
             type_name::<T>()
         );
 
-        self.object_containers
-            .push((object_container_type, Box::<T::Container>::default()));
+        self.object_containers.push((
+            object_container_type,
+            Box::<ObjectContainerOf<T>>::default(),
+        ));
         self
     }
 

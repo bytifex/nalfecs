@@ -1,6 +1,7 @@
 mod add_object;
 mod bulk_update;
 mod component_container;
+mod component_containers;
 mod component_list;
 mod component_mut;
 mod component_ref;
@@ -22,6 +23,7 @@ mod view_descriptor;
 mod would_block;
 
 pub use component_container::*;
+pub use component_containers::ComponentContainers;
 pub use component_list::{ComponentList, ComponentTypes};
 pub use component_mut::ComponentMut;
 pub use component_ref::ComponentRef;
@@ -29,7 +31,7 @@ pub use container::*;
 pub use container_builder::ContainerBuilder;
 pub use macros::*;
 pub use object::*;
-pub use object_container::*;
+pub use object_container::{AsAny, ObjectContainer, ObjectContainerOf};
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;

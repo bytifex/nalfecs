@@ -3,14 +3,14 @@ use std::{fmt, ops::Deref};
 use parking_lot::RecursiveRwLockReadGuard;
 
 use crate::{
-    ComponentContainerId, ObjectContainerIndex, ObjectIndex, object_container::ObjectIndices,
+    ComponentContainerId, ObjectContainerIndex, ObjectIndex, object_container::ErasedObjects,
     pending::PendingQueue, update_component::UpdateComponent,
 };
 
 /// The object container that a view's components come from, locked for reading.
 pub struct ComponentSource<'a> {
     pub(crate) object_container_index: ObjectContainerIndex,
-    pub(crate) object_indices: RecursiveRwLockReadGuard<'a, ObjectIndices>,
+    pub(crate) objects: RecursiveRwLockReadGuard<'a, dyn ErasedObjects>,
     pub(crate) pending: &'a PendingQueue,
 }
 
@@ -48,7 +48,8 @@ impl<C: 'static> ComponentRef<'_, C> {
     /// `update` runs while the object's type is locked for writing, so taking a view in it
     /// panics.
     pub fn update_later(&self, update: impl FnOnce(&mut C) + Send + 'static) {
-        let Some(object_index) = self.source.object_indices.index_at(self.position) else {
+        let Some(object_index) = self.source.objects.object_indices().index_at(self.position)
+        else {
             return;
         };
 

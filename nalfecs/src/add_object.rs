@@ -1,6 +1,7 @@
 use crate::{
-    Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
-    object_container::ObjectIndices, pending::PendingOperation,
+    Object, ObjectContainerIndex,
+    object_container::{ErasedObjects, Objects},
+    pending::PendingOperation,
 };
 
 /// Stores an object.
@@ -20,11 +21,7 @@ impl<T> AddObject<T> {
     }
 }
 
-impl<T> PendingOperation for AddObject<T>
-where
-    T: Object + Send + 'static,
-    T::Container: ObjectContainerFor<T>,
-{
+impl<T: Object + Send> PendingOperation for AddObject<T> {
     fn object_container_count(&self) -> usize {
         1
     }
@@ -33,19 +30,16 @@ where
         self.object_container_index
     }
 
-    fn apply(
-        &mut self,
-        _n: usize,
-        object_container: &dyn ObjectContainer,
-        object_indices: &mut ObjectIndices,
-    ) {
-        let Some(object_container) = object_container.as_any().downcast_ref::<T::Container>()
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
+        let Some(objects) = objects
+            .as_any_mut()
+            .downcast_mut::<Objects<T::ComponentContainers>>()
         else {
             return;
         };
 
         if let Some(object) = self.object.take() {
-            object_container.add_locked(object_indices, object);
+            objects.add(object.into_components());
         }
     }
 }

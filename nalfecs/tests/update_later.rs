@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use nalfecs::{Container, Object, ObjectContainerFor, ObjectIndex, component_types, components};
+use nalfecs::{Container, Object, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -29,11 +29,7 @@ fn container() -> Container {
         .build()
 }
 
-fn add<T>(container: &Container, object: T) -> ObjectIndex
-where
-    T: Object + 'static,
-    T::Container: ObjectContainerFor<T>,
-{
+fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     container
         .try_add(object)
         .expect("the container stores this object type")

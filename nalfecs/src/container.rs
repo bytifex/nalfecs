@@ -3,8 +3,8 @@ use std::{any::TypeId, collections::HashMap, sync::Arc};
 use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 
 use crate::{
-    ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainer, ObjectContainerFor,
-    ObjectContainerIndex, ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
+    ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainer, ObjectContainerIndex,
+    ObjectContainerOf, ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
     add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
@@ -112,11 +112,7 @@ impl Container {
     /// If the current thread holds a view or is applying queued operations. Use
     /// [`try_add_later`](Self::try_add_later) there.
     #[track_caller]
-    pub fn try_add<T>(&self, object: T) -> Result<ObjectIndex, UnknownObjectType<T>>
-    where
-        T: Object + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
+    pub fn try_add<T: Object>(&self, object: T) -> Result<ObjectIndex, UnknownObjectType<T>> {
         lock_scope::assert_holds_no_lock("`try_add` can't be called", "use `try_add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
@@ -124,10 +120,10 @@ impl Container {
             return Err(UnknownObjectType { object });
         };
 
-        let mut object_indices = self.gate.write(object_container.object_indices());
-        let index = object_container.add_locked(&mut object_indices, object);
+        let mut objects = self.gate.write(&object_container.objects);
+        let index = objects.add(object.into_components());
         // The threads that waited meanwhile come before any thread that arrives later.
-        parking_lot::RecursiveRwLockWriteGuard::unlock_fair(object_indices);
+        parking_lot::RecursiveRwLockWriteGuard::unlock_fair(objects);
 
         Ok(ObjectIndex::new(object_container_index, index))
     }
@@ -135,11 +131,7 @@ impl Container {
     /// Queues `object` to be stored.
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
-    pub fn try_add_later<T>(&self, object: T) -> Result<(), UnknownObjectType<T>>
-    where
-        T: Object + Send + 'static,
-        T::Container: ObjectContainerFor<T>,
-    {
+    pub fn try_add_later<T: Object + Send>(&self, object: T) -> Result<(), UnknownObjectType<T>> {
         let Some((object_container_index, _object_container)) = self.object_container_of::<T>()
         else {
             return Err(UnknownObjectType { object });
@@ -151,18 +143,17 @@ impl Container {
     }
 
     /// The object container that stores objects of type `T`, with its index.
-    fn object_container_of<T>(&self) -> Option<(ObjectContainerIndex, &T::Container)>
-    where
-        T: Object + 'static,
-    {
+    fn object_container_of<T: Object>(
+        &self,
+    ) -> Option<(ObjectContainerIndex, &ObjectContainerOf<T>)> {
         let object_container_index = *self
             .object_container_indices_by_type
-            .get(&TypeId::of::<T::Container>())?;
+            .get(&TypeId::of::<ObjectContainerOf<T>>())?;
         let object_container = self
             .object_containers
             .get(object_container_index)?
             .as_any()
-            .downcast_ref::<T::Container>()?;
+            .downcast_ref::<ObjectContainerOf<T>>()?;
 
         Some((object_container_index, object_container))
     }

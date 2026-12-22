@@ -1,8 +1,8 @@
 use std::marker::PhantomData;
 
 use crate::{
-    ComponentContainer, ComponentContainerId, ObjectContainer, ObjectContainerIndex, ObjectIndex,
-    object_container::ObjectIndices, pending::PendingOperation,
+    ComponentContainer, ComponentContainerId, ObjectContainerIndex, ObjectIndex,
+    object_container::ErasedObjects, pending::PendingOperation,
 };
 
 /// Calls a closure with one component of an object, if the object exists.
@@ -40,29 +40,22 @@ impl<C: 'static, F: FnOnce(&mut C) + Send> PendingOperation for UpdateComponent<
         self.index.object_container_index
     }
 
-    fn apply(
-        &mut self,
-        _n: usize,
-        object_container: &dyn ObjectContainer,
-        object_indices: &mut ObjectIndices,
-    ) {
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
         let Some(update) = self.update.take() else {
             return;
         };
-        let Some(position) =
-            object_indices.position_of(self.index.object_index_in_object_container)
-        else {
-            return;
-        };
-        let Some(component_container) =
-            object_container.component_container(self.component_container_id)
+        let Some(position) = objects
+            .object_indices()
+            .position_of(self.index.object_index_in_object_container)
         else {
             return;
         };
 
-        let mut component_container = component_container.write();
-        let component = component_container
-            .downcast_mut::<ComponentContainer<C>>()
+        let component = objects
+            .component_container_mut(self.component_container_id)
+            .and_then(|component_container| {
+                component_container.downcast_mut::<ComponentContainer<C>>()
+            })
             .and_then(|component_container| component_container.get_mut(position));
         if let Some(component) = component {
             update(component);

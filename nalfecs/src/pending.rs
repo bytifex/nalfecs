@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
-    ObjectContainer, ObjectContainerIndex, ObjectIndex, container::ObjectContainers,
-    dyn_vec::DynVec, gate::Gate, lock_scope::ApplyScope, object_container::ObjectIndices,
-    would_block::WouldBlock,
+    ObjectContainerIndex, ObjectIndex, container::ObjectContainers, dyn_vec::DynVec, gate::Gate,
+    lock_scope::ApplyScope, object_container::ErasedObjects, would_block::WouldBlock,
 };
 
 /// A change to the objects of one or more object containers, to be applied later.
@@ -16,15 +15,8 @@ pub(crate) trait PendingOperation: Send {
     /// The `n`th of the object containers whose objects the operation changes.
     fn object_container_index(&self, n: usize) -> ObjectContainerIndex;
 
-    /// Applies the change to the objects of the `n`th object container, which is
-    /// `object_container`. `object_indices` are its object indices, which the caller holds
-    /// locked for writing.
-    fn apply(
-        &mut self,
-        n: usize,
-        object_container: &dyn ObjectContainer,
-        object_indices: &mut ObjectIndices,
-    );
+    /// Applies the change to `objects`, which are the objects of the `n`th object container.
+    fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects);
 }
 
 /// Removes an object, if it exists.
@@ -41,13 +33,8 @@ impl PendingOperation for RemoveObject {
         self.index.object_container_index
     }
 
-    fn apply(
-        &mut self,
-        _n: usize,
-        object_container: &dyn ObjectContainer,
-        object_indices: &mut ObjectIndices,
-    ) {
-        object_container.remove_locked(object_indices, self.index.object_index_in_object_container);
+    fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects) {
+        objects.remove(self.index.object_index_in_object_container);
     }
 }
 
@@ -197,8 +184,7 @@ impl Batch {
                     if let Some(object_container) = object_containers.get(index) {
                         locked = Some(LockedObjectContainer {
                             index,
-                            object_container: object_container.as_ref(),
-                            object_indices: write(object_container.object_indices(), when_busy)?,
+                            objects: write(object_container.objects(), when_busy)?,
                         });
                     }
                 }
@@ -206,7 +192,7 @@ impl Batch {
                 // Counted first, so that a change that panics is not applied again.
                 *applied_object_containers += 1;
                 if let Some(locked) = &mut locked {
-                    operation.apply(n, locked.object_container, &mut locked.object_indices);
+                    operation.apply(n, &mut *locked.objects);
                 }
             }
 
@@ -228,15 +214,14 @@ impl Batch {
 /// An object container whose objects can be changed.
 struct LockedObjectContainer<'a> {
     index: ObjectContainerIndex,
-    object_container: &'a dyn ObjectContainer,
-    object_indices: RecursiveRwLockWriteGuard<'a, ObjectIndices>,
+    objects: RecursiveRwLockWriteGuard<'a, dyn ErasedObjects>,
 }
 
 impl LockedObjectContainer<'_> {
     /// Releases the object container to the threads that wait for it, before any thread that
     /// arrives later can lock it.
     fn release(self) {
-        RecursiveRwLockWriteGuard::unlock_fair(self.object_indices);
+        RecursiveRwLockWriteGuard::unlock_fair(self.objects);
     }
 }
 

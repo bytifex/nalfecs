@@ -1,5 +1,14 @@
-use crate::ObjectContainer;
+use crate::ComponentContainers;
 
-pub trait Object {
-    type Container: ObjectContainer + 'static;
+/// A type whose values a container can store, with one component per field.
+///
+/// `#[nalfecs::object]` implements it.
+pub trait Object: Sized + 'static {
+    /// One component container per field, in field order.
+    #[doc(hidden)]
+    type ComponentContainers: ComponentContainers;
+
+    /// The fields of the object, in field order.
+    #[doc(hidden)]
+    fn into_components(self) -> <Self::ComponentContainers as ComponentContainers>::Components;
 }

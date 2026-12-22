@@ -1,6 +1,5 @@
 mod arg;
 mod args;
-mod container_field_definitions;
 mod item;
 
 use proc_macro::TokenStream;
