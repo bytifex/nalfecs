@@ -3,14 +3,16 @@ use std::{any::TypeId, collections::HashMap, sync::Arc};
 use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 
 use crate::{
-    ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainer, ObjectContainerIndex,
-    ObjectContainerOf, ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
+    ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainer,
+    ObjectContainerIndex, ObjectContainerOf, ObjectIndex, UnknownObjectType, View, ViewDescriptor,
+    WouldBlock,
     add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
     lock_scope,
     pending::{PendingQueue, RemoveObject},
     view::WhenLocked,
+    view_descriptor::ViewDescriptorPart,
 };
 
 pub(crate) type ObjectContainers = DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>;
@@ -82,10 +84,66 @@ impl Container {
         self.lock_view(descriptor, WhenLocked::GiveUp)
     }
 
+    /// Like [`view`](Self::view), but only of the objects of type `T`.
+    ///
+    /// It compiles only if `T` has every component that the list requires. The view is empty
+    /// if the container wasn't built to store objects of type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container.
+    #[track_caller]
+    pub fn view_on<'a, T: Object, L: Covers<T>>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+    ) -> View<'a, L> {
+        match self.lock_view_on::<T, L>(descriptor, WhenLocked::Wait) {
+            Ok(view) => view,
+            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+        }
+    }
+
+    /// Like [`view_on`](Self::view_on), but fails instead of waiting for a lock.
+    #[track_caller]
+    pub fn try_view_on<'a, T: Object, L: Covers<T>>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+    ) -> Result<View<'a, L>, WouldBlock> {
+        self.lock_view_on::<T, L>(descriptor, WhenLocked::GiveUp)
+    }
+
     #[track_caller]
     fn lock_view<'a, L: ComponentList>(
         &'a self,
         descriptor: &'a ViewDescriptor<L>,
+        when_locked: WhenLocked,
+    ) -> Result<View<'a, L>, WouldBlock> {
+        self.lock_view_parts(descriptor, descriptor.parts.iter(), when_locked)
+    }
+
+    #[track_caller]
+    fn lock_view_on<'a, T: Object, L: ComponentList>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+        when_locked: WhenLocked,
+    ) -> Result<View<'a, L>, WouldBlock> {
+        let object_container_index = self
+            .object_container_of::<T>()
+            .map(|(object_container_index, _object_container)| object_container_index);
+        let parts = descriptor
+            .parts
+            .iter()
+            .filter(|part| Some(part.object_container_index) == object_container_index);
+
+        self.lock_view_parts(descriptor, parts, when_locked)
+    }
+
+    /// Locks `parts`, which are parts of `descriptor`.
+    #[track_caller]
+    fn lock_view_parts<'a, L: ComponentList>(
+        &'a self,
+        descriptor: &'a ViewDescriptor<L>,
+        parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, WouldBlock> {
         assert!(
@@ -97,7 +155,7 @@ impl Container {
             &self.object_containers,
             &self.gate,
             &self.pending,
-            descriptor,
+            parts,
             when_locked,
         )
     }

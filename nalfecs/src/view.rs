@@ -4,8 +4,8 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectContainer, ObjectIndex, ViewDescriptor, WouldBlock,
-    component_ref::ComponentSource, container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
+    ComponentList, ObjectContainer, ObjectIndex, WouldBlock, component_ref::ComponentSource,
+    container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
     object_container::ObjectIndices, pending::PendingQueue, view_descriptor::ViewDescriptorPart,
 };
 
@@ -44,7 +44,8 @@ pub(crate) enum WhenLocked {
 }
 
 impl<'a, L: ComponentList> View<'a, L> {
-    /// Locks the components `descriptor` lists, in `object_containers`.
+    /// Locks the object containers of `parts`, which are parts of a view descriptor for the
+    /// list `L` that was created for `object_containers`.
     ///
     /// If the current thread holds no view yet, it passes `gate` first. Before that, and when
     /// the view is dropped, it applies the operations in `pending` as far as that needs no
@@ -54,14 +55,14 @@ impl<'a, L: ComponentList> View<'a, L> {
     ///
     /// # Panics
     ///
-    /// If `descriptor` was not created for `object_containers`, or if the current thread is
+    /// If `parts` were not created for `object_containers`, or if the current thread is
     /// applying queued operations.
     #[track_caller]
     pub(crate) fn lock(
         object_containers: &'a ObjectContainers,
         gate: &Gate,
         pending: &'a PendingQueue,
-        descriptor: &'a ViewDescriptor<L>,
+        parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         pending.try_apply(object_containers);
@@ -72,9 +73,7 @@ impl<'a, L: ComponentList> View<'a, L> {
             gate.pass(when_locked)?;
         }
 
-        let parts = descriptor
-            .parts
-            .iter()
+        let parts = parts
             .map(|part_descriptor| {
                 let object_container = object_containers
                     .get(part_descriptor.object_container_index)

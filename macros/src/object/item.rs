@@ -103,6 +103,14 @@ impl Item {
 
         let semantic_duplicate_component_type_check =
             Self::semantic_duplicate_component_type_check(&component_types);
+        let has_component_impls: proc_macro2::TokenStream = component_types
+            .iter()
+            .map(|ty| {
+                quote! {
+                    impl ::nalfecs::HasComponent<#ty> for #item_name {}
+                }
+            })
+            .collect();
 
         tokens.extend(quote! {
             #item_struct
@@ -120,6 +128,8 @@ impl Item {
                     #components
                 }
             }
+
+            #has_component_impls
         });
     }
 }
