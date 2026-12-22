@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use crate::{
     Object, ObjectContainerIndex,
     object_container::{ErasedObjects, Objects},
@@ -32,10 +34,8 @@ impl<T: Object + Send> PendingOperation for AddObject<T> {
     }
 
     fn apply(&mut self, _n: usize, objects: &mut dyn ErasedObjects, tick: Tick) {
-        let Some(objects) = objects
-            .as_any_mut()
-            .downcast_mut::<Objects<T::ComponentContainers>>()
-        else {
+        let objects: &mut dyn Any = objects;
+        let Some(objects) = objects.downcast_mut::<Objects<T::ComponentContainers>>() else {
             return;
         };
 

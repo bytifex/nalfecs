@@ -50,7 +50,8 @@ impl ContainerBuilder {
         Container::new(
             self.object_containers
                 .into_iter()
-                .map(|(_object_container_type, object_container)| object_container),
+                .map(|(_object_container_type, object_container)| object_container)
+                .collect(),
         )
     }
 }

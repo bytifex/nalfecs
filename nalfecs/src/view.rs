@@ -5,8 +5,8 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
     ComponentList, ObjectContainer, ObjectIndex, WouldBlock, component_ref::ComponentSource,
-    container::ObjectContainers, gate::Gate, lock_scope::ViewScope,
-    object_container::ObjectIndices, pending::PendingQueue, view_descriptor::ViewDescriptorPart,
+    container::ContainerShared, lock_scope::ViewScope, object_container::ObjectIndices,
+    view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -23,15 +23,16 @@ pub struct View<'a, L> {
 
 /// Applies queued operations when it is dropped, as far as that needs no waiting.
 struct TryApplyPendingOnDrop<'a> {
-    pending: &'a PendingQueue,
-    object_containers: &'a ObjectContainers,
+    container: &'a ContainerShared,
 }
 
 impl Drop for TryApplyPendingOnDrop<'_> {
     fn drop(&mut self) {
         // An operation that panics during a panic would abort the program.
         if !std::thread::panicking() {
-            self.pending.try_apply(self.object_containers);
+            self.container
+                .pending
+                .try_apply(&self.container.object_containers, &self.container.clock);
         }
     }
 }
@@ -45,44 +46,45 @@ pub(crate) enum WhenLocked {
 
 impl<'a, L: ComponentList> View<'a, L> {
     /// Locks the object containers of `parts`, which are parts of a view descriptor for the
-    /// list `L` that was created for `object_containers`.
+    /// list `L` that was created for `container`.
     ///
-    /// If the current thread holds no view yet, it passes `gate` first. Before that, and when
-    /// the view is dropped, it applies the operations in `pending` as far as that needs no
-    /// waiting.
+    /// If the current thread holds no view yet, it passes the container's gate first. Before
+    /// that, and when the view is dropped, it applies the container's queued operations as far
+    /// as that needs no waiting.
     ///
     /// Fails only with [`WhenLocked::GiveUp`].
     ///
     /// # Panics
     ///
-    /// If `parts` were not created for `object_containers`, or if the current thread is
-    /// applying queued operations.
+    /// If `parts` were not created for `container`, or if the current thread is applying
+    /// queued operations.
     #[track_caller]
     pub(crate) fn lock(
-        object_containers: &'a ObjectContainers,
-        gate: &Gate,
-        pending: &'a PendingQueue,
+        container: &'a ContainerShared,
         parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
-        pending.try_apply(object_containers);
+        container
+            .pending
+            .try_apply(&container.object_containers, &container.clock);
 
         // Entered before any lock is taken, so that it panics instead of waiting.
         let scope = ViewScope::enter();
         if scope.is_outermost() {
-            gate.pass(when_locked)?;
+            container.gate.pass(when_locked)?;
         }
 
         let parts = parts
             .map(|part_descriptor| {
-                let object_container = object_containers
-                    .get(part_descriptor.object_container_index)
+                let object_container = container
+                    .object_containers
+                    .get(part_descriptor.object_container_index.position())
                     .expect("the object container of a view descriptor's part exists");
 
                 ViewPart::lock(
                     object_container.as_ref(),
                     part_descriptor,
-                    pending,
+                    container,
                     when_locked,
                 )
             })
@@ -91,10 +93,7 @@ impl<'a, L: ComponentList> View<'a, L> {
         Ok(Self {
             parts,
             _scope: scope,
-            _try_apply_pending: TryApplyPendingOnDrop {
-                pending,
-                object_containers,
-            },
+            _try_apply_pending: TryApplyPendingOnDrop { container },
             _component_list: PhantomData,
         })
     }
@@ -170,19 +169,19 @@ impl<'a> ViewPart<'a> {
     fn lock(
         object_container: &'a dyn ObjectContainer,
         descriptor: &'a ViewDescriptorPart,
-        pending: &'a PendingQueue,
+        container: &'a ContainerShared,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         let objects = read(object_container.objects(), when_locked)?;
         // Read with the lock held, so that it covers every change made before the lock.
-        let last_visit = descriptor.visit(pending.clock().latest());
+        let last_visit = descriptor.visit(container.clock.latest());
 
         Ok(Self {
             descriptor,
             source: ComponentSource {
                 object_container_index: descriptor.object_container_index,
                 objects,
-                pending,
+                pending: &container.pending,
                 last_visit,
             },
         })

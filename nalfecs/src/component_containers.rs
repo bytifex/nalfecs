@@ -124,12 +124,12 @@ where
     }
 
     fn push(&mut self, (head, tail): Self::Components, tick: Tick) {
-        self.0.__push(head, tick);
+        self.0.push(head, tick);
         self.1.push(tail, tick);
     }
 
     fn swap_remove(&mut self, position: usize) -> Self::Components {
-        let head = self.0.__swap_remove(position);
+        let head = self.0.swap_remove(position);
         (head, self.1.swap_remove(position))
     }
 }

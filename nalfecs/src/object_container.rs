@@ -9,19 +9,6 @@ use crate::{
 
 pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 
-pub trait AsAny {
-    fn as_any(&self) -> &dyn Any;
-}
-
-impl<T> AsAny for T
-where
-    T: ObjectContainer + Any,
-{
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 /// The objects of one object type: their indices, and their components in the component
 /// containers `C`.
 ///
@@ -62,8 +49,6 @@ pub trait ErasedObjects: Any + Send + Sync {
 
     /// Removes the object and drops its components, if the object exists.
     fn remove(&mut self, index: ObjectIndexInObjectContainer);
-
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 impl<C: ComponentContainers> ErasedObjects for Objects<C> {
@@ -93,14 +78,10 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
             let _removed_components = self.component_containers.swap_remove(position);
         }
     }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// Stores the objects of one object type.
-pub trait ObjectContainer: Any + AsAny + Send + Sync {
+pub trait ObjectContainer: Any + Send + Sync {
     /// The stored objects. The lock is the lock of the object type.
     #[doc(hidden)]
     fn objects(&self) -> &RecursiveRwLock<dyn ErasedObjects>;

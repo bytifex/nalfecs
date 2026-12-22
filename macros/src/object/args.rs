@@ -20,27 +20,15 @@ impl syn::parse::Parse for Args {
         let span = input.span();
         let args = syn::punctuated::Punctuated::<Arg, syn::Token![,]>::parse_terminated(input)?;
 
-        // checking for mutual exclusions
-        for later_idx in 1..args.len() {
-            for earlier_idx in 0..later_idx {
-                let arg_earlier = args.get(earlier_idx).unwrap();
-                let arg_later = args.get(later_idx).unwrap();
-                if arg_later.kind.is_mutually_exclusive_with(&arg_earlier.kind) {
-                    return Err(syn::Error::new(
-                        arg_later.span,
-                        "argument is excluded by another argument",
-                    ));
-                }
-            }
-        }
-
-        // processing arguments
         let mut debug = false;
         let mut container_name = None;
         for arg in args {
-            match arg.kind {
-                ArgKind::Debug => debug = true,
-                ArgKind::ContainerName(name) => container_name = Some(name),
+            let is_given_twice = match arg.kind {
+                ArgKind::Debug => std::mem::replace(&mut debug, true),
+                ArgKind::ContainerName(name) => container_name.replace(name).is_some(),
+            };
+            if is_given_twice {
+                return Err(syn::Error::new(arg.span, "argument is given twice"));
             }
         }
 

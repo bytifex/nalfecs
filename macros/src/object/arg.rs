@@ -41,15 +41,3 @@ impl syn::parse::Parse for Arg {
         }
     }
 }
-
-impl ArgKind {
-    pub fn is_mutually_exclusive_with(&self, other: &ArgKind) -> bool {
-        match (self, other) {
-            (ArgKind::ContainerName(_), ArgKind::ContainerName(_)) => true,
-            (ArgKind::Debug, ArgKind::Debug) => true,
-
-            (ArgKind::Debug, ArgKind::ContainerName(_)) => false,
-            (ArgKind::ContainerName(_), ArgKind::Debug) => false,
-        }
-    }
-}

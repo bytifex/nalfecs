@@ -1,17 +1,14 @@
-use bytifex_utils::containers::dense_slot_map::DefaultDenseSlotMapIndex;
-
-/// Index of an `ObjectContainer` inside `Container`
+/// Names one object container of a `Container`. There is one per object type.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
-pub struct ObjectContainerIndex(pub(crate) DefaultDenseSlotMapIndex);
+pub struct ObjectContainerIndex(usize);
 
-impl From<DefaultDenseSlotMapIndex> for ObjectContainerIndex {
-    fn from(value: DefaultDenseSlotMapIndex) -> Self {
-        Self(value)
+impl ObjectContainerIndex {
+    /// The index of the object container at `position` among those of its container.
+    pub(crate) fn new(position: usize) -> Self {
+        Self(position)
     }
-}
 
-impl From<ObjectContainerIndex> for DefaultDenseSlotMapIndex {
-    fn from(value: ObjectContainerIndex) -> Self {
-        value.0
+    pub(crate) fn position(self) -> usize {
+        self.0
     }
 }

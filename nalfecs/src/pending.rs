@@ -56,15 +56,9 @@ pub(crate) struct PendingQueue {
     /// False only if `queued` and `batch` hold nothing to apply. It lets a thread skip both
     /// locks when nothing is queued.
     maybe_pending: AtomicBool,
-    clock: ChangeClock,
 }
 
 impl PendingQueue {
-    /// The clock of the changes that are made to the objects this queue is applied to.
-    pub(crate) fn clock(&self) -> &ChangeClock {
-        &self.clock
-    }
-
     pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
         self.queued.lock().push(operation, |operation| operation);
         self.maybe_pending.store(true, Ordering::Release);
@@ -73,17 +67,23 @@ impl PendingQueue {
     /// Applies the operations queued before the call to the objects in `object_containers`, in
     /// the order they were queued.
     ///
-    /// It waits for the object containers it needs, and closes `gate` while it does.
+    /// It waits for the object containers it needs, and closes `gate` while it does. Each
+    /// object container it locks gets a new tick from `clock` for its changes.
     ///
     /// # Panics
     ///
     /// If the current thread holds a view, or is applying queued operations already.
     #[track_caller]
-    pub(crate) fn apply(&self, object_containers: &ObjectContainers, gate: &Gate) {
+    pub(crate) fn apply(
+        &self,
+        object_containers: &ObjectContainers,
+        gate: &Gate,
+        clock: &ChangeClock,
+    ) {
         let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
 
-        match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait(gate)) {
+        match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait(gate), clock) {
             Ok(()) => {}
             Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
         }
@@ -94,7 +94,7 @@ impl PendingQueue {
     ///
     /// It does nothing if the current thread holds a view or is applying queued operations
     /// already, or if another thread is applying.
-    pub(crate) fn try_apply(&self, object_containers: &ObjectContainers) {
+    pub(crate) fn try_apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         if !self.maybe_pending.load(Ordering::Acquire) {
             return;
         }
@@ -106,7 +106,7 @@ impl PendingQueue {
         };
 
         // An operation that had to stay queued is tried again by a later call.
-        let _ = self.apply_batches(&mut batch, object_containers, WhenBusy::GiveUp);
+        let _ = self.apply_batches(&mut batch, object_containers, WhenBusy::GiveUp, clock);
     }
 
     /// Applies what is left of `batch`, and then the operations queued so far.
@@ -115,6 +115,7 @@ impl PendingQueue {
         batch: &mut Batch,
         object_containers: &ObjectContainers,
         when_busy: WhenBusy<'_>,
+        clock: &ChangeClock,
     ) -> Result<(), WouldBlock> {
         // Operations stay behind if this function fails or an operation panics.
         let mut mark_pending = MarkPendingOnDrop {
@@ -122,13 +123,13 @@ impl PendingQueue {
             is_armed: true,
         };
 
-        batch.apply(object_containers, when_busy, &self.clock)?;
+        batch.apply(object_containers, when_busy, clock)?;
 
         // Cleared before the queued operations are taken, so that an operation queued after
         // that sets it again.
         self.maybe_pending.store(false, Ordering::Release);
         std::mem::swap(&mut batch.operations, &mut *self.queued.lock());
-        batch.apply(object_containers, when_busy, &self.clock)?;
+        batch.apply(object_containers, when_busy, clock)?;
 
         mark_pending.is_armed = false;
         Ok(())
@@ -195,7 +196,7 @@ impl Batch {
                         previous.release();
                     }
                     // An index of another container may name no object container of this one.
-                    if let Some(object_container) = object_containers.get(index) {
+                    if let Some(object_container) = object_containers.get(index.position()) {
                         let objects = write(object_container.objects(), when_busy)?;
                         locked = Some(LockedObjectContainer {
                             index,

@@ -10,11 +10,11 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
     ComponentList, ObjectContainer, ObjectContainerIndex, component_list::ComponentLocation,
-    container::ObjectContainers, tick::Tick,
+    container::ContainerShared, tick::Tick,
 };
 
-/// The object containers of a `Container` that store every component type of the list `L`, and
-/// where they store them.
+/// The object containers of a `Container` that the list `L` covers, and where they store its
+/// components.
 ///
 /// Creating it looks the component types up once, so that views created from it don't have to.
 ///
@@ -22,22 +22,27 @@ use crate::{
 /// [`ComponentRef::change`](crate::ComponentRef::change) compares against. A clone starts with
 /// the same memory and then keeps its own.
 pub struct ViewDescriptor<L> {
-    pub(crate) object_containers: Arc<ObjectContainers>,
+    pub(crate) container: Arc<ContainerShared>,
     pub(crate) parts: SboVec<ViewDescriptorPart, 8>,
     _component_list: PhantomData<fn() -> L>,
 }
 
 impl<L: ComponentList> ViewDescriptor<L> {
-    pub(crate) fn new(object_containers: &Arc<ObjectContainers>) -> Self {
-        let parts = object_containers
-            .iter_with_index()
-            .filter_map(|(object_container_index, object_container)| {
-                ViewDescriptorPart::new::<L>(object_container_index, object_container.as_ref())
+    pub(crate) fn new(container: &Arc<ContainerShared>) -> Self {
+        let parts = container
+            .object_containers
+            .iter()
+            .enumerate()
+            .filter_map(|(position, object_container)| {
+                ViewDescriptorPart::new::<L>(
+                    ObjectContainerIndex::new(position),
+                    object_container.as_ref(),
+                )
             })
             .collect();
 
         Self {
-            object_containers: Arc::clone(object_containers),
+            container: Arc::clone(container),
             parts,
             _component_list: PhantomData,
         }
@@ -47,7 +52,7 @@ impl<L: ComponentList> ViewDescriptor<L> {
 impl<L> Clone for ViewDescriptor<L> {
     fn clone(&self) -> Self {
         Self {
-            object_containers: Arc::clone(&self.object_containers),
+            container: Arc::clone(&self.container),
             parts: self.parts.clone(),
             _component_list: PhantomData,
         }

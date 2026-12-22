@@ -1,6 +1,8 @@
-use std::{any::TypeId, collections::HashMap, sync::Arc};
-
-use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+    sync::Arc,
+};
 
 use crate::{
     ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainer,
@@ -11,18 +13,29 @@ use crate::{
     gate::Gate,
     lock_scope,
     pending::{PendingQueue, RemoveObject},
+    tick::ChangeClock,
     view::WhenLocked,
     view_descriptor::ViewDescriptorPart,
 };
 
-pub(crate) type ObjectContainers = DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>;
+pub(crate) type ObjectContainers = [Box<dyn ObjectContainer>];
 
+/// What the handles of one container share.
+pub(crate) struct ContainerShared {
+    /// One object container per object type. An `ObjectContainerIndex` names the one at its
+    /// position.
+    pub(crate) object_containers: Vec<Box<dyn ObjectContainer>>,
+    object_container_indices_by_type: HashMap<TypeId, ObjectContainerIndex>,
+    pub(crate) pending: PendingQueue,
+    pub(crate) gate: Gate,
+    pub(crate) clock: ChangeClock,
+}
+
+/// Stores objects of the object types it was built with. A clone is another handle to the same
+/// objects.
 #[derive(Clone)]
 pub struct Container {
-    object_containers: Arc<DenseSlotMap<Box<dyn ObjectContainer>, ObjectContainerIndex>>,
-    object_container_indices_by_type: Arc<HashMap<TypeId, ObjectContainerIndex>>,
-    pending: Arc<PendingQueue>,
-    gate: Arc<Gate>,
+    shared: Arc<ContainerShared>,
 }
 
 impl Container {
@@ -33,23 +46,28 @@ impl Container {
 
     /// A container that stores objects in `object_containers`, which must be of different
     /// types.
-    pub(crate) fn new(
-        object_containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>,
-    ) -> Self {
-        let mut stored_object_containers = DenseSlotMap::default();
-        let mut object_container_indices_by_type = HashMap::new();
+    pub(crate) fn new(object_containers: Vec<Box<dyn ObjectContainer>>) -> Self {
+        let object_container_indices_by_type = object_containers
+            .iter()
+            .enumerate()
+            .map(|(position, object_container)| {
+                let object_container: &dyn Any = object_container.as_ref();
 
-        for object_container in object_containers {
-            let object_container_type = object_container.as_any().type_id();
-            let object_container_index = stored_object_containers.insert(object_container);
-            object_container_indices_by_type.insert(object_container_type, object_container_index);
-        }
+                (
+                    object_container.type_id(),
+                    ObjectContainerIndex::new(position),
+                )
+            })
+            .collect();
 
         Container {
-            object_containers: Arc::new(stored_object_containers),
-            object_container_indices_by_type: Arc::new(object_container_indices_by_type),
-            pending: Arc::default(),
-            gate: Arc::default(),
+            shared: Arc::new(ContainerShared {
+                object_containers,
+                object_container_indices_by_type,
+                pending: PendingQueue::default(),
+                gate: Gate::default(),
+                clock: ChangeClock::default(),
+            }),
         }
     }
 
@@ -59,7 +77,7 @@ impl Container {
         &self,
         _component_types: ComponentTypes<L>,
     ) -> ViewDescriptor<L> {
-        ViewDescriptor::new(&self.object_containers)
+        ViewDescriptor::new(&self.shared)
     }
 
     /// Locks the components of `descriptor` for reading, and waits for the locks if it has to.
@@ -147,17 +165,11 @@ impl Container {
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, WouldBlock> {
         assert!(
-            Arc::ptr_eq(&self.object_containers, &descriptor.object_containers),
+            Arc::ptr_eq(&self.shared, &descriptor.container),
             "the view descriptor was created by another container"
         );
 
-        View::lock(
-            &self.object_containers,
-            &self.gate,
-            &self.pending,
-            parts,
-            when_locked,
-        )
+        View::lock(&self.shared, parts, when_locked)
     }
 
     /// Stores `object` and returns its index. It waits until no view of the object's type is
@@ -178,12 +190,12 @@ impl Container {
             return Err(UnknownObjectType { object });
         };
 
-        let mut objects = self.gate.write(&object_container.objects);
+        let mut objects = self.shared.gate.write(&object_container.objects);
         // Without tracked components, nothing records the tick.
         let tick = if T::TRACKED_COMPONENT_CONTAINERS.is_empty() {
             0
         } else {
-            self.pending.clock().next()
+            self.shared.clock.next()
         };
         let index = objects.add(object.into_components(), tick);
         // The threads that waited meanwhile come before any thread that arrives later.
@@ -201,7 +213,8 @@ impl Container {
             return Err(UnknownObjectType { object });
         };
 
-        self.pending
+        self.shared
+            .pending
             .push(AddObject::new(object_container_index, object));
         Ok(())
     }
@@ -211,13 +224,15 @@ impl Container {
         &self,
     ) -> Option<(ObjectContainerIndex, &ObjectContainerOf<T>)> {
         let object_container_index = *self
+            .shared
             .object_container_indices_by_type
             .get(&TypeId::of::<ObjectContainerOf<T>>())?;
-        let object_container = self
+        let object_container: &dyn Any = self
+            .shared
             .object_containers
-            .get(object_container_index)?
-            .as_any()
-            .downcast_ref::<ObjectContainerOf<T>>()?;
+            .get(object_container_index.position())?
+            .as_ref();
+        let object_container = object_container.downcast_ref::<ObjectContainerOf<T>>()?;
 
         Some((object_container_index, object_container))
     }
@@ -228,7 +243,7 @@ impl Container {
     /// Queued operations are applied in the order they were queued. When they are applied is
     /// not specified, except that [`apply_pending`](Self::apply_pending) applies them.
     pub fn remove_later(&self, index: ObjectIndex) {
-        self.pending.push(RemoveObject { index });
+        self.shared.pending.push(RemoveObject { index });
     }
 
     /// Queues `update` for every object that `descriptor` covers, with the object's components
@@ -248,13 +263,14 @@ impl Container {
         F: for<'m> FnMut(ObjectIndex, L::Muts<'m>) + Send + 'static,
     {
         assert!(
-            Arc::ptr_eq(&self.object_containers, &descriptor.object_containers),
+            Arc::ptr_eq(&self.shared, &descriptor.container),
             "the view descriptor was created by another container"
         );
 
         // Without an object type there is no object to call `update` for.
         if !descriptor.parts.is_empty() {
-            self.pending
+            self.shared
+                .pending
                 .push(BulkUpdate::<L, F>::new(&descriptor.parts, update));
         }
     }
@@ -267,6 +283,10 @@ impl Container {
     /// If the current thread holds a view, or is applying queued operations already.
     #[track_caller]
     pub fn apply_pending(&self) {
-        self.pending.apply(&self.object_containers, &self.gate);
+        self.shared.pending.apply(
+            &self.shared.object_containers,
+            &self.shared.gate,
+            &self.shared.clock,
+        );
     }
 }
