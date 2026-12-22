@@ -1,3 +1,6 @@
+/// The number of a component container within its object container.
+pub type ComponentContainerId = u16;
+
 /// Densely packed storage for one component type of an object container.
 ///
 /// A component's position matches the position of its object in the object

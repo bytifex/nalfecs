@@ -1,9 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use nalfecs::{
-    Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex, component_types,
-    components,
-};
+use nalfecs::{Container, Object, ObjectContainerFor, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -38,11 +35,11 @@ pub struct Rock {
 }
 
 fn container() -> Container {
-    Container::new([
-        Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(PlayerContainer::new()),
-        Box::new(RockContainer::new()),
-    ])
+    Container::builder()
+        .with_container_of::<Enemy>()
+        .with_container_of::<Player>()
+        .with_container_of::<Rock>()
+        .build()
 }
 
 fn add<T>(container: &Container, object: T) -> ObjectIndex
@@ -51,7 +48,7 @@ where
     T::Container: ObjectContainerFor<T>,
 {
     container
-        .add(object)
+        .try_add(object)
         .expect("the container stores this object type")
 }
 
@@ -280,7 +277,7 @@ fn bulk_updates_queued_by_several_threads_are_all_applied() {
 
 #[test]
 fn a_bulk_update_over_no_object_type_does_nothing() {
-    let container = Container::new([Box::new(RockContainer::new()) as Box<dyn ObjectContainer>]);
+    let container = Container::builder().with_container_of::<Rock>().build();
     let descriptor = container.view_descriptor(component_types!(Health));
 
     container.bulk_update_later(&descriptor, |_index, components!(_health)| {

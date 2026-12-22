@@ -3,10 +3,7 @@ use std::any::{Any, TypeId};
 use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 use parking_lot::RecursiveRwLock;
 
-use crate::{
-    ComponentAccess, ComponentContainerId, ComponentViewDescriptorForObjectContainer,
-    ComponentViewIterator, Object, ObjectIndexInObjectContainer,
-};
+use crate::{ComponentContainerId, Object, ObjectIndexInObjectContainer};
 
 pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 
@@ -24,16 +21,6 @@ where
 }
 
 pub trait ObjectContainer: Any + AsAny + Send + Sync {
-    fn view_descriptor(
-        &self,
-        component_accesses: &[ComponentAccess],
-    ) -> Option<ComponentViewDescriptorForObjectContainer>;
-
-    fn iter_views_for(
-        &self,
-        desc: &ComponentViewDescriptorForObjectContainer,
-    ) -> Option<ComponentViewIterator<'_>>;
-
     /// The indices of the stored objects.
     #[doc(hidden)]
     fn object_indices(&self) -> &RecursiveRwLock<DenseSlotMap<(), ObjectIndexInObjectContainer>>;
@@ -66,9 +53,6 @@ where
     T: Object<Container = Self>,
     Self: Sized,
 {
-    fn add_object(&self, object: T) -> ObjectIndexInObjectContainer;
-    fn remove_object(&self, index: ObjectIndexInObjectContainer) -> Option<T>;
-
     /// Stores `object` and returns its index.
     ///
     /// `object_indices` must be the [`object_indices`](ObjectContainer::object_indices) of

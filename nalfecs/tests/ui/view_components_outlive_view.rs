@@ -6,9 +6,9 @@ pub struct Rock {
 }
 
 fn main() {
-    let container = nalfecs::Container::new([
-        Box::new(RockContainer::new()) as Box<dyn nalfecs::ObjectContainer>
-    ]);
+    let container = nalfecs::Container::builder()
+        .with_container_of::<Rock>()
+        .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
 
     // The view is dropped at the end of this statement, and its locks with it.

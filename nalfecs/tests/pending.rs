@@ -4,10 +4,7 @@ use std::sync::{
     mpsc,
 };
 
-use nalfecs::{
-    Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex, component_types,
-    components,
-};
+use nalfecs::{Container, Object, ObjectContainerFor, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -27,10 +24,10 @@ pub struct Rock {
 }
 
 fn container() -> Container {
-    Container::new([
-        Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(RockContainer::new()),
-    ])
+    Container::builder()
+        .with_container_of::<Enemy>()
+        .with_container_of::<Rock>()
+        .build()
 }
 
 fn add<T>(container: &Container, object: T) -> ObjectIndex
@@ -39,7 +36,7 @@ where
     T::Container: ObjectContainerFor<T>,
 {
     container
-        .add(object)
+        .try_add(object)
         .expect("the container stores this object type")
 }
 
@@ -99,8 +96,7 @@ fn removing_an_object_that_is_gone_does_nothing() {
 
 #[test]
 fn an_index_of_another_container_is_left_out() {
-    let small_container =
-        Container::new([Box::new(RockContainer::new()) as Box<dyn ObjectContainer>]);
+    let small_container = Container::builder().with_container_of::<Rock>().build();
     let container = container();
     let enemy = add(&container, enemy(1));
     let rock = add(&container, rock(2));
@@ -211,7 +207,7 @@ pub struct Counted {
 #[test]
 fn the_components_of_a_removed_object_are_dropped_once() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let container = Container::new([Box::new(CountedContainer::new()) as Box<dyn ObjectContainer>]);
+    let container = Container::builder().with_container_of::<Counted>().build();
     let counted = [1, 2].map(|seed| {
         add(
             &container,
@@ -240,10 +236,10 @@ fn counted(seed: i32, drops: &Arc<AtomicUsize>) -> Counted {
 }
 
 fn counted_container() -> Container {
-    Container::new([
-        Box::new(CountedContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(RockContainer::new()),
-    ])
+    Container::builder()
+        .with_container_of::<Counted>()
+        .with_container_of::<Rock>()
+        .build()
 }
 
 #[test]
@@ -356,7 +352,7 @@ pub struct Viewing {
 #[test]
 #[should_panic(expected = "a view can't be taken while this thread applies queued operations")]
 fn a_view_in_the_drop_of_a_removed_component_panics() {
-    let container = Container::new([Box::new(ViewingContainer::new()) as Box<dyn ObjectContainer>]);
+    let container = Container::builder().with_container_of::<Viewing>().build();
     let viewing = add(
         &container,
         Viewing {
@@ -383,10 +379,10 @@ pub struct Panicking {
 
 #[test]
 fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
-    let container = Container::new([
-        Box::new(PanickingContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(RockContainer::new()),
-    ]);
+    let container = Container::builder()
+        .with_container_of::<Panicking>()
+        .with_container_of::<Rock>()
+        .build();
     let panicking = add(
         &container,
         Panicking {

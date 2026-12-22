@@ -3,10 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use nalfecs::{
-    Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex, component_types,
-    components,
-};
+use nalfecs::{Container, Object, ObjectContainerFor, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -26,10 +23,10 @@ pub struct Rock {
 }
 
 fn container() -> Container {
-    Container::new([
-        Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(RockContainer::new()),
-    ])
+    Container::builder()
+        .with_container_of::<Enemy>()
+        .with_container_of::<Rock>()
+        .build()
 }
 
 fn add<T>(container: &Container, object: T) -> ObjectIndex
@@ -38,7 +35,7 @@ where
     T::Container: ObjectContainerFor<T>,
 {
     container
-        .add(object)
+        .try_add(object)
         .expect("the container stores this object type")
 }
 

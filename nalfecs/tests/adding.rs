@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use nalfecs::{Container, ObjectContainer, ObjectIndex, component_types, components};
+use nalfecs::{Container, ObjectIndex, component_types, components};
 
 /// How long a test waits for something that must happen before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,7 +34,7 @@ pub struct Ship {
 
 /// A container that stores asteroids, and no ships.
 fn container() -> Container {
-    Container::new([Box::new(AsteroidContainer::new()) as Box<dyn ObjectContainer>])
+    Container::builder().with_container_of::<Asteroid>().build()
 }
 
 /// The sizes of all asteroids, sorted.

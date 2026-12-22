@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nalfecs::{Container, ObjectContainer, ObjectIndex, WouldBlock, component_types, components};
+use nalfecs::{Container, ObjectIndex, WouldBlock, component_types, components};
 
 /// How long a test waits for something that must happen before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,11 +24,11 @@ pub struct Rock {
 }
 
 fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex>) {
-    let container = Container::new([Box::new(RockContainer::new()) as Box<dyn ObjectContainer>]);
+    let container = Container::builder().with_container_of::<Rock>().build();
     let rocks = (0..count)
         .map(|seed| {
             container
-                .add(Rock {
+                .try_add(Rock {
                     position: Position(seed),
                 })
                 .expect("the container stores rocks")

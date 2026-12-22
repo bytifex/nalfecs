@@ -1,4 +1,4 @@
-//! Micro benchmarks of the old and the new API on the same workloads: `cargo bench -p nalfecs`.
+//! Micro benchmarks: `cargo bench -p nalfecs`.
 //!
 //! An argument selects the benchmarks whose name contains it, e.g.
 //! `cargo bench -p nalfecs -- lookups`.
@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nalfecs::{ComponentAccess, Container, ObjectIndex, component_types, components};
+use nalfecs::{Container, ObjectIndex, component_types, components};
 
 pub struct C0(pub u64);
 pub struct C1(pub u64);
@@ -118,28 +118,7 @@ fn timed(f: impl FnOnce()) -> Duration {
 }
 
 fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
-    let old_descriptor = container.view_descriptor(&[
-        ComponentAccess::immutable::<C0>(),
-        ComponentAccess::immutable::<C1>(),
-        ComponentAccess::immutable::<C2>(),
-    ]);
     let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
-
-    benchmarks.bench(
-        &format!("iterate 3 components, {objects}: old container_iter!"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for (_index, c0, c1, c2) in
-                    nalfecs::container_iter!(<C0, C1, C2>, container, &old_descriptor)
-                {
-                    sum += c0.0 + c1.0 + c2.0;
-                }
-                black_box(sum);
-            })
-        },
-    );
 
     benchmarks.bench(
         &format!("iterate 3 components, {objects}: view.iter()"),
@@ -173,29 +152,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
 fn look_up(benchmarks: &Benchmarks) {
     let (container, indices) = bodies();
     let lookups = lookups(&indices);
-    let old_descriptor = container.view_descriptor(&[
-        ComponentAccess::immutable::<C0>(),
-        ComponentAccess::immutable::<C1>(),
-    ]);
     let descriptor = container.view_descriptor(component_types!(C0, C1));
-
-    benchmarks.bench(
-        "lookups of 2 components: old container_get!",
-        LOOKUPS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for index in &lookups {
-                    if let Some((c0, c1)) =
-                        nalfecs::container_get!(<C0, C1>, container, &old_descriptor, *index)
-                    {
-                        sum += c0.0 + c1.0;
-                    }
-                }
-                black_box(sum);
-            })
-        },
-    );
 
     benchmarks.bench(
         "lookups of 2 components: one view, view.get()",
@@ -241,20 +198,7 @@ fn look_up(benchmarks: &Benchmarks) {
 
 fn write(benchmarks: &Benchmarks) {
     let (container, _indices) = bodies();
-    let old_descriptor = container.view_descriptor(&[ComponentAccess::mutable::<C1>()]);
     let descriptor = container.view_descriptor(component_types!(C1));
-
-    benchmarks.bench(
-        "write 1 component: old container_iter!, in place",
-        OBJECTS,
-        || {
-            timed(|| {
-                for (_index, c1) in nalfecs::container_iter!(<mut C1>, container, &old_descriptor) {
-                    c1.0 += 1;
-                }
-            })
-        },
-    );
 
     benchmarks.bench(
         "write 1 component: bulk_update_later + apply",
@@ -282,15 +226,6 @@ fn write(benchmarks: &Benchmarks) {
 }
 
 fn add_and_remove(benchmarks: &Benchmarks) {
-    benchmarks.bench("add: old add", OBJECTS, || {
-        let container = new_container();
-        timed(|| {
-            for id in 0..OBJECTS {
-                black_box(container.add(body(id)));
-            }
-        })
-    });
-
     benchmarks.bench("add: try_add", OBJECTS, || {
         let container = new_container();
         timed(|| {
@@ -307,15 +242,6 @@ fn add_and_remove(benchmarks: &Benchmarks) {
                 black_box(container.try_add_later(body(id)).is_ok());
             }
             container.apply_pending();
-        })
-    });
-
-    benchmarks.bench("remove: old remove", OBJECTS, || {
-        let (container, indices) = bodies();
-        timed(|| {
-            for index in &indices {
-                black_box(container.remove::<Body>(*index).is_some());
-            }
         })
     });
 

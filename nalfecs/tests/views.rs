@@ -1,6 +1,5 @@
 use nalfecs::{
-    ComponentAccess, Container, Object, ObjectContainer, ObjectContainerFor, ObjectIndex,
-    WouldBlock, component_types, components,
+    Container, Object, ObjectContainerFor, ObjectIndex, WouldBlock, component_types, components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,11 +31,11 @@ pub struct Rock {
 }
 
 fn container() -> Container {
-    Container::new([
-        Box::new(EnemyContainer::new()) as Box<dyn ObjectContainer>,
-        Box::new(DogContainer::new()),
-        Box::new(RockContainer::new()),
-    ])
+    Container::builder()
+        .with_container_of::<Enemy>()
+        .with_container_of::<Dog>()
+        .with_container_of::<Rock>()
+        .build()
 }
 
 fn add<T>(container: &Container, object: T) -> ObjectIndex
@@ -45,7 +44,7 @@ where
     T::Container: ObjectContainerFor<T>,
 {
     container
-        .add(object)
+        .try_add(object)
         .expect("the container stores this object type")
 }
 
@@ -201,7 +200,8 @@ fn get_finds_the_components_of_one_object() {
     }
 
     // Removing the first enemy moves the last one into its place.
-    assert!(container.remove::<Enemy>(enemies[0]).is_some());
+    container.remove_later(enemies[0]);
+    container.apply_pending();
 
     let view = container.view(&descriptor);
     assert!(view.get(enemies[0]).is_none());
@@ -271,19 +271,35 @@ fn views_read_from_several_threads_at_once() {
 }
 
 #[test]
-fn try_view_fails_while_a_component_is_locked_for_writing() {
+fn try_view_fails_while_an_object_type_is_locked_for_writing() {
     let container = container();
     add(&container, enemy(1));
-
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let health_writes = container.view_descriptor(&[ComponentAccess::mutable::<Health>()]);
 
-    let writers: Vec<_> = container
-        .iter_component_view_iters(&health_writes)
-        .collect();
-    assert!(matches!(container.try_view(&descriptor), Err(WouldBlock)));
+    std::thread::scope(|scope| {
+        let (writing_sender, writing) = std::sync::mpsc::channel();
+        let (release, release_receiver) = std::sync::mpsc::channel::<()>();
 
-    drop(writers);
+        // A bulk update holds the enemies for writing for as long as its closure runs.
+        scope.spawn({
+            let (container, descriptor) = (&container, &descriptor);
+            move || {
+                container.bulk_update_later(descriptor, move |_index, components!(_p, _h)| {
+                    writing_sender.send(()).expect("the main thread waits");
+                    release_receiver.recv().expect("the main thread releases");
+                });
+                container.apply_pending();
+            }
+        });
+        writing
+            .recv()
+            .expect("the other thread applies its bulk update");
+
+        assert!(matches!(container.try_view(&descriptor), Err(WouldBlock)));
+
+        release.send(()).expect("the other thread waits");
+    });
+
     let view = container
         .try_view(&descriptor)
         .expect("nothing is locked for writing");
