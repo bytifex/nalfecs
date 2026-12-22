@@ -4,8 +4,8 @@ use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 
 use crate::{
     ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
-    Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
-    UnknownObjectType, View, ViewDescriptor, WouldBlock,
+    ContainerBuilder, Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex,
+    ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
     add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
@@ -65,6 +65,11 @@ pub struct Container {
 }
 
 impl Container {
+    /// A builder for a container, which is given the object types that the container stores.
+    pub fn builder() -> ContainerBuilder {
+        ContainerBuilder::default()
+    }
+
     pub fn new(containers: impl IntoIterator<Item = Box<dyn ObjectContainer>>) -> Self {
         let mut object_containers = DenseSlotMap::default();
         let mut object_container_indices_by_type = HashMap::new();
