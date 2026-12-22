@@ -30,6 +30,7 @@ pub struct ComponentRef<'v, C> {
 }
 
 impl<'v, C> ComponentRef<'v, C> {
+    #[inline]
     pub(crate) fn new(
         component: &'v C,
         changed_at: Option<&'v Tick>,

@@ -149,6 +149,43 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     );
 }
 
+/// Like `iterate`, but the loop also uses each object's index.
+fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
+    let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
+
+    benchmarks.bench(
+        "iterate 3 components and the index: view.iter()",
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                for (index, components!(c0, c1, c2)) in container.view(&descriptor).iter() {
+                    black_box(index);
+                    sum += c0.0 + c1.0 + c2.0;
+                }
+                black_box(sum);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        "iterate 3 components and the index: view.for_each()",
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                container
+                    .view(&descriptor)
+                    .for_each(|index, components!(c0, c1, c2)| {
+                        black_box(index);
+                        sum += c0.0 + c1.0 + c2.0;
+                    });
+                black_box(sum);
+            })
+        },
+    );
+}
+
 fn look_up(benchmarks: &Benchmarks) {
     let (container, indices) = bodies();
     let lookups = lookups(&indices);
@@ -266,6 +303,7 @@ fn main() {
     let (bodies, _indices) = bodies();
     iterate(&benchmarks, "1 object type", &bodies);
     iterate(&benchmarks, "2 object types", &bodies_and_markers());
+    iterate_with_index(&benchmarks, &bodies);
     look_up(&benchmarks);
     write(&benchmarks);
     add_and_remove(&benchmarks);

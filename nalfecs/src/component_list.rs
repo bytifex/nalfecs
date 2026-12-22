@@ -145,6 +145,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
         Some((TrackedSlice::of(component_container?)?, id))
     }
 
+    #[inline]
     fn at<'v>(
         (slice, id): Self::Slice<'v>,
         position: usize,
@@ -164,6 +165,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
         TrackedSliceMut::of(component_container?)
     }
 
+    #[inline]
     fn at_mut<'s>(
         slice: &'s mut Self::SliceMut<'_>,
         position: usize,
@@ -201,6 +203,7 @@ impl<'v, C: 'static> TrackedSlice<'v, C> {
     }
 
     /// The component at `position`, which is in the component container `id` of `source`.
+    #[inline]
     fn at(
         self,
         position: usize,
@@ -239,6 +242,7 @@ impl<'m, C: 'static> TrackedSliceMut<'m, C> {
     }
 
     /// The component at `position`. What is written through it counts as changed at `tick`.
+    #[inline]
     fn at_mut(&mut self, position: usize, tick: Tick) -> Option<ComponentMut<'_, C>> {
         Some(ComponentMut::new(
             self.components.get_mut(position)?,
@@ -309,6 +313,7 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         })
     }
 
+    #[inline]
     fn at<'v>(
         slice: Self::Slice<'v>,
         position: usize,
@@ -340,6 +345,7 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         })
     }
 
+    #[inline]
     fn at_mut<'s>(
         slice: &'s mut Self::SliceMut<'_>,
         position: usize,
@@ -441,6 +447,7 @@ impl ComponentList for () {
         Some(())
     }
 
+    #[inline]
     fn refs<'v>(
         _slices: Self::Slices<'v>,
         _position: usize,
@@ -455,6 +462,7 @@ impl ComponentList for () {
         Some(())
     }
 
+    #[inline]
     fn muts<'s>(
         _slices: &'s mut Self::SlicesMut<'_>,
         _position: usize,
@@ -489,6 +497,7 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
         ))
     }
 
+    #[inline]
     fn refs<'v>(
         (head, tail): Self::Slices<'v>,
         position: usize,
@@ -511,6 +520,7 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
         ))
     }
 
+    #[inline]
     fn muts<'s>(
         (head, tail): &'s mut Self::SlicesMut<'_>,
         position: usize,

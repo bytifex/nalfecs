@@ -228,6 +228,7 @@ struct PartComponents<'v, L: ComponentList> {
 
 impl<'v, L: ComponentList> PartComponents<'v, L> {
     /// The object whose components are at `position` of the component containers.
+    #[inline]
     fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
         let index = ObjectIndex::new(
             self.source.object_container_index,
@@ -247,6 +248,7 @@ pub struct ViewIter<'v, L: ComponentList> {
 impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
     type Item = (ObjectIndex, L::Refs<'v>);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some((components, positions)) = &mut self.current_part
