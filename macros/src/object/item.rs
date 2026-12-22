@@ -147,6 +147,18 @@ impl Item {
             .collect()
     }
 
+    /// Statements that push each field of `object` onto its component container.
+    fn push_components(container_fields: &[ContainerField<'_>]) -> proc_macro2::TokenStream {
+        container_fields
+            .iter()
+            .map(|(container_field_ident, field_ident, _ty)| {
+                quote! {
+                    self.#container_field_ident.write().__push(object.#field_ident);
+                }
+            })
+            .collect()
+    }
+
     /// A statement that takes the components at `position` out of every component container.
     ///
     /// The components are dropped only after all of them are taken out, so that a `Drop` that
@@ -231,6 +243,7 @@ impl Item {
         let component_container_match_cases =
             Self::component_container_match_cases(&container_fields);
         let swap_remove_components = Self::swap_remove_components(&container_fields);
+        let push_components = Self::push_components(&container_fields);
         let semantic_duplicate_component_type_check =
             Self::semantic_duplicate_component_type_check(&container_fields);
 
@@ -411,6 +424,20 @@ impl Item {
                     index: nalfecs::ObjectIndexInObjectContainer,
                 ) -> Option<#item_name> {
                     self.remove(index)
+                }
+
+                fn add_locked(
+                    &self,
+                    object_indices: &mut ::nalfecs::bytifex_utils::containers::dense_slot_map::DenseSlotMap<
+                        (),
+                        ::nalfecs::ObjectIndexInObjectContainer,
+                    >,
+                    object: #item_name,
+                ) -> ::nalfecs::ObjectIndexInObjectContainer {
+                    let index = object_indices.insert(());
+                    #push_components
+
+                    index
                 }
             }
 

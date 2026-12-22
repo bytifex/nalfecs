@@ -68,4 +68,15 @@ where
 {
     fn add_object(&self, object: T) -> ObjectIndexInObjectContainer;
     fn remove_object(&self, index: ObjectIndexInObjectContainer) -> Option<T>;
+
+    /// Stores `object` and returns its index.
+    ///
+    /// `object_indices` must be the [`object_indices`](ObjectContainer::object_indices) of
+    /// this object container, locked for writing.
+    #[doc(hidden)]
+    fn add_locked(
+        &self,
+        object_indices: &mut DenseSlotMap<(), ObjectIndexInObjectContainer>,
+        object: T,
+    ) -> ObjectIndexInObjectContainer;
 }

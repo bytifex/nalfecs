@@ -4,10 +4,12 @@ use bytifex_utils::containers::dense_slot_map::DenseSlotMap;
 
 use crate::{
     ComponentAccess, ComponentList, ComponentTypes, ComponentViewDescriptor, ComponentViewIterator,
-    Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex, View,
-    ViewDescriptor, WouldBlock,
+    Object, ObjectContainer, ObjectContainerFor, ObjectContainerIndex, ObjectIndex,
+    UnknownObjectType, View, ViewDescriptor, WouldBlock,
+    add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
+    lock_scope,
     pending::{PendingQueue, RemoveObject},
     view::WhenLocked,
 };
@@ -220,6 +222,71 @@ impl Container {
             object_container_index,
             object_in_object_container,
         ))
+    }
+
+    /// Stores `object` and returns its index. It waits until no view of the object's type is
+    /// left.
+    ///
+    /// It fails if the container wasn't built to store objects of type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If the current thread holds a view or is applying queued operations. Use
+    /// [`try_add_later`](Self::try_add_later) there.
+    #[track_caller]
+    pub fn try_add<T>(&self, object: T) -> Result<ObjectIndex, UnknownObjectType<T>>
+    where
+        T: Object + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        lock_scope::assert_holds_no_lock("`try_add` can't be called", "use `try_add_later` there");
+
+        let Some((object_container_index, object_container)) = self.object_container_of::<T>()
+        else {
+            return Err(UnknownObjectType { object });
+        };
+
+        let mut object_indices = self.gate.write(object_container.object_indices());
+        let index = object_container.add_locked(&mut object_indices, object);
+        // The threads that waited meanwhile come before any thread that arrives later.
+        parking_lot::RecursiveRwLockWriteGuard::unlock_fair(object_indices);
+
+        Ok(ObjectIndex::new(object_container_index, index))
+    }
+
+    /// Queues `object` to be stored.
+    ///
+    /// It fails if the container wasn't built to store objects of type `T`.
+    pub fn try_add_later<T>(&self, object: T) -> Result<(), UnknownObjectType<T>>
+    where
+        T: Object + Send + 'static,
+        T::Container: ObjectContainerFor<T>,
+    {
+        let Some((object_container_index, _object_container)) = self.object_container_of::<T>()
+        else {
+            return Err(UnknownObjectType { object });
+        };
+
+        self.pending
+            .push(AddObject::new(object_container_index, object));
+        Ok(())
+    }
+
+    /// The object container that stores objects of type `T`, with its index.
+    fn object_container_of<T>(&self) -> Option<(ObjectContainerIndex, &T::Container)>
+    where
+        T: Object + 'static,
+    {
+        let object_container_index = *self
+            .object_container_indices_by_type
+            .get(&TypeId::of::<T::Container>())?;
+        let object_container = self
+            .object_containers
+            .get(object_container_index)?
+            .as_any()
+            .downcast_ref::<T::Container>()?;
+
+        Some((object_container_index, object_container))
     }
 
     /// Queues the removal of an object. An object that doesn't exist when the removal is

@@ -240,26 +240,13 @@ impl LockedObjectContainer<'_> {
     }
 }
 
-/// Locks `lock` for writing.
-///
-/// A thread that waits for the lock closes the gate meanwhile. The lock's readers can then
-/// finish, and no thread without a lock becomes a new reader, so the wait ends.
+/// Locks `lock` for writing, or fails if `when_busy` says not to wait for it.
 fn write<'a, T: ?Sized>(
     lock: &'a RecursiveRwLock<T>,
     when_busy: WhenBusy<'_>,
 ) -> Result<RecursiveRwLockWriteGuard<'a, T>, WouldBlock> {
-    if let Some(guard) = lock.try_write() {
-        return Ok(guard);
-    }
-
     match when_busy {
-        WhenBusy::Wait(gate) => {
-            let closed_gate = gate.close();
-            let guard = lock.write();
-            closed_gate.open();
-
-            Ok(guard)
-        }
-        WhenBusy::GiveUp => Err(WouldBlock),
+        WhenBusy::Wait(gate) => Ok(gate.write(lock)),
+        WhenBusy::GiveUp => lock.try_write().ok_or(WouldBlock),
     }
 }

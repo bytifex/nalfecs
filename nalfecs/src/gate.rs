@@ -1,4 +1,4 @@
-use parking_lot::{RwLock, RwLockWriteGuard};
+use parking_lot::{RecursiveRwLock, RecursiveRwLockWriteGuard, RwLock, RwLockWriteGuard};
 
 use crate::{WouldBlock, view::WhenLocked};
 
@@ -26,8 +26,27 @@ impl Gate {
         Ok(())
     }
 
+    /// Locks `lock` for writing, and closes the gate for as long as it has to wait for that.
+    ///
+    /// The lock's readers can then finish, and no thread without a lock becomes a new reader,
+    /// so the wait ends.
+    pub(crate) fn write<'a, T: ?Sized>(
+        &self,
+        lock: &'a RecursiveRwLock<T>,
+    ) -> RecursiveRwLockWriteGuard<'a, T> {
+        if let Some(guard) = lock.try_write() {
+            return guard;
+        }
+
+        let closed_gate = self.close();
+        let guard = lock.write();
+        closed_gate.open();
+
+        guard
+    }
+
     /// Closes the gate, after the threads that are passing it are through.
-    pub(crate) fn close(&self) -> ClosedGate<'_> {
+    fn close(&self) -> ClosedGate<'_> {
         ClosedGate {
             guard: self.lock.write(),
         }
@@ -35,14 +54,14 @@ impl Gate {
 }
 
 /// Keeps a [`Gate`] closed for as long as it exists.
-pub(crate) struct ClosedGate<'a> {
+struct ClosedGate<'a> {
     guard: RwLockWriteGuard<'a, ()>,
 }
 
 impl ClosedGate<'_> {
     /// Opens the gate for the threads that wait at it, before any thread that arrives later
     /// can close it again.
-    pub(crate) fn open(self) {
+    fn open(self) {
         RwLockWriteGuard::unlock_fair(self.guard);
     }
 }

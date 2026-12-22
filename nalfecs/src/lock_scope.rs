@@ -16,6 +16,22 @@ mod thread_locals {
 
 use thread_locals::{APPLYING, HELD_VIEWS};
 
+/// Panics if the current thread holds a view or is applying queued operations.
+///
+/// `misuse` says what the thread must not do then, and `advice` what it can do instead. Both
+/// go into the panic message.
+#[track_caller]
+pub(crate) fn assert_holds_no_lock(misuse: &str, advice: &str) {
+    assert!(
+        HELD_VIEWS.get() == 0,
+        "{misuse} while this thread holds a view; {advice}"
+    );
+    assert!(
+        !APPLYING.get(),
+        "{misuse} while this thread applies queued operations; {advice}"
+    );
+}
+
 /// Counts one view among those the current thread holds, for as long as it exists.
 pub(crate) struct ViewScope {
     is_outermost: bool,
