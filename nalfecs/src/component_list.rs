@@ -1,7 +1,8 @@
 use std::{
     any::{Any, TypeId},
+    iter::Zip,
     marker::PhantomData,
-    ops::Deref,
+    ops::{Deref, Range},
 };
 
 use bytifex_utils::containers::sbo_vec::SboVec;
@@ -103,6 +104,28 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>>;
 
+    /// What [`Iter`](Self::Iter) yields for one object.
+    #[doc(hidden)]
+    type Component<'v>;
+
+    /// An iterator over a slice, of a kind that `zip` reads without a check per slice.
+    #[doc(hidden)]
+    type Iter<'v>: Iterator<Item = Self::Component<'v>>;
+
+    /// Yields one item per position of `slice`, in order.
+    #[doc(hidden)]
+    fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v>;
+
+    /// `component` is what the iterator of `slice` yielded at `position`. `source` is the
+    /// object container the slice comes from.
+    #[doc(hidden)]
+    fn component_ref<'v>(
+        component: Self::Component<'v>,
+        slice: Self::Slice<'v>,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> Self::Ref<'v>;
+
     /// `component_container` is the component container at `location`, if there is one.
     /// Returns `None` if it doesn't fit `location`.
     #[doc(hidden)]
@@ -153,6 +176,24 @@ impl<C: 'static> ComponentListItem for Required<C> {
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
         slice.at(position, source)
+    }
+
+    type Component<'v> = &'v C;
+    type Iter<'v> = std::slice::Iter<'v, C>;
+
+    #[inline]
+    fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v> {
+        slice.as_slice().iter()
+    }
+
+    #[inline]
+    fn component_ref<'v>(
+        component: Self::Component<'v>,
+        slice: Self::Slice<'v>,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> Self::Ref<'v> {
+        slice.component_ref(component, position, source)
     }
 
     fn slice_mut<'m>(
@@ -222,14 +263,26 @@ impl<'v, C: 'static> ComponentSlice<'v, C> {
     /// The component at `position`. `source` is the object container the slice comes from.
     #[inline]
     fn at(self, position: usize, source: &'v ComponentSource<'v>) -> Option<ComponentRef<'v, C>> {
-        Some(ComponentRef::new(
-            self.components.get(position)?,
+        Some(self.component_ref(self.components.get(position)?, position, source))
+    }
+
+    /// `component` is the component at `position`. `source` is the object container the slice
+    /// comes from.
+    #[inline]
+    fn component_ref(
+        self,
+        component: &'v C,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> ComponentRef<'v, C> {
+        ComponentRef::new(
+            component,
             self.changed_at
                 .and_then(|changed_at| changed_at.get(position)),
             source,
             position,
             self.component_container_id,
-        ))
+        )
     }
 }
 
@@ -334,6 +387,39 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         })
     }
 
+    // A range and not the slice's own iterator: the slice is one of two types, and only an
+    // iterator of one type keeps `zip` from checking every slice per object.
+    type Component<'v> = usize;
+    type Iter<'v> = Range<usize>;
+
+    #[inline]
+    fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v> {
+        match slice {
+            OptionalComponent::Present(slice) => 0..slice.len(),
+            OptionalComponent::Optional(slice) => 0..slice.len(),
+            OptionalComponent::Absent => 0..usize::MAX,
+        }
+    }
+
+    #[inline]
+    fn component_ref<'v>(
+        _component: Self::Component<'v>,
+        slice: Self::Slice<'v>,
+        position: usize,
+        source: &'v ComponentSource<'v>,
+    ) -> Self::Ref<'v> {
+        // The range ends where the slice ends, so `at` finds the component.
+        match slice {
+            OptionalComponent::Present(slice) => slice
+                .at(position, source)
+                .map_or(OptionalComponent::Absent, OptionalComponent::Present),
+            OptionalComponent::Optional(slice) => slice
+                .at(position, source)
+                .map_or(OptionalComponent::Absent, OptionalComponent::Optional),
+            OptionalComponent::Absent => OptionalComponent::Absent,
+        }
+    }
+
     fn slice_mut<'m>(
         location: ComponentLocation,
         component_container: Option<&'m mut dyn Any>,
@@ -416,6 +502,32 @@ pub trait ComponentList: sealed::Sealed + 'static {
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>>;
 
+    /// What [`Iter`](Self::Iter) yields for one object: nested like the list, with the
+    /// object's position in place of the innermost `()`.
+    #[doc(hidden)]
+    type Components<'v>;
+
+    /// The iterators of the entries, zipped.
+    #[doc(hidden)]
+    type Iter<'v>: Iterator<Item = Self::Components<'v>>;
+
+    /// Yields one item per object, in order, as long as every slice has one and for at most
+    /// `len` objects.
+    ///
+    /// A loop over it has one end test per object where a loop over
+    /// [`refs`](Self::refs) has one per slice.
+    #[doc(hidden)]
+    fn iter<'v>(slices: Self::Slices<'v>, len: usize) -> Self::Iter<'v>;
+
+    /// The position of the object that the iterator of `slices` yielded `components` for,
+    /// and its components. `source` is the object container the slices come from.
+    #[doc(hidden)]
+    fn refs_of<'v>(
+        components: Self::Components<'v>,
+        slices: Self::Slices<'v>,
+        source: &'v ComponentSource<'v>,
+    ) -> (usize, Self::Refs<'v>);
+
     /// Like [`slices`](Self::slices), for writing.
     #[doc(hidden)]
     fn slices_mut<'m>(
@@ -458,6 +570,23 @@ impl ComponentList for () {
         _source: &'v ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>> {
         Some(())
+    }
+
+    type Components<'v> = usize;
+    type Iter<'v> = Range<usize>;
+
+    #[inline]
+    fn iter<'v>(_slices: Self::Slices<'v>, len: usize) -> Self::Iter<'v> {
+        0..len
+    }
+
+    #[inline]
+    fn refs_of<'v>(
+        position: Self::Components<'v>,
+        _slices: Self::Slices<'v>,
+        _source: &'v ComponentSource<'v>,
+    ) -> (usize, Self::Refs<'v>) {
+        (position, ())
     }
 
     fn slices_mut<'m>(
@@ -511,6 +640,31 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
             Head::at(head, position, source)?,
             Tail::refs(tail, position, source)?,
         ))
+    }
+
+    type Components<'v> = (Head::Component<'v>, Tail::Components<'v>);
+    type Iter<'v> = Zip<Head::Iter<'v>, Tail::Iter<'v>>;
+
+    #[inline]
+    fn iter<'v>((head, tail): Self::Slices<'v>, len: usize) -> Self::Iter<'v> {
+        Head::iter(head).zip(Tail::iter(tail, len))
+    }
+
+    #[inline]
+    fn refs_of<'v>(
+        (head_component, tail_components): Self::Components<'v>,
+        (head, tail): Self::Slices<'v>,
+        source: &'v ComponentSource<'v>,
+    ) -> (usize, Self::Refs<'v>) {
+        let (position, tail_refs) = Tail::refs_of(tail_components, tail, source);
+
+        (
+            position,
+            (
+                Head::component_ref(head_component, head, position, source),
+                tail_refs,
+            ),
+        )
     }
 
     fn slices_mut<'m>(

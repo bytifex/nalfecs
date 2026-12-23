@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, ops::Range};
+use std::{iter::Zip, marker::PhantomData};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
@@ -309,7 +309,7 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
     pub fn iter(&self) -> ComponentSlicesIter<'v, L> {
         ComponentSlicesIter {
             slices: *self,
-            positions: 0..self.len(),
+            objects: self.indices.iter().zip(L::iter(self.slices, self.len())),
         }
     }
 }
@@ -341,8 +341,12 @@ impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
 /// [`ComponentSlices::iter`].
 pub struct ComponentSlicesIter<'v, L: ComponentList> {
     slices: ComponentSlices<'v, L>,
-    /// The positions of the objects that are left.
-    positions: Range<usize>,
+    /// The index and the components of each object that is left.
+    ///
+    /// Zipped slice iterators and not positions: `zip` tests once per object whether one is
+    /// left, where reading every slice at a position tests once per slice, and a loop with
+    /// several end tests is not vectorised (rustc 1.100.1).
+    objects: Zip<std::slice::Iter<'v, ObjectIndexInObjectContainer>, L::Iter<'v>>,
 }
 
 impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
@@ -351,7 +355,14 @@ impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
     // Always inlined, for the reason given at `ViewIter::next`.
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        self.slices.get(self.positions.next()?)
+        let (index, components) = self.objects.next()?;
+        let source = self.slices.source;
+        let (_position, components) = L::refs_of(components, self.slices.slices, source);
+
+        Some((
+            ObjectIndex::new(source.object_container_index, *index),
+            components,
+        ))
     }
 }
 
@@ -385,8 +396,7 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
     }
 
     // One loop per object type, which a loop over `next` can't be. Without it, the methods
-    // built on `fold` (`for_each`, `sum`, `count`) are 2 to 6 times slower, and slower than a
-    // `for` loop (rustc 1.100.1).
+    // built on `fold` (`for_each`, `sum`, `count`) are about 2 times slower (rustc 1.100.1).
     #[inline]
     fn fold<B, F>(mut self, init: B, mut f: F) -> B
     where
