@@ -132,6 +132,35 @@ impl<'a, L: ComponentList> View<'a, L> {
         Some(components)
     }
 
+    /// Iterates over the object types of the view, with the components of each type's objects
+    /// as slices.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// let mut sum = 0.0;
+    /// for slices in view.slices() {
+    ///     let components!(positions, velocities) = slices.components();
+    ///     for (position, velocity) in positions.iter().zip(velocities.iter()) {
+    ///         sum += position.0 * velocity.0;
+    ///     }
+    /// }
+    /// # assert_eq!(sum, 2.0);
+    /// ```
+    pub fn slices(&self) -> ViewSlices<'_, L> {
+        ViewSlices {
+            parts: self.parts.iter(),
+            _component_list: PhantomData,
+        }
+    }
+
     /// Iterates over the objects of the view, with their components.
     pub fn iter(&self) -> ViewIter<'_, L> {
         ViewIter {
@@ -142,10 +171,9 @@ impl<'a, L: ComponentList> View<'a, L> {
 
     /// Calls `f` for each object of the view, with its components.
     pub fn for_each(&self, mut f: impl FnMut(ObjectIndex, L::Refs<'_>)) {
-        for part in &self.parts {
-            let components = part.components::<L>();
-            for position in 0..part.source.objects.object_indices().len() {
-                if let Some((index, components)) = components.get(position) {
+        for slices in self.slices() {
+            for position in 0..slices.len() {
+                if let Some((index, components)) = slices.get(position) {
                     f(index, components);
                 }
             }
@@ -193,7 +221,7 @@ impl<'a> ViewPart<'a> {
     /// # Panics
     ///
     /// If the part was not locked for the component list `L`.
-    fn components<L: ComponentList>(&self) -> PartComponents<'_, L> {
+    fn components<L: ComponentList>(&self) -> ComponentSlices<'_, L> {
         let mut component_containers = self.descriptor.component_locations.iter().map(|location| {
             let component_container = location
                 .component_container_id()
@@ -202,7 +230,7 @@ impl<'a> ViewPart<'a> {
             (*location, component_container)
         });
 
-        PartComponents {
+        ComponentSlices {
             source: &self.source,
             object_indices: self.source.objects.object_indices(),
             slices: L::slices(&mut component_containers)
@@ -221,31 +249,82 @@ fn read<T: ?Sized>(
     }
 }
 
-/// The components of the list `L` of every object of one object container.
-struct PartComponents<'v, L: ComponentList> {
+/// The objects of one object type in a [`View`], with each component of the list `L` as a
+/// slice.
+///
+/// The components of the object at a position are at that position of every slice.
+pub struct ComponentSlices<'v, L: ComponentList> {
     source: &'v ComponentSource<'v>,
     /// The object indices of `source`, looked up once for all objects.
     object_indices: &'v ObjectIndices,
     slices: L::Slices<'v>,
 }
 
-impl<'v, L: ComponentList> PartComponents<'v, L> {
-    /// The object whose components are at `position` of the component containers.
+impl<'v, L: ComponentList> ComponentSlices<'v, L> {
+    /// The number of objects, which is the length of every slice.
+    pub fn len(&self) -> usize {
+        self.object_indices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.object_indices.is_empty()
+    }
+
+    /// The slices, nested like the list: [`components!`](crate::components) is the pattern
+    /// for them.
+    pub fn components(&self) -> L::Slices<'v> {
+        self.slices
+    }
+
+    /// The index of the object at `position`, or `None` if there are fewer objects.
     #[inline]
-    fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
-        let index = ObjectIndex::new(
+    pub fn object_index(&self, position: usize) -> Option<ObjectIndex> {
+        Some(ObjectIndex::new(
             self.source.object_container_index,
             self.object_indices.index_at(position)?,
-        );
+        ))
+    }
 
-        Some((index, L::refs(self.slices, position, self.source)?))
+    /// The object at `position` with its components, or `None` if there are fewer objects.
+    #[inline]
+    pub fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
+        Some((
+            self.object_index(position)?,
+            L::refs(self.slices, position, self.source)?,
+        ))
+    }
+}
+
+impl<L: ComponentList> Clone for ComponentSlices<'_, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L: ComponentList> Copy for ComponentSlices<'_, L> {}
+
+/// An iterator over the object types of a [`View`]: see [`View::slices`].
+pub struct ViewSlices<'v, L> {
+    parts: std::slice::Iter<'v, ViewPart<'v>>,
+    _component_list: PhantomData<fn() -> L>,
+}
+
+impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
+    type Item = ComponentSlices<'v, L>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.parts.next().map(ViewPart::components)
     }
 }
 
 /// An iterator over the objects of a [`View`], with their components.
 pub struct ViewIter<'v, L: ComponentList> {
+    // Not a `ViewSlices`: taking the slices from that iterator made `next` 4 to 5 times slower
+    // (rustc 1.100.1).
     parts: std::slice::Iter<'v, ViewPart<'v>>,
-    current_part: Option<(PartComponents<'v, L>, Range<usize>)>,
+    /// The object type whose objects are being yielded, with their positions that are left.
+    current_part: Option<(ComponentSlices<'v, L>, Range<usize>)>,
 }
 
 impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
@@ -254,17 +333,14 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some((components, positions)) = &mut self.current_part
+            if let Some((slices, positions)) = &mut self.current_part
                 && let Some(position) = positions.next()
             {
-                return components.get(position);
+                return slices.get(position);
             }
 
-            let part = self.parts.next()?;
-            self.current_part = Some((
-                part.components(),
-                0..part.source.objects.object_indices().len(),
-            ));
+            let slices = self.parts.next()?.components();
+            self.current_part = Some((slices, 0..slices.len()));
         }
     }
 }

@@ -1,13 +1,15 @@
 use std::{
     any::{Any, TypeId},
     marker::PhantomData,
+    ops::Deref,
 };
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
     ComponentContainer, ComponentContainerId, ComponentMut, ComponentRef, OptionalComponent,
-    OptionalComponentMut, OptionalComponentRef, component_ref::ComponentSource, tick::Tick,
+    OptionalComponentMut, OptionalComponentRef, OptionalComponentSlice,
+    component_ref::ComponentSource, tick::Tick,
 };
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
@@ -68,8 +70,7 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     /// The component of one object for writing.
     type Mut<'m>;
 
-    /// The components of every object of one object container.
-    #[doc(hidden)]
+    /// The component of every object of one object type, for reading.
     type Slice<'v>: Copy;
 
     /// Like [`Slice`](Self::Slice), for writing.
@@ -123,8 +124,8 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
 impl<C: 'static> ComponentListItem for Required<C> {
     type Ref<'v> = ComponentRef<'v, C>;
     type Mut<'m> = ComponentMut<'m, C>;
-    type Slice<'v> = (TrackedSlice<'v, C>, ComponentContainerId);
-    type SliceMut<'m> = TrackedSliceMut<'m, C>;
+    type Slice<'v> = ComponentSlice<'v, C>;
+    type SliceMut<'m> = ComponentSliceMut<'m, C>;
 
     fn locate(
         component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
@@ -142,16 +143,16 @@ impl<C: 'static> ComponentListItem for Required<C> {
             return None;
         };
 
-        Some((TrackedSlice::of(component_container?)?, id))
+        ComponentSlice::of(component_container?, id)
     }
 
     #[inline]
     fn at<'v>(
-        (slice, id): Self::Slice<'v>,
+        slice: Self::Slice<'v>,
         position: usize,
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
-        slice.at(position, source, id)
+        slice.at(position, source)
     }
 
     fn slice_mut<'m>(
@@ -162,7 +163,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
             return None;
         };
 
-        TrackedSliceMut::of(component_container?)
+        ComponentSliceMut::of(component_container?)
     }
 
     #[inline]
@@ -175,60 +176,79 @@ impl<C: 'static> ComponentListItem for Required<C> {
     }
 }
 
-/// The components of one component container, with the ticks of their last changes if the
-/// changes are tracked.
-#[doc(hidden)]
-pub struct TrackedSlice<'v, C> {
+/// The components of type `C` of every object of one object type, for reading.
+///
+/// It derefs to the slice of them. [`ComponentSlices`](crate::ComponentSlices) says which
+/// object each position belongs to.
+pub struct ComponentSlice<'v, C> {
     components: &'v [C],
+    /// The ticks of the components' last changes, if the changes are tracked.
     changed_at: Option<&'v [Tick]>,
+    /// The id of the component container that the components are in.
+    component_container_id: ComponentContainerId,
 }
 
-impl<C> Clone for TrackedSlice<'_, C> {
+impl<C> Clone for ComponentSlice<'_, C> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<C> Copy for TrackedSlice<'_, C> {}
+impl<C> Copy for ComponentSlice<'_, C> {}
 
-impl<'v, C: 'static> TrackedSlice<'v, C> {
-    /// Returns `None` if `component_container` is not a `ComponentContainer<C>`.
-    fn of(component_container: &'v dyn Any) -> Option<Self> {
+impl<'v, C> ComponentSlice<'v, C> {
+    /// The components. Unlike what the deref gives, the slice can outlive `self`.
+    pub fn as_slice(&self) -> &'v [C] {
+        self.components
+    }
+}
+
+impl<'v, C: 'static> ComponentSlice<'v, C> {
+    /// `component_container` has the id `component_container_id` in its object container.
+    /// Returns `None` if it is not a `ComponentContainer<C>`.
+    fn of(
+        component_container: &'v dyn Any,
+        component_container_id: ComponentContainerId,
+    ) -> Option<Self> {
         let component_container = component_container.downcast_ref::<ComponentContainer<C>>()?;
 
         Some(Self {
             components: component_container.as_slice(),
             changed_at: component_container.changed_at(),
+            component_container_id,
         })
     }
 
-    /// The component at `position`, which is in the component container `id` of `source`.
+    /// The component at `position`. `source` is the object container the slice comes from.
     #[inline]
-    fn at(
-        self,
-        position: usize,
-        source: &'v ComponentSource<'v>,
-        id: ComponentContainerId,
-    ) -> Option<ComponentRef<'v, C>> {
+    fn at(self, position: usize, source: &'v ComponentSource<'v>) -> Option<ComponentRef<'v, C>> {
         Some(ComponentRef::new(
             self.components.get(position)?,
             self.changed_at
                 .and_then(|changed_at| changed_at.get(position)),
             source,
             position,
-            id,
+            self.component_container_id,
         ))
     }
 }
 
-/// Like [`TrackedSlice`], for writing.
+impl<C> Deref for ComponentSlice<'_, C> {
+    type Target = [C];
+
+    fn deref(&self) -> &[C] {
+        self.components
+    }
+}
+
+/// Like [`ComponentSlice`], for writing.
 #[doc(hidden)]
-pub struct TrackedSliceMut<'m, C> {
+pub struct ComponentSliceMut<'m, C> {
     components: &'m mut [C],
     changed_at: Option<&'m mut [Tick]>,
 }
 
-impl<'m, C: 'static> TrackedSliceMut<'m, C> {
+impl<'m, C: 'static> ComponentSliceMut<'m, C> {
     /// Returns `None` if `component_container` is not a `ComponentContainer<C>`.
     fn of(component_container: &'m mut dyn Any) -> Option<Self> {
         let (components, changed_at) = component_container
@@ -254,34 +274,18 @@ impl<'m, C: 'static> TrackedSliceMut<'m, C> {
     }
 }
 
-/// The components of every object of one object container, for an [`Optional`] entry.
-#[doc(hidden)]
-pub enum OptionalSlice<'v, C> {
-    Present(TrackedSlice<'v, C>, ComponentContainerId),
-    Optional(TrackedSlice<'v, Option<C>>, ComponentContainerId),
-    Absent,
-}
-
-impl<C> Clone for OptionalSlice<'_, C> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<C> Copy for OptionalSlice<'_, C> {}
-
-/// Like [`OptionalSlice`], for writing.
+/// Like [`OptionalComponentSlice`], for writing.
 #[doc(hidden)]
 pub enum OptionalSliceMut<'m, C> {
-    Present(TrackedSliceMut<'m, C>),
-    Optional(TrackedSliceMut<'m, Option<C>>),
+    Present(ComponentSliceMut<'m, C>),
+    Optional(ComponentSliceMut<'m, Option<C>>),
     Absent,
 }
 
 impl<C: 'static> ComponentListItem for Optional<C> {
     type Ref<'v> = OptionalComponentRef<'v, C>;
     type Mut<'m> = OptionalComponentMut<'m, C>;
-    type Slice<'v> = OptionalSlice<'v, C>;
+    type Slice<'v> = OptionalComponentSlice<'v, C>;
     type SliceMut<'m> = OptionalSliceMut<'m, C>;
 
     fn locate(
@@ -304,12 +308,12 @@ impl<C: 'static> ComponentListItem for Optional<C> {
     ) -> Option<Self::Slice<'v>> {
         Some(match location {
             ComponentLocation::Stored(id) => {
-                OptionalSlice::Present(TrackedSlice::of(component_container?)?, id)
+                OptionalComponent::Present(ComponentSlice::of(component_container?, id)?)
             }
             ComponentLocation::StoredAsOption(id) => {
-                OptionalSlice::Optional(TrackedSlice::of(component_container?)?, id)
+                OptionalComponent::Optional(ComponentSlice::of(component_container?, id)?)
             }
-            ComponentLocation::Missing => OptionalSlice::Absent,
+            ComponentLocation::Missing => OptionalComponent::Absent,
         })
     }
 
@@ -320,13 +324,13 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         source: &'v ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
         Some(match slice {
-            OptionalSlice::Present(slice, id) => {
-                OptionalComponent::Present(slice.at(position, source, id)?)
+            OptionalComponent::Present(slice) => {
+                OptionalComponent::Present(slice.at(position, source)?)
             }
-            OptionalSlice::Optional(slice, id) => {
-                OptionalComponent::Optional(slice.at(position, source, id)?)
+            OptionalComponent::Optional(slice) => {
+                OptionalComponent::Optional(slice.at(position, source)?)
             }
-            OptionalSlice::Absent => OptionalComponent::Absent,
+            OptionalComponent::Absent => OptionalComponent::Absent,
         })
     }
 
@@ -336,10 +340,10 @@ impl<C: 'static> ComponentListItem for Optional<C> {
     ) -> Option<Self::SliceMut<'m>> {
         Some(match location {
             ComponentLocation::Stored(_id) => {
-                OptionalSliceMut::Present(TrackedSliceMut::of(component_container?)?)
+                OptionalSliceMut::Present(ComponentSliceMut::of(component_container?)?)
             }
             ComponentLocation::StoredAsOption(_id) => {
-                OptionalSliceMut::Optional(TrackedSliceMut::of(component_container?)?)
+                OptionalSliceMut::Optional(ComponentSliceMut::of(component_container?)?)
             }
             ComponentLocation::Missing => OptionalSliceMut::Absent,
         })
@@ -368,8 +372,8 @@ impl<C: 'static> ComponentListItem for Optional<C> {
 ///
 /// [`component_types!`](crate::component_types) builds such a list,
 /// [`ComponentList!`](crate::ComponentList!) names its type, and
-/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs) and
-/// [`Muts`](Self::Muts).
+/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs),
+/// [`Muts`](Self::Muts) and [`Slices`](Self::Slices).
 pub trait ComponentList: sealed::Sealed + 'static {
     /// The components of one object for reading, nested like the list.
     type Refs<'v>;
@@ -377,8 +381,7 @@ pub trait ComponentList: sealed::Sealed + 'static {
     /// The components of one object for writing, nested like the list.
     type Muts<'m>;
 
-    /// The components of every object of one object container, nested like the list.
-    #[doc(hidden)]
+    /// The components of every object of one object type for reading, nested like the list.
     type Slices<'v>: Copy;
 
     /// Like [`Slices`](Self::Slices), for writing.
@@ -606,8 +609,8 @@ macro_rules! ComponentList {
     };
 }
 
-/// The pattern for the components of one object, as a view hands them out: one pattern per
-/// entry of the view's list, in the same order.
+/// The pattern for the components of one object, or for the slices of one object type, as a
+/// view hands them out: one pattern per entry of the view's list, in the same order.
 ///
 /// ```
 /// # let components = (1, ("two", ()));

@@ -173,6 +173,113 @@ fn for_each_visits_the_objects_iter_yields() {
 }
 
 #[test]
+fn slices_hold_the_components_of_one_object_type_each() {
+    let container = container();
+    let first_enemy = add(&container, enemy(1));
+    let dog = add(&container, dog(2));
+    let second_enemy = add(&container, enemy(3));
+    add(&container, rock(4));
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut object_types = Vec::new();
+    for slices in view.slices() {
+        let components!(positions, healths) = slices.components();
+        let indices: Vec<_> = (0..slices.len())
+            .map(|position| slices.object_index(position))
+            .collect();
+
+        assert_eq!(slices.is_empty(), positions.is_empty());
+        assert_eq!(slices.object_index(slices.len()), None);
+        object_types.push((indices, positions.to_vec(), healths.to_vec()));
+    }
+
+    assert_eq!(
+        object_types,
+        [
+            (
+                vec![Some(first_enemy), Some(second_enemy)],
+                vec![Position(1), Position(3)],
+                vec![Health(10), Health(30)],
+            ),
+            (vec![Some(dog)], vec![Position(2)], vec![Health(20)]),
+        ]
+    );
+}
+
+#[test]
+fn slices_of_an_object_type_without_objects_are_empty() {
+    let container = container();
+    add(&container, enemy(1));
+
+    // Covers enemies and dogs, and there is no dog.
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let lengths: Vec<_> = view
+        .slices()
+        .map(|slices| {
+            let components!(positions, healths) = slices.components();
+            (slices.len(), positions.len(), healths.len())
+        })
+        .collect();
+
+    assert_eq!(lengths, [(1, 1, 1), (0, 0, 0)]);
+}
+
+#[test]
+fn slices_get_the_objects_that_iter_yields() {
+    let container = container();
+    for seed in 0..5 {
+        add(&container, enemy(seed));
+        add(&container, dog(seed + 100));
+    }
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut got = Vec::new();
+    for slices in view.slices() {
+        for position in 0..slices.len() {
+            let (index, components!(position, health)) =
+                slices.get(position).expect("the position is in range");
+            got.push((index, *position, *health));
+        }
+        assert!(slices.get(slices.len()).is_none());
+    }
+
+    let yielded: Vec<_> = view
+        .iter()
+        .map(|(index, components!(position, health))| (index, *position, *health))
+        .collect();
+
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, yielded);
+}
+
+#[test]
+fn a_slice_can_be_kept_as_long_as_its_view() {
+    let container = container();
+    add(&container, enemy(1));
+    add(&container, rock(2));
+
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    let slices: Vec<&[Position]> = view
+        .slices()
+        .map(|slices| {
+            let components!(positions) = slices.components();
+            positions.as_slice()
+        })
+        .collect();
+
+    // Enemies, dogs and rocks have a position, and there is no dog.
+    assert_eq!(slices, [&[Position(1)][..], &[], &[Position(2)]]);
+}
+
+#[test]
 fn get_finds_the_components_of_one_object() {
     let container = container();
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));

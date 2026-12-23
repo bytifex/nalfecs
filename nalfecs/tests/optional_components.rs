@@ -277,3 +277,35 @@ fn a_component_type_and_its_option_cannot_be_fields_of_one_object() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/component_type_and_its_option.rs");
 }
+
+#[test]
+fn an_optional_entry_is_a_slice_of_what_the_object_type_stores() {
+    let objects = objects();
+    let descriptor = objects
+        .container
+        .view_descriptor(component_types!(Position, Option<Color>));
+    let view = objects.container.view(&descriptor);
+
+    let mut seen = Vec::new();
+    for slices in view.slices() {
+        let components!(positions, colors) = slices.components();
+        let colors = match colors {
+            OptionalComponent::Present(colors) => format!("present {:?}", colors.as_slice()),
+            OptionalComponent::Optional(colors) => format!("optional {:?}", colors.as_slice()),
+            OptionalComponent::Absent => "absent".to_string(),
+        };
+        seen.push((positions.to_vec(), colors));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (vec![Position(1)], "present [Red]".to_string()),
+            (vec![Position(2)], "absent".to_string()),
+            (
+                vec![Position(3), Position(4)],
+                "optional [None, Some(Green)]".to_string()
+            ),
+        ]
+    );
+}

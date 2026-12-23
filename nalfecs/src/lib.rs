@@ -29,7 +29,9 @@ mod would_block;
 pub use change::Change;
 pub use component_container::{ComponentContainer, ComponentContainerId};
 pub use component_containers::ComponentContainers;
-pub use component_list::{ComponentList, ComponentListItem, ComponentTypes, Optional, Required};
+pub use component_list::{
+    ComponentList, ComponentListItem, ComponentSlice, ComponentTypes, Optional, Required,
+};
 pub use component_mut::ComponentMut;
 pub use component_ref::ComponentRef;
 pub use container::*;
@@ -40,9 +42,11 @@ pub use object::*;
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;
-pub use optional_component::{OptionalComponent, OptionalComponentMut, OptionalComponentRef};
+pub use optional_component::{
+    OptionalComponent, OptionalComponentMut, OptionalComponentRef, OptionalComponentSlice,
+};
 pub use unknown_object_type::UnknownObjectType;
-pub use view::{View, ViewIter};
+pub use view::{ComponentSlices, View, ViewIter, ViewSlices};
 pub use view_descriptor::ViewDescriptor;
 pub use would_block::WouldBlock;
 

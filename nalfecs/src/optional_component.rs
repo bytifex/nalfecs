@@ -1,4 +1,4 @@
-use crate::{ComponentMut, ComponentRef};
+use crate::{ComponentMut, ComponentRef, ComponentSlice};
 
 /// A component that an object's type may lack, or may hold in an `Option`.
 ///
@@ -16,6 +16,10 @@ pub enum OptionalComponent<P, O> {
 /// An [`OptionalComponent`] for reading.
 pub type OptionalComponentRef<'v, C> =
     OptionalComponent<ComponentRef<'v, C>, ComponentRef<'v, Option<C>>>;
+
+/// An [`OptionalComponent`] of every object of one object type, for reading.
+pub type OptionalComponentSlice<'v, C> =
+    OptionalComponent<ComponentSlice<'v, C>, ComponentSlice<'v, Option<C>>>;
 
 /// An [`OptionalComponent`] for reading and writing.
 pub type OptionalComponentMut<'m, C> =
