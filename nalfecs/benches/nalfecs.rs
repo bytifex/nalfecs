@@ -203,6 +203,22 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
             })
         },
     );
+
+    benchmarks.bench(
+        &format!("iterate 3 components, {objects}: slices.iter()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                for slices in container.view(&descriptor).slices() {
+                    for (_index, components!(c0, c1, c2)) in slices.iter() {
+                        sum += c0.0 + c1.0 + c2.0;
+                    }
+                }
+                black_box(sum);
+            })
+        },
+    );
 }
 
 /// Like `iterate`, but the loop also uses each object's index.
@@ -275,6 +291,22 @@ macro_rules! iterate_wide {
                     {
                         black_box(index);
                         $(sum += $component.0;)+
+                    }
+                    black_box(sum);
+                })
+            },
+        );
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components: slices.iter()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    for slices in $container.view(&descriptor).slices() {
+                        for (_index, components!($($component),+)) in slices.iter() {
+                            $(sum += $component.0;)+
+                        }
                     }
                     black_box(sum);
                 })

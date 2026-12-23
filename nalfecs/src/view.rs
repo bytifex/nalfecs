@@ -293,6 +293,35 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
             L::refs(self.slices, position, self.source)?,
         ))
     }
+
+    /// Iterates over the objects, with their components.
+    ///
+    /// Inside a loop over [`View::slices`], this is the fastest `for` loop over the objects of
+    /// a view: [`View::iter`] yields the same objects in one loop, but slower.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// for slices in view.slices() {
+    ///     for (_index, components!(position, velocity)) in slices.iter() {
+    ///         let moved = position.0 + velocity.0;
+    ///         position.update_later(move |position| position.0 = moved);
+    ///     }
+    /// }
+    /// ```
+    pub fn iter(&self) -> ComponentSlicesIter<'v, L> {
+        ComponentSlicesIter {
+            slices: *self,
+            positions: 0..self.len(),
+        }
+    }
 }
 
 impl<L: ComponentList> Clone for ComponentSlices<'_, L> {
@@ -318,11 +347,29 @@ impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
     }
 }
 
+/// An iterator over the objects of one object type in a [`View`], with their components: see
+/// [`ComponentSlices::iter`].
+pub struct ComponentSlicesIter<'v, L: ComponentList> {
+    slices: ComponentSlices<'v, L>,
+    /// The positions of the objects that are left.
+    positions: Range<usize>,
+}
+
+impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
+    type Item = (ObjectIndex, L::Refs<'v>);
+
+    // Always inlined, for the reason given at `ViewIter::next`.
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.slices.get(self.positions.next()?)
+    }
+}
+
 /// An iterator over the objects of a [`View`], with their components.
 pub struct ViewIter<'v, L: ComponentList> {
     slices: ViewSlices<'v, L>,
-    /// The object type whose objects are being yielded, with their positions that are left.
-    current_part: Option<(ComponentSlices<'v, L>, Range<usize>)>,
+    /// The objects that are left of the object type whose objects are being yielded.
+    current_part: Option<ComponentSlicesIter<'v, L>>,
 }
 
 impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
@@ -334,14 +381,16 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some((slices, positions)) = &mut self.current_part
-                && let Some(position) = positions.next()
+            if let Some(objects) = &mut self.current_part
+                && let Some(object) = objects.next()
             {
-                return slices.get(position);
+                return Some(object);
             }
 
-            let slices = self.slices.next()?;
-            self.current_part = Some((slices, 0..slices.len()));
+            // Without this hint the compiler keeps the loop's values, the caller's included,
+            // on the stack: a load and a store per object (15 to 25% slower, rustc 1.100.1).
+            std::hint::cold_path();
+            self.current_part = Some(self.slices.next()?.iter());
         }
     }
 }

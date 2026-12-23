@@ -46,7 +46,7 @@ pub use optional_component::{
     OptionalComponent, OptionalComponentMut, OptionalComponentRef, OptionalComponentSlice,
 };
 pub use unknown_object_type::UnknownObjectType;
-pub use view::{ComponentSlices, View, ViewIter, ViewSlices};
+pub use view::{ComponentSlices, ComponentSlicesIter, View, ViewIter, ViewSlices};
 pub use view_descriptor::ViewDescriptor;
 pub use would_block::WouldBlock;
 

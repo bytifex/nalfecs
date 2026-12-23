@@ -259,6 +259,38 @@ fn slices_get_the_objects_that_iter_yields() {
 }
 
 #[test]
+fn slices_iter_yields_the_objects_of_one_object_type() {
+    let container = container();
+    for seed in 0..5 {
+        add(&container, enemy(seed));
+        add(&container, dog(seed + 100));
+    }
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut object_counts = Vec::new();
+    let mut nested = Vec::new();
+    for slices in view.slices() {
+        let mut objects = slices.iter();
+        for (index, components!(position, health)) in &mut objects {
+            nested.push((index, *position, *health));
+        }
+
+        assert!(objects.next().is_none());
+        object_counts.push(slices.iter().count());
+    }
+
+    let yielded: Vec<_> = view
+        .iter()
+        .map(|(index, components!(position, health))| (index, *position, *health))
+        .collect();
+
+    assert_eq!(object_counts, [5, 5]);
+    assert_eq!(nested, yielded);
+}
+
+#[test]
 fn a_slice_can_be_kept_as_long_as_its_view() {
     let container = container();
     add(&container, enemy(1));
