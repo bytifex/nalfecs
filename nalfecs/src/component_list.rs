@@ -2,16 +2,16 @@ use std::{
     any::{Any, TypeId},
     iter::{Enumerate, Zip},
     marker::PhantomData,
-    ops::{Deref, Range},
+    ops::Range,
 };
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
     ComponentContainer, ComponentContainerId, ComponentMut, ComponentRef, OptionalComponent,
-    OptionalComponentMut, OptionalComponentRef, OptionalComponentSlice,
-    component_ref::ComponentSource, object_index_in_object_container::ObjectIndexInObjectContainer,
-    tick::Tick,
+    OptionalComponentMut, OptionalComponentRef, component_ref::ComponentSource,
+    object_index_in_object_container::ObjectIndexInObjectContainer,
+    optional_component::OptionalComponentSlice, tick::Tick,
 };
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
@@ -73,6 +73,7 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     type Mut<'m>;
 
     /// The component of every object of one object type, for reading.
+    #[doc(hidden)]
     type Slice<'v>: Copy;
 
     /// Like [`Slice`](Self::Slice), for writing.
@@ -184,7 +185,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
 
     #[inline]
     fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v> {
-        slice.as_slice().iter()
+        slice.components.iter()
     }
 
     #[inline]
@@ -219,9 +220,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
 }
 
 /// The components of type `C` of every object of one object type, for reading.
-///
-/// It derefs to the slice of them. [`ComponentSlices`](crate::ComponentSlices) says which
-/// object each position belongs to.
+#[doc(hidden)]
 pub struct ComponentSlice<'v, C> {
     components: &'v [C],
     /// The ticks of the components' last changes, if the changes are tracked.
@@ -237,13 +236,6 @@ impl<C> Clone for ComponentSlice<'_, C> {
 }
 
 impl<C> Copy for ComponentSlice<'_, C> {}
-
-impl<'v, C> ComponentSlice<'v, C> {
-    /// The components. Unlike what the deref gives, the slice can outlive `self`.
-    pub fn as_slice(&self) -> &'v [C] {
-        self.components
-    }
-}
 
 impl<'v, C: 'static> ComponentSlice<'v, C> {
     /// `component_container` has the id `component_container_id` in its object container.
@@ -284,14 +276,6 @@ impl<'v, C: 'static> ComponentSlice<'v, C> {
             position,
             self.component_container_id,
         )
-    }
-}
-
-impl<C> Deref for ComponentSlice<'_, C> {
-    type Target = [C];
-
-    fn deref(&self) -> &[C] {
-        self.components
     }
 }
 
@@ -396,8 +380,8 @@ impl<C: 'static> ComponentListItem for Optional<C> {
     #[inline]
     fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v> {
         match slice {
-            OptionalComponent::Present(slice) => 0..slice.len(),
-            OptionalComponent::Optional(slice) => 0..slice.len(),
+            OptionalComponent::Present(slice) => 0..slice.components.len(),
+            OptionalComponent::Optional(slice) => 0..slice.components.len(),
             OptionalComponent::Absent => 0..usize::MAX,
         }
     }
@@ -459,8 +443,8 @@ impl<C: 'static> ComponentListItem for Optional<C> {
 ///
 /// [`component_types!`](crate::component_types) builds such a list,
 /// [`ComponentList!`](crate::ComponentList!) names its type, and
-/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs),
-/// [`Muts`](Self::Muts) and [`Slices`](Self::Slices).
+/// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs) and
+/// [`Muts`](Self::Muts).
 pub trait ComponentList: sealed::Sealed + 'static {
     /// The components of one object for reading, nested like the list.
     type Refs<'v>;
@@ -469,6 +453,7 @@ pub trait ComponentList: sealed::Sealed + 'static {
     type Muts<'m>;
 
     /// The components of every object of one object type for reading, nested like the list.
+    #[doc(hidden)]
     type Slices<'v>: Copy;
 
     /// Like [`Slices`](Self::Slices), for writing.

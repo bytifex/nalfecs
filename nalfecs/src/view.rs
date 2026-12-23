@@ -125,12 +125,13 @@ impl<'a, L: ComponentList> View<'a, L> {
             .object_indices()
             .position_of(index.object_index_in_object_container)?;
 
-        let (_index, components) = part.components::<L>().get(position)?;
-        Some(components)
+        part.components::<L>().get(position)
     }
 
-    /// Iterates over the object types of the view, with the components of each type's objects
-    /// as slices.
+    /// Iterates over the object types of the view, with the objects of each type.
+    ///
+    /// A loop over the objects of one object type is faster than a `for` loop over
+    /// [`iter`](Self::iter), which yields the objects of all object types in one loop.
     ///
     /// ```
     /// # use nalfecs::{Container, component_types, components};
@@ -144,8 +145,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// let view = container.view(&descriptor);
     /// let mut sum = 0.0;
     /// for slices in view.slices() {
-    ///     let components!(positions, velocities) = slices.components();
-    ///     for (position, velocity) in positions.iter().zip(velocities.iter()) {
+    ///     for (_index, components!(position, velocity)) in slices.iter() {
     ///         sum += position.0 * velocity.0;
     ///     }
     /// }
@@ -239,19 +239,18 @@ fn read<T: ?Sized>(
     }
 }
 
-/// The objects of one object type in a [`View`], with each component of the list `L` as a
-/// slice.
-///
-/// The components of the object at a position are at that position of every slice.
+/// The objects of one object type in a [`View`], with their components of the list `L`.
 pub struct ComponentSlices<'v, L: ComponentList> {
     source: &'v ComponentSource<'v>,
     /// The index of the object at each position, looked up in `source` once for all objects.
     indices: &'v [ObjectIndexInObjectContainer],
+    /// Each component of the list as a slice. The components of the object at a position are
+    /// at that position of every slice.
     slices: L::Slices<'v>,
 }
 
 impl<'v, L: ComponentList> ComponentSlices<'v, L> {
-    /// The number of objects, which is the length of every slice.
+    /// The number of objects.
     pub fn len(&self) -> usize {
         self.indices.len()
     }
@@ -260,28 +259,9 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
         self.indices.is_empty()
     }
 
-    /// The slices, nested like the list: [`components!`](crate::components) is the pattern
-    /// for them.
-    pub fn components(&self) -> L::Slices<'v> {
-        self.slices
-    }
-
-    /// The index of the object at `position`, or `None` if there are fewer objects.
-    #[inline]
-    pub fn object_index(&self, position: usize) -> Option<ObjectIndex> {
-        Some(ObjectIndex::new(
-            self.source.object_container_index,
-            *self.indices.get(position)?,
-        ))
-    }
-
-    /// The object at `position` with its components, or `None` if there are fewer objects.
-    #[inline]
-    pub fn get(&self, position: usize) -> Option<(ObjectIndex, L::Refs<'v>)> {
-        Some((
-            self.object_index(position)?,
-            L::refs(self.slices, position, self.source)?,
-        ))
+    /// The components of the object at `position`, or `None` if there are fewer objects.
+    fn get(&self, position: usize) -> Option<L::Refs<'v>> {
+        L::refs(self.slices, position, self.source)
     }
 
     /// Iterates over the objects, with their components.

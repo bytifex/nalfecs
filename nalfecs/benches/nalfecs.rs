@@ -189,23 +189,6 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     );
 
     benchmarks.bench(
-        &format!("iterate 3 components, {objects}: view.slices()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for slices in container.view(&descriptor).slices() {
-                    let components!(c0s, c1s, c2s) = slices.components();
-                    for ((c0, c1), c2) in c0s.iter().zip(c1s.iter()).zip(c2s.iter()) {
-                        sum += c0.0 + c1.0 + c2.0;
-                    }
-                }
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
         &format!("iterate 3 components, {objects}: slices.iter()"),
         OBJECTS,
         || {

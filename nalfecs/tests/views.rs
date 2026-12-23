@@ -189,7 +189,7 @@ fn iterator_methods_visit_the_objects_a_loop_does() {
 }
 
 #[test]
-fn slices_hold_the_components_of_one_object_type_each() {
+fn slices_yield_the_objects_of_one_object_type_each() {
     let container = container();
     let first_enemy = add(&container, enemy(1));
     let dog = add(&container, dog(2));
@@ -201,25 +201,24 @@ fn slices_hold_the_components_of_one_object_type_each() {
 
     let mut object_types = Vec::new();
     for slices in view.slices() {
-        let components!(positions, healths) = slices.components();
-        let indices: Vec<_> = (0..slices.len())
-            .map(|position| slices.object_index(position))
+        let objects: Vec<_> = slices
+            .iter()
+            .map(|(index, components!(position, health))| (index, *position, *health))
             .collect();
 
-        assert_eq!(slices.is_empty(), positions.is_empty());
-        assert_eq!(slices.object_index(slices.len()), None);
-        object_types.push((indices, positions.to_vec(), healths.to_vec()));
+        assert_eq!(slices.len(), objects.len());
+        assert_eq!(slices.is_empty(), objects.is_empty());
+        object_types.push(objects);
     }
 
     assert_eq!(
         object_types,
         [
-            (
-                vec![Some(first_enemy), Some(second_enemy)],
-                vec![Position(1), Position(3)],
-                vec![Health(10), Health(30)],
-            ),
-            (vec![Some(dog)], vec![Position(2)], vec![Health(20)]),
+            vec![
+                (first_enemy, Position(1), Health(10)),
+                (second_enemy, Position(3), Health(30)),
+            ],
+            vec![(dog, Position(2), Health(20))],
         ]
     );
 }
@@ -235,43 +234,10 @@ fn slices_of_an_object_type_without_objects_are_empty() {
 
     let lengths: Vec<_> = view
         .slices()
-        .map(|slices| {
-            let components!(positions, healths) = slices.components();
-            (slices.len(), positions.len(), healths.len())
-        })
+        .map(|slices| (slices.len(), slices.is_empty(), slices.iter().count()))
         .collect();
 
-    assert_eq!(lengths, [(1, 1, 1), (0, 0, 0)]);
-}
-
-#[test]
-fn slices_get_the_objects_that_iter_yields() {
-    let container = container();
-    for seed in 0..5 {
-        add(&container, enemy(seed));
-        add(&container, dog(seed + 100));
-    }
-
-    let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let view = container.view(&descriptor);
-
-    let mut got = Vec::new();
-    for slices in view.slices() {
-        for position in 0..slices.len() {
-            let (index, components!(position, health)) =
-                slices.get(position).expect("the position is in range");
-            got.push((index, *position, *health));
-        }
-        assert!(slices.get(slices.len()).is_none());
-    }
-
-    let yielded: Vec<_> = view
-        .iter()
-        .map(|(index, components!(position, health))| (index, *position, *health))
-        .collect();
-
-    assert_eq!(got.len(), 10);
-    assert_eq!(got, yielded);
+    assert_eq!(lengths, [(1, false, 1), (0, true, 0)]);
 }
 
 #[test]
@@ -323,17 +289,11 @@ fn objects_keep_their_indices_when_others_are_removed() {
 
     let mut seen = Vec::new();
     for slices in view.slices() {
-        for position in 0..slices.len() {
-            let index = slices
-                .object_index(position)
-                .expect("the position is in range");
-            let (index_of_object, components!(at_position)) =
-                slices.get(position).expect("the position is in range");
+        for (index, components!(yielded)) in slices.iter() {
             let components!(by_index) = view.get(index).expect("the index names a live object");
 
-            assert_eq!(index_of_object, index);
-            assert_eq!(*by_index, *at_position);
-            seen.push((index, *at_position));
+            assert_eq!(*by_index, *yielded);
+            seen.push((index, *yielded));
         }
     }
     seen.sort_by_key(|(_index, position)| position.0);
@@ -353,7 +313,7 @@ fn objects_keep_their_indices_when_others_are_removed() {
 }
 
 #[test]
-fn a_slice_can_be_kept_as_long_as_its_view() {
+fn components_from_slices_can_be_kept_as_long_as_the_view() {
     let container = container();
     add(&container, enemy(1));
     add(&container, rock(2));
@@ -361,16 +321,15 @@ fn a_slice_can_be_kept_as_long_as_its_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
     let view = container.view(&descriptor);
 
-    let slices: Vec<&[Position]> = view
+    // Each `slices` is gone when the components are read.
+    let kept: Vec<_> = view
         .slices()
-        .map(|slices| {
-            let components!(positions) = slices.components();
-            positions.as_slice()
-        })
+        .flat_map(|slices| slices.iter())
+        .map(|(_index, components!(position))| position)
         .collect();
+    let positions: Vec<Position> = kept.iter().map(|position| **position).collect();
 
-    // Enemies, dogs and rocks have a position, and there is no dog.
-    assert_eq!(slices, [&[Position(1)][..], &[], &[Position(2)]]);
+    assert_eq!(positions, [Position(1), Position(2)]);
 }
 
 #[test]

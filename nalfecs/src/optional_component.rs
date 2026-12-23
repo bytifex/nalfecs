@@ -1,4 +1,4 @@
-use crate::{ComponentMut, ComponentRef, ComponentSlice};
+use crate::{ComponentMut, ComponentRef, component_list::ComponentSlice};
 
 /// A component that an object's type may lack, or may hold in an `Option`.
 ///
@@ -18,7 +18,7 @@ pub type OptionalComponentRef<'v, C> =
     OptionalComponent<ComponentRef<'v, C>, ComponentRef<'v, Option<C>>>;
 
 /// An [`OptionalComponent`] of every object of one object type, for reading.
-pub type OptionalComponentSlice<'v, C> =
+pub(crate) type OptionalComponentSlice<'v, C> =
     OptionalComponent<ComponentSlice<'v, C>, ComponentSlice<'v, Option<C>>>;
 
 /// An [`OptionalComponent`] for reading and writing.
