@@ -189,7 +189,7 @@ fn iterator_methods_visit_the_objects_a_loop_does() {
 }
 
 #[test]
-fn slices_yield_the_objects_of_one_object_type_each() {
+fn object_types_yield_their_own_objects() {
     let container = container();
     let first_enemy = add(&container, enemy(1));
     let dog = add(&container, dog(2));
@@ -200,14 +200,14 @@ fn slices_yield_the_objects_of_one_object_type_each() {
     let view = container.view(&descriptor);
 
     let mut object_types = Vec::new();
-    for slices in view.slices() {
-        let objects: Vec<_> = slices
+    for object_type in view.object_types() {
+        let objects: Vec<_> = object_type
             .iter()
             .map(|(index, components!(position, health))| (index, *position, *health))
             .collect();
 
-        assert_eq!(slices.len(), objects.len());
-        assert_eq!(slices.is_empty(), objects.is_empty());
+        assert_eq!(object_type.len(), objects.len());
+        assert_eq!(object_type.is_empty(), objects.is_empty());
         object_types.push(objects);
     }
 
@@ -224,7 +224,7 @@ fn slices_yield_the_objects_of_one_object_type_each() {
 }
 
 #[test]
-fn slices_of_an_object_type_without_objects_are_empty() {
+fn an_object_type_without_objects_is_empty() {
     let container = container();
     add(&container, enemy(1));
 
@@ -233,15 +233,21 @@ fn slices_of_an_object_type_without_objects_are_empty() {
     let view = container.view(&descriptor);
 
     let lengths: Vec<_> = view
-        .slices()
-        .map(|slices| (slices.len(), slices.is_empty(), slices.iter().count()))
+        .object_types()
+        .map(|object_type| {
+            (
+                object_type.len(),
+                object_type.is_empty(),
+                object_type.iter().count(),
+            )
+        })
         .collect();
 
     assert_eq!(lengths, [(1, false, 1), (0, true, 0)]);
 }
 
 #[test]
-fn slices_iter_yields_the_objects_of_one_object_type() {
+fn an_object_types_iter_yields_the_objects_of_that_type() {
     let container = container();
     for seed in 0..5 {
         add(&container, enemy(seed));
@@ -253,14 +259,14 @@ fn slices_iter_yields_the_objects_of_one_object_type() {
 
     let mut object_counts = Vec::new();
     let mut nested = Vec::new();
-    for slices in view.slices() {
-        let mut objects = slices.iter();
+    for object_type in view.object_types() {
+        let mut objects = object_type.iter();
         for (index, components!(position, health)) in &mut objects {
             nested.push((index, *position, *health));
         }
 
         assert!(objects.next().is_none());
-        object_counts.push(slices.iter().count());
+        object_counts.push(object_type.iter().count());
     }
 
     let yielded: Vec<_> = view
@@ -288,8 +294,8 @@ fn objects_keep_their_indices_when_others_are_removed() {
     let view = container.view(&descriptor);
 
     let mut seen = Vec::new();
-    for slices in view.slices() {
-        for (index, components!(yielded)) in slices.iter() {
+    for object_type in view.object_types() {
+        for (index, components!(yielded)) in object_type.iter() {
             let components!(by_index) = view.get(index).expect("the index names a live object");
 
             assert_eq!(*by_index, *yielded);
@@ -313,7 +319,7 @@ fn objects_keep_their_indices_when_others_are_removed() {
 }
 
 #[test]
-fn components_from_slices_can_be_kept_as_long_as_the_view() {
+fn components_from_an_object_type_can_be_kept_as_long_as_the_view() {
     let container = container();
     add(&container, enemy(1));
     add(&container, rock(2));
@@ -321,10 +327,10 @@ fn components_from_slices_can_be_kept_as_long_as_the_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
     let view = container.view(&descriptor);
 
-    // Each `slices` is gone when the components are read.
+    // Each `object_type` is gone when the components are read.
     let kept: Vec<_> = view
-        .slices()
-        .flat_map(|slices| slices.iter())
+        .object_types()
+        .flat_map(|object_type| object_type.iter())
         .map(|(_index, components!(position))| position)
         .collect();
     let positions: Vec<Position> = kept.iter().map(|position| **position).collect();

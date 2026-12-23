@@ -189,13 +189,13 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     );
 
     benchmarks.bench(
-        &format!("iterate 3 components, {objects}: slices.iter()"),
+        &format!("iterate 3 components, {objects}: object_type.iter()"),
         OBJECTS,
         || {
             timed(|| {
                 let mut sum = 0;
-                for slices in container.view(&descriptor).slices() {
-                    for (_index, components!(c0, c1, c2)) in slices.iter() {
+                for object_type in container.view(&descriptor).object_types() {
+                    for (_index, components!(c0, c1, c2)) in object_type.iter() {
                         sum += c0.0 + c1.0 + c2.0;
                     }
                 }
@@ -225,13 +225,13 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
     );
 
     benchmarks.bench(
-        "iterate 3 components and the index: slices.iter()",
+        "iterate 3 components and the index: object_type.iter()",
         OBJECTS,
         || {
             timed(|| {
                 let mut sum = 0;
-                for slices in container.view(&descriptor).slices() {
-                    for (index, components!(c0, c1, c2)) in slices.iter() {
+                for object_type in container.view(&descriptor).object_types() {
+                    for (index, components!(c0, c1, c2)) in object_type.iter() {
                         black_box(index);
                         sum += c0.0 + c1.0 + c2.0;
                     }
@@ -299,13 +299,13 @@ macro_rules! iterate_wide {
         );
 
         $benchmarks.bench(
-            concat!("iterate ", $count, " components: slices.iter()"),
+            concat!("iterate ", $count, " components: object_type.iter()"),
             OBJECTS,
             || {
                 timed(|| {
                     let mut sum = 0;
-                    for slices in $container.view(&descriptor).slices() {
-                        for (_index, components!($($component),+)) in slices.iter() {
+                    for object_type in $container.view(&descriptor).object_types() {
+                        for (_index, components!($($component),+)) in object_type.iter() {
                             $(sum += $component.0;)+
                         }
                     }

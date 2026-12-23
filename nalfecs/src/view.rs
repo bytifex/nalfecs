@@ -144,15 +144,15 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
     /// let view = container.view(&descriptor);
     /// let mut sum = 0.0;
-    /// for slices in view.slices() {
-    ///     for (_index, components!(position, velocity)) in slices.iter() {
+    /// for object_type in view.object_types() {
+    ///     for (_index, components!(position, velocity)) in object_type.iter() {
     ///         sum += position.0 * velocity.0;
     ///     }
     /// }
     /// # assert_eq!(sum, 2.0);
     /// ```
-    pub fn slices(&self) -> ViewSlices<'_, L> {
-        ViewSlices {
+    pub fn object_types(&self) -> ViewObjectTypes<'_, L> {
+        ViewObjectTypes {
             parts: self.parts.iter(),
             _component_list: PhantomData,
         }
@@ -162,10 +162,10 @@ impl<'a, L: ComponentList> View<'a, L> {
     ///
     /// The iterator's methods that visit every object without stopping early (`for_each`,
     /// `fold`, `sum`, `count`) are faster than a `for` loop over it: they run one loop per
-    /// object type, as a loop over [`slices`](Self::slices) does.
+    /// object type, as a loop over [`object_types`](Self::object_types) does.
     pub fn iter(&self) -> ViewIter<'_, L> {
         ViewIter {
-            slices: self.slices(),
+            object_types: self.object_types(),
             current_part: None,
         }
     }
@@ -211,7 +211,7 @@ impl<'a> ViewPart<'a> {
     /// # Panics
     ///
     /// If the part was not locked for the component list `L`.
-    fn components<L: ComponentList>(&self) -> ComponentSlices<'_, L> {
+    fn components<L: ComponentList>(&self) -> ViewObjectType<'_, L> {
         let mut component_containers = self.descriptor.component_locations.iter().map(|location| {
             let component_container = location
                 .component_container_id()
@@ -220,7 +220,7 @@ impl<'a> ViewPart<'a> {
             (*location, component_container)
         });
 
-        ComponentSlices {
+        ViewObjectType {
             source: &self.source,
             indices: self.source.objects.indices_by_position(),
             slices: L::slices(&mut component_containers)
@@ -240,7 +240,7 @@ fn read<T: ?Sized>(
 }
 
 /// The objects of one object type in a [`View`], with their components of the list `L`.
-pub struct ComponentSlices<'v, L: ComponentList> {
+pub struct ViewObjectType<'v, L: ComponentList> {
     source: &'v ComponentSource<'v>,
     /// The index of the object at each position, looked up in `source` once for all objects.
     indices: &'v [ObjectIndexInObjectContainer],
@@ -249,7 +249,7 @@ pub struct ComponentSlices<'v, L: ComponentList> {
     slices: L::Slices<'v>,
 }
 
-impl<'v, L: ComponentList> ComponentSlices<'v, L> {
+impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// The number of objects.
     pub fn len(&self) -> usize {
         self.indices.len()
@@ -266,7 +266,7 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
 
     /// Iterates over the objects, with their components.
     ///
-    /// Inside a loop over [`View::slices`], this is the fastest `for` loop over the objects of
+    /// Inside a loop over [`View::object_types`], this is the fastest `for` loop over the objects of
     /// a view: [`View::iter`] yields the same objects in one loop, but slower.
     ///
     /// ```
@@ -279,37 +279,37 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
     /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
     /// let view = container.view(&descriptor);
-    /// for slices in view.slices() {
-    ///     for (_index, components!(position, velocity)) in slices.iter() {
+    /// for object_type in view.object_types() {
+    ///     for (_index, components!(position, velocity)) in object_type.iter() {
     ///         let moved = position.0 + velocity.0;
     ///         position.update_later(move |position| position.0 = moved);
     ///     }
     /// }
     /// ```
-    pub fn iter(&self) -> ComponentSlicesIter<'v, L> {
-        ComponentSlicesIter {
-            slices: *self,
+    pub fn iter(&self) -> ViewObjectTypeIter<'v, L> {
+        ViewObjectTypeIter {
+            object_type: *self,
             objects: L::iter(self.slices, self.indices),
         }
     }
 }
 
-impl<L: ComponentList> Clone for ComponentSlices<'_, L> {
+impl<L: ComponentList> Clone for ViewObjectType<'_, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<L: ComponentList> Copy for ComponentSlices<'_, L> {}
+impl<L: ComponentList> Copy for ViewObjectType<'_, L> {}
 
-/// An iterator over the object types of a [`View`]: see [`View::slices`].
-pub struct ViewSlices<'v, L> {
+/// An iterator over the object types of a [`View`]: see [`View::object_types`].
+pub struct ViewObjectTypes<'v, L> {
     parts: std::slice::Iter<'v, ViewPart<'v>>,
     _component_list: PhantomData<fn() -> L>,
 }
 
-impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
-    type Item = ComponentSlices<'v, L>;
+impl<'v, L: ComponentList> Iterator for ViewObjectTypes<'v, L> {
+    type Item = ViewObjectType<'v, L>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -318,9 +318,9 @@ impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
 }
 
 /// An iterator over the objects of one object type in a [`View`], with their components: see
-/// [`ComponentSlices::iter`].
-pub struct ComponentSlicesIter<'v, L: ComponentList> {
-    slices: ComponentSlices<'v, L>,
+/// [`ViewObjectType::iter`].
+pub struct ViewObjectTypeIter<'v, L: ComponentList> {
+    object_type: ViewObjectType<'v, L>,
     /// The index and the components of each object that is left.
     ///
     /// Zipped slice iterators and not positions: `zip` tests once per object whether one is
@@ -329,15 +329,16 @@ pub struct ComponentSlicesIter<'v, L: ComponentList> {
     objects: L::Iter<'v>,
 }
 
-impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
+impl<'v, L: ComponentList> Iterator for ViewObjectTypeIter<'v, L> {
     type Item = (ObjectIndex, L::Refs<'v>);
 
     // Always inlined, for the reason given at `ViewIter::next`.
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let components = self.objects.next()?;
-        let source = self.slices.source;
-        let (_position, index, components) = L::refs_of(components, self.slices.slices, source);
+        let source = self.object_type.source;
+        let (_position, index, components) =
+            L::refs_of(components, self.object_type.slices, source);
 
         Some((
             ObjectIndex::new(source.object_container_index, *index),
@@ -348,9 +349,9 @@ impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
 
 /// An iterator over the objects of a [`View`], with their components.
 pub struct ViewIter<'v, L: ComponentList> {
-    slices: ViewSlices<'v, L>,
+    object_types: ViewObjectTypes<'v, L>,
     /// The objects that are left of the object type whose objects are being yielded.
-    current_part: Option<ComponentSlicesIter<'v, L>>,
+    current_part: Option<ViewObjectTypeIter<'v, L>>,
 }
 
 impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
@@ -371,7 +372,7 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
             // Without this hint the compiler keeps the loop's values, the caller's included,
             // on the stack: a load and a store per object (15 to 25% slower, rustc 1.100.1).
             std::hint::cold_path();
-            self.current_part = Some(self.slices.next()?.iter());
+            self.current_part = Some(self.object_types.next()?.iter());
         }
     }
 
@@ -389,8 +390,8 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
                 accumulator = f(accumulator, object);
             }
         }
-        for slices in self.slices {
-            for object in slices.iter() {
+        for object_type in self.object_types {
+            for object in object_type.iter() {
                 accumulator = f(accumulator, object);
             }
         }

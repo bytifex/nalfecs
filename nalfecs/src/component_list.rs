@@ -765,8 +765,8 @@ macro_rules! ComponentList {
     };
 }
 
-/// The pattern for the components of one object, or for the slices of one object type, as a
-/// view hands them out: one pattern per entry of the view's list, in the same order.
+/// The pattern for the components of one object, as a view hands them out: one pattern per
+/// entry of the view's list, in the same order.
 ///
 /// ```
 /// # let components = (1, ("two", ()));

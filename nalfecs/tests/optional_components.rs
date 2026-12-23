@@ -279,7 +279,7 @@ fn a_component_type_and_its_option_cannot_be_fields_of_one_object() {
 }
 
 #[test]
-fn slices_yield_an_optional_entry_as_what_the_object_type_stores() {
+fn object_types_yield_an_optional_entry_as_what_they_store() {
     let objects = objects();
     let descriptor = objects
         .container
@@ -287,8 +287,8 @@ fn slices_yield_an_optional_entry_as_what_the_object_type_stores() {
     let view = objects.container.view(&descriptor);
 
     let mut seen = Vec::new();
-    for slices in view.slices() {
-        let objects: Vec<_> = slices
+    for object_type in view.object_types() {
+        let objects: Vec<_> = object_type
             .iter()
             .map(|(_index, components!(position, color))| {
                 let color = match color {

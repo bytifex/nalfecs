@@ -42,7 +42,7 @@ pub use object_index::*;
 pub use object_index_in_object_container::*;
 pub use optional_component::{OptionalComponent, OptionalComponentMut, OptionalComponentRef};
 pub use unknown_object_type::UnknownObjectType;
-pub use view::{ComponentSlices, ComponentSlicesIter, View, ViewIter, ViewSlices};
+pub use view::{View, ViewIter, ViewObjectType, ViewObjectTypeIter, ViewObjectTypes};
 pub use view_descriptor::ViewDescriptor;
 pub use would_block::WouldBlock;
 
