@@ -31,6 +31,25 @@ pub struct Marker {
     c0: C0,
 }
 
+pub struct C3(pub u64);
+pub struct C4(pub u64);
+pub struct C5(pub u64);
+pub struct C6(pub u64);
+pub struct C7(pub u64);
+
+/// An object type with enough components for long component lists.
+#[nalfecs::object]
+pub struct Wide {
+    c0: C0,
+    c1: C1,
+    c2: C2,
+    c3: C3,
+    c4: C4,
+    c5: C5,
+    c6: C6,
+    c7: C7,
+}
+
 const OBJECTS: usize = 100_000;
 const LOOKUPS: usize = 1_000;
 const RUNS: usize = 31;
@@ -74,6 +93,26 @@ fn bodies_and_markers() -> Container {
     for id in 0..OBJECTS / 2 {
         container.try_add(body(id)).expect("bodies are stored");
         container.try_add(marker(id)).expect("markers are stored");
+    }
+
+    container
+}
+
+/// A container with `OBJECTS` wide objects.
+fn wides() -> Container {
+    let container = Container::builder().with_container_of::<Wide>().build();
+    for id in 0..OBJECTS as u64 {
+        let wide = Wide {
+            c0: C0(id),
+            c1: C1(id),
+            c2: C2(id),
+            c3: C3(id),
+            c4: C4(id),
+            c5: C5(id),
+            c6: C6(id),
+            c7: C7(id),
+        };
+        container.try_add(wide).expect("wide objects are stored");
     }
 
     container
@@ -203,6 +242,72 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
     );
 }
 
+/// Iterates over a list of components of the wide objects in `$container`.
+///
+/// Each list is iterated by two `iter` loops. With a single loop the compiler inlines the
+/// iterator whatever it costs, which hides an iterator that is too costly to inline.
+macro_rules! iterate_wide {
+    ($benchmarks:expr, $container:expr, $count:literal, $($component:ident: $type:ident),+) => {{
+        let descriptor = $container.view_descriptor(component_types!($($type),+));
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components: view.iter()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    for (_index, components!($($component),+)) in $container.view(&descriptor).iter()
+                    {
+                        $(sum += $component.0;)+
+                    }
+                    black_box(sum);
+                })
+            },
+        );
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components and the index: view.iter()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    for (index, components!($($component),+)) in $container.view(&descriptor).iter()
+                    {
+                        black_box(index);
+                        $(sum += $component.0;)+
+                    }
+                    black_box(sum);
+                })
+            },
+        );
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components: view.for_each()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    $container
+                        .view(&descriptor)
+                        .for_each(|_index, components!($($component),+)| {
+                            $(sum += $component.0;)+
+                        });
+                    black_box(sum);
+                })
+            },
+        );
+    }};
+}
+
+fn iterate_long_lists(benchmarks: &Benchmarks) {
+    let container = wides();
+
+    iterate_wide!(benchmarks, container, 4, c0: C0, c1: C1, c2: C2, c3: C3);
+    iterate_wide!(
+        benchmarks, container, 8, c0: C0, c1: C1, c2: C2, c3: C3, c4: C4, c5: C5, c6: C6, c7: C7
+    );
+}
+
 fn look_up(benchmarks: &Benchmarks) {
     let (container, indices) = bodies();
     let lookups = lookups(&indices);
@@ -321,6 +426,7 @@ fn main() {
     iterate(&benchmarks, "1 object type", &bodies);
     iterate(&benchmarks, "2 object types", &bodies_and_markers());
     iterate_with_index(&benchmarks, &bodies);
+    iterate_long_lists(&benchmarks);
     look_up(&benchmarks);
     write(&benchmarks);
     add_and_remove(&benchmarks);

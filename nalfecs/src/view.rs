@@ -164,7 +164,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Iterates over the objects of the view, with their components.
     pub fn iter(&self) -> ViewIter<'_, L> {
         ViewIter {
-            parts: self.parts.iter(),
+            slices: self.slices(),
             current_part: None,
         }
     }
@@ -320,9 +320,7 @@ impl<'v, L: ComponentList> Iterator for ViewSlices<'v, L> {
 
 /// An iterator over the objects of a [`View`], with their components.
 pub struct ViewIter<'v, L: ComponentList> {
-    // Not a `ViewSlices`: taking the slices from that iterator made `next` 4 to 5 times slower
-    // (rustc 1.100.1).
-    parts: std::slice::Iter<'v, ViewPart<'v>>,
+    slices: ViewSlices<'v, L>,
     /// The object type whose objects are being yielded, with their positions that are left.
     current_part: Option<(ComponentSlices<'v, L>, Range<usize>)>,
 }
@@ -330,7 +328,10 @@ pub struct ViewIter<'v, L: ComponentList> {
 impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
     type Item = (ObjectIndex, L::Refs<'v>);
 
-    #[inline]
+    // Always inlined: left to the compiler's estimate, `next` is not inlined for lists of 4 or
+    // more components that are iterated in several loops, and then every object costs a call
+    // that returns its components through memory (4 to 7 times slower, rustc 1.100.1).
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some((slices, positions)) = &mut self.current_part
@@ -339,7 +340,7 @@ impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
                 return slices.get(position);
             }
 
-            let slices = self.parts.next()?.components();
+            let slices = self.slices.next()?;
             self.current_part = Some((slices, 0..slices.len()));
         }
     }
