@@ -1,6 +1,6 @@
 use std::{
     any::{Any, TypeId},
-    iter::Zip,
+    iter::{Enumerate, Zip},
     marker::PhantomData,
     ops::{Deref, Range},
 };
@@ -10,7 +10,8 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use crate::{
     ComponentContainer, ComponentContainerId, ComponentMut, ComponentRef, OptionalComponent,
     OptionalComponentMut, OptionalComponentRef, OptionalComponentSlice,
-    component_ref::ComponentSource, tick::Tick,
+    component_ref::ComponentSource, object_index_in_object_container::ObjectIndexInObjectContainer,
+    tick::Tick,
 };
 
 /// A list of component types, as [`component_types!`](crate::component_types) builds it.
@@ -503,7 +504,7 @@ pub trait ComponentList: sealed::Sealed + 'static {
     ) -> Option<Self::Refs<'v>>;
 
     /// What [`Iter`](Self::Iter) yields for one object: nested like the list, with the
-    /// object's position in place of the innermost `()`.
+    /// object's position and index in place of the innermost `()`.
     #[doc(hidden)]
     type Components<'v>;
 
@@ -511,22 +512,26 @@ pub trait ComponentList: sealed::Sealed + 'static {
     #[doc(hidden)]
     type Iter<'v>: Iterator<Item = Self::Components<'v>>;
 
-    /// Yields one item per object, in order, as long as every slice has one and for at most
-    /// `len` objects.
+    /// Yields one item per object, in order, as long as every slice has one. `indices` are
+    /// the indices of the objects.
     ///
     /// A loop over it has one end test per object where a loop over
     /// [`refs`](Self::refs) has one per slice.
     #[doc(hidden)]
-    fn iter<'v>(slices: Self::Slices<'v>, len: usize) -> Self::Iter<'v>;
+    fn iter<'v>(
+        slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+    ) -> Self::Iter<'v>;
 
-    /// The position of the object that the iterator of `slices` yielded `components` for,
-    /// and its components. `source` is the object container the slices come from.
+    /// The position and the index of the object that the iterator of `slices` yielded
+    /// `components` for, and its components. `source` is the object container the slices
+    /// come from.
     #[doc(hidden)]
     fn refs_of<'v>(
         components: Self::Components<'v>,
         slices: Self::Slices<'v>,
         source: &'v ComponentSource<'v>,
-    ) -> (usize, Self::Refs<'v>);
+    ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>);
 
     /// Like [`slices`](Self::slices), for writing.
     #[doc(hidden)]
@@ -572,21 +577,29 @@ impl ComponentList for () {
         Some(())
     }
 
-    type Components<'v> = usize;
-    type Iter<'v> = Range<usize>;
+    // The objects' indices are the innermost iterator, which makes the first component's the
+    // outermost. `zip` reads an inner iterator at its own offset plus the position. The
+    // compiler doesn't always see that the offset is 0, and then can't tell that a
+    // component's address is not null: a loop over one component kept a test for that and
+    // was not vectorised (rustc 1.100.1).
+    type Components<'v> = (usize, &'v ObjectIndexInObjectContainer);
+    type Iter<'v> = Enumerate<std::slice::Iter<'v, ObjectIndexInObjectContainer>>;
 
     #[inline]
-    fn iter<'v>(_slices: Self::Slices<'v>, len: usize) -> Self::Iter<'v> {
-        0..len
+    fn iter<'v>(
+        _slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+    ) -> Self::Iter<'v> {
+        indices.iter().enumerate()
     }
 
     #[inline]
     fn refs_of<'v>(
-        position: Self::Components<'v>,
+        (position, index): Self::Components<'v>,
         _slices: Self::Slices<'v>,
         _source: &'v ComponentSource<'v>,
-    ) -> (usize, Self::Refs<'v>) {
-        (position, ())
+    ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>) {
+        (position, index, ())
     }
 
     fn slices_mut<'m>(
@@ -646,8 +659,11 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     type Iter<'v> = Zip<Head::Iter<'v>, Tail::Iter<'v>>;
 
     #[inline]
-    fn iter<'v>((head, tail): Self::Slices<'v>, len: usize) -> Self::Iter<'v> {
-        Head::iter(head).zip(Tail::iter(tail, len))
+    fn iter<'v>(
+        (head, tail): Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+    ) -> Self::Iter<'v> {
+        Head::iter(head).zip(Tail::iter(tail, indices))
     }
 
     #[inline]
@@ -655,11 +671,12 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
         (head_component, tail_components): Self::Components<'v>,
         (head, tail): Self::Slices<'v>,
         source: &'v ComponentSource<'v>,
-    ) -> (usize, Self::Refs<'v>) {
-        let (position, tail_refs) = Tail::refs_of(tail_components, tail, source);
+    ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>) {
+        let (position, index, tail_refs) = Tail::refs_of(tail_components, tail, source);
 
         (
             position,
+            index,
             (
                 Head::component_ref(head_component, head, position, source),
                 tail_refs,

@@ -1,4 +1,4 @@
-use std::{iter::Zip, marker::PhantomData};
+use std::marker::PhantomData;
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
@@ -309,7 +309,7 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
     pub fn iter(&self) -> ComponentSlicesIter<'v, L> {
         ComponentSlicesIter {
             slices: *self,
-            objects: self.indices.iter().zip(L::iter(self.slices, self.len())),
+            objects: L::iter(self.slices, self.indices),
         }
     }
 }
@@ -346,7 +346,7 @@ pub struct ComponentSlicesIter<'v, L: ComponentList> {
     /// Zipped slice iterators and not positions: `zip` tests once per object whether one is
     /// left, where reading every slice at a position tests once per slice, and a loop with
     /// several end tests is not vectorised (rustc 1.100.1).
-    objects: Zip<std::slice::Iter<'v, ObjectIndexInObjectContainer>, L::Iter<'v>>,
+    objects: L::Iter<'v>,
 }
 
 impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
@@ -355,9 +355,9 @@ impl<'v, L: ComponentList> Iterator for ComponentSlicesIter<'v, L> {
     // Always inlined, for the reason given at `ViewIter::next`.
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        let (index, components) = self.objects.next()?;
+        let components = self.objects.next()?;
         let source = self.slices.source;
-        let (_position, components) = L::refs_of(components, self.slices.slices, source);
+        let (_position, index, components) = L::refs_of(components, self.slices.slices, source);
 
         Some((
             ObjectIndex::new(source.object_container_index, *index),
