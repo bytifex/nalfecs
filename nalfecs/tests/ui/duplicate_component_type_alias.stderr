@@ -1,8 +1,8 @@
 error[E0119]: conflicting implementations of trait `__NalfecsUniqueComponentType<Transform>` for type `__NalfecsUniqueComponentTypeChecker`
  --> tests/ui/duplicate_component_type_alias.rs:7:1
   |
-7 | #[nalfecs::object(container_name = "DuplicateAliasComponentContainer")]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+7 | #[nalfecs::object]
+  | ^^^^^^^^^^^^^^^^^^
   | |
   | first implementation here
   | conflicting implementation for `__NalfecsUniqueComponentTypeChecker`
@@ -12,8 +12,8 @@ error[E0119]: conflicting implementations of trait `__NalfecsUniqueComponentType
 error[E0119]: conflicting implementations of trait `HasComponent<Transform>` for type `DuplicateAliasComponentObject`
  --> tests/ui/duplicate_component_type_alias.rs:7:1
   |
-7 | #[nalfecs::object(container_name = "DuplicateAliasComponentContainer")]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+7 | #[nalfecs::object]
+  | ^^^^^^^^^^^^^^^^^^
   | |
   | first implementation here
   | conflicting implementation for `DuplicateAliasComponentObject`

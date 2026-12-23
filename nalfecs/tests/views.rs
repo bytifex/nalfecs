@@ -9,7 +9,7 @@ pub struct Health(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color(u8);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     health: Health,
@@ -17,13 +17,13 @@ pub struct Enemy {
 }
 
 // The same components as an enemy's first two, in another field order.
-#[nalfecs::object(container_name = "DogContainer")]
+#[nalfecs::object]
 pub struct Dog {
     health: Health,
     position: Position,
 }
 
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 pub struct Rock {
     position: Position,
 }
@@ -214,6 +214,40 @@ fn a_descriptor_covers_objects_added_after_it_was_created() {
     let view = container.view(&descriptor);
     let components!(position) = view.get(rock).expect("the rock exists");
     assert_eq!(*position, Position(3));
+}
+
+#[test]
+fn component_list_names_the_type_that_component_types_builds() {
+    use nalfecs::{ComponentList, ViewDescriptor};
+
+    type Nothing = ComponentList![];
+    type Positions = ComponentList![Position];
+    // With a trailing comma, an optional entry and a type with its own brackets.
+    type Everything = ComponentList![Health, Option<Color>, Option<Vec<Position>>,];
+
+    struct Descriptors {
+        nothing: ViewDescriptor<Nothing>,
+        positions: ViewDescriptor<Positions>,
+        everything: ViewDescriptor<Everything>,
+    }
+
+    let container = container();
+    add(&container, enemy(1));
+    add(&container, rock(2));
+
+    let descriptors = Descriptors {
+        nothing: container.view_descriptor(component_types!()),
+        positions: container.view_descriptor(component_types!(Position)),
+        everything: container.view_descriptor(component_types!(
+            Health,
+            Option<Color>,
+            Option<Vec<Position>>,
+        )),
+    };
+
+    assert_eq!(container.view(&descriptors.nothing).len(), 2);
+    assert_eq!(container.view(&descriptors.positions).len(), 2);
+    assert_eq!(container.view(&descriptors.everything).len(), 1);
 }
 
 #[test]

@@ -1,13 +1,16 @@
 use std::any::{TypeId, type_name};
 
-use crate::{Container, Object, ObjectContainer, ObjectContainerOf};
+use crate::{
+    Container, Object,
+    object_container::{ObjectContainer, ObjectContainerOf},
+};
 
 /// Builds a [`Container`] that stores the object types given to
 /// [`with_container_of`](Self::with_container_of).
 ///
 /// ```
 /// # pub struct Position(pub f32);
-/// #[nalfecs::object(container_name = "BallContainer")]
+/// #[nalfecs::object]
 /// pub struct Ball {
 ///     position: Position,
 /// }

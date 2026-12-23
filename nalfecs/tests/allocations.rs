@@ -44,13 +44,13 @@ fn allocations(f: impl FnOnce()) -> usize {
 pub struct Position(i32);
 pub struct Health(i32);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     health: Health,
 }
 
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 pub struct Rock {
     position: Position,
 }

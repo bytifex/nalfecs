@@ -10,20 +10,20 @@ pub enum Color {
 }
 
 /// Always has a colour.
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     color: Color,
 }
 
 /// Has no colour.
-#[nalfecs::object(container_name = "DogContainer")]
+#[nalfecs::object]
 pub struct Dog {
     position: Position,
 }
 
 /// May have a colour.
-#[nalfecs::object(container_name = "PlayerContainer")]
+#[nalfecs::object]
 pub struct Player {
     position: Position,
     color: Option<Color>,

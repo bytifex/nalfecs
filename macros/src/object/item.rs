@@ -65,7 +65,7 @@ impl Item {
         }
     }
 
-    pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream, container_name: &syn::Ident) {
+    pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
         // The struct without the `#[tracked]` attributes, which only this macro understands.
         let mut item_struct = self.0.clone();
         let tracked_component_containers = item_struct
@@ -85,7 +85,6 @@ impl Item {
 
         let item_struct = &item_struct;
         let item_name = &item_struct.ident;
-        let visibility = &item_struct.vis;
 
         let fields = item_struct
             .fields
@@ -132,9 +131,6 @@ impl Item {
         tokens.extend(quote! {
             #item_struct
             #semantic_duplicate_component_type_check
-
-            #[allow(dead_code)]
-            #visibility type #container_name = ::nalfecs::ObjectContainerOf<#item_name>;
 
             impl ::nalfecs::Object for #item_name {
                 type ComponentContainers = #component_containers;

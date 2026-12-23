@@ -1,8 +1,8 @@
 error[E0119]: conflicting implementations of trait `__NalfecsUniqueComponentType<Color>` for type `__NalfecsUniqueComponentTypeChecker`
  --> tests/ui/component_type_and_its_option.rs:5:1
   |
-5 | #[nalfecs::object(container_name = "ChameleonContainer")]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+5 | #[nalfecs::object]
+  | ^^^^^^^^^^^^^^^^^^
   | |
   | first implementation here
   | conflicting implementation for `__NalfecsUniqueComponentTypeChecker`

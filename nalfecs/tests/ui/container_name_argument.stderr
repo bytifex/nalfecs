@@ -1,0 +1,5 @@
+error: unknown argument: container_name
+ --> tests/ui/container_name_argument.rs:4:19
+  |
+4 | #[nalfecs::object(container_name = "RockContainer")]
+  |                   ^^^^^^^^^^^^^^

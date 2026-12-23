@@ -14,7 +14,7 @@ pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 ///
 /// The components of an object are at the position of its index in `object_indices`.
 #[derive(Default)]
-pub struct Objects<C> {
+pub(crate) struct Objects<C> {
     object_indices: ObjectIndices,
     component_containers: C,
 }
@@ -35,7 +35,7 @@ impl<C: ComponentContainers> Objects<C> {
 }
 
 /// [`Objects`] without the types of their components.
-pub trait ErasedObjects: Any + Send + Sync {
+pub(crate) trait ErasedObjects: Any + Send + Sync {
     fn object_indices(&self) -> &ObjectIndices;
 
     /// The component container with the given id, which is a `ComponentContainer<T>`.
@@ -81,19 +81,17 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
 }
 
 /// Stores the objects of one object type.
-pub trait ObjectContainer: Any + Send + Sync {
+pub(crate) trait ObjectContainer: Any + Send + Sync {
     /// The stored objects. The lock is the lock of the object type.
-    #[doc(hidden)]
     fn objects(&self) -> &RecursiveRwLock<dyn ErasedObjects>;
 
     /// The id of the component container that stores the components of type `component_type`,
     /// if there is one.
-    #[doc(hidden)]
     fn component_container_id(&self, component_type: TypeId) -> Option<ComponentContainerId>;
 }
 
 /// Stores the objects of type `T`.
-pub struct ObjectContainerOf<T: Object> {
+pub(crate) struct ObjectContainerOf<T: Object> {
     pub(crate) objects: RecursiveRwLock<Objects<T::ComponentContainers>>,
 }
 

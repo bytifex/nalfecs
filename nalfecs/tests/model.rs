@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nalfecs::{
-    Change, Container, ObjectIndex, OptionalComponent, ViewDescriptor, component_types, components,
+    Change, ComponentList, Container, ObjectIndex, OptionalComponent, ViewDescriptor,
+    component_types, components,
 };
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
@@ -19,7 +20,7 @@ pub struct Health(i64);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color(u8);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     id: Id,
     #[tracked]
@@ -28,13 +29,13 @@ pub struct Enemy {
 }
 
 /// A dog's health is not tracked, and it has no colour.
-#[nalfecs::object(container_name = "DogContainer")]
+#[nalfecs::object]
 pub struct Dog {
     health: Health,
     id: Id,
 }
 
-#[nalfecs::object(container_name = "PlayerContainer")]
+#[nalfecs::object]
 pub struct Player {
     id: Id,
     color: Option<Color>,
@@ -43,7 +44,7 @@ pub struct Player {
 }
 
 /// A rock has no health.
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 pub struct Rock {
     id: Id,
 }
@@ -189,15 +190,14 @@ impl Model {
     }
 }
 
-/// The list of the descriptor that follows the changes of healths. Its type has to be spelled
-/// out to keep the descriptor in a struct.
-type TrackedHealths = (nalfecs::Required<Id>, (nalfecs::Required<Health>, ()));
+type TrackedHealths = ComponentList![Id, Health];
 
 struct World {
     container: Container,
     model: Model,
     rng: SmallRng,
     next_id: u64,
+    /// Follows the changes of healths.
     tracked_healths: ViewDescriptor<TrackedHealths>,
 }
 

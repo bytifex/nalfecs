@@ -4,7 +4,7 @@ mod component {
     pub type Position = Transform;
 }
 
-#[nalfecs::object(container_name = "DuplicateAliasComponentContainer")]
+#[nalfecs::object]
 struct DuplicateAliasComponentObject {
     primary: component::Transform,
     secondary: component::Position,

@@ -14,7 +14,7 @@ pub enum Color {
     Green,
 }
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     health: Health,
@@ -22,14 +22,14 @@ pub struct Enemy {
 }
 
 // The components of an enemy, in another field order.
-#[nalfecs::object(container_name = "PlayerContainer")]
+#[nalfecs::object]
 pub struct Player {
     color: Color,
     health: Health,
     position: Position,
 }
 
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 pub struct Rock {
     position: Position,
 }

@@ -20,13 +20,13 @@ pub struct Size(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
 
-#[nalfecs::object(container_name = "AsteroidContainer")]
+#[nalfecs::object]
 #[derive(Debug, PartialEq)]
 pub struct Asteroid {
     size: Size,
 }
 
-#[nalfecs::object(container_name = "ShipContainer")]
+#[nalfecs::object]
 #[derive(Debug, PartialEq)]
 pub struct Ship {
     position: Position,

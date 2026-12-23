@@ -366,7 +366,8 @@ impl<C: 'static> ComponentListItem for Optional<C> {
 /// A list of component types, in a type: `()` is the empty list, and `(Head, Tail)` is the
 /// entry `Head` followed by the list `Tail`.
 ///
-/// [`component_types!`](crate::component_types) builds such a list, and
+/// [`component_types!`](crate::component_types) builds such a list,
+/// [`ComponentList!`](crate::ComponentList!) names its type, and
 /// [`components!`](crate::components) is the pattern for [`Refs`](Self::Refs) and
 /// [`Muts`](Self::Muts).
 pub trait ComponentList: sealed::Sealed + 'static {
@@ -563,19 +564,45 @@ mod sealed {
 #[macro_export]
 macro_rules! component_types {
     ($($component_types:tt)*) => {
-        $crate::ComponentTypes::<$crate::__component_list!($($component_types)*)>::new()
+        $crate::ComponentTypes::<$crate::ComponentList![$($component_types)*]>::new()
     };
 }
 
-#[doc(hidden)]
+/// The type of a list of component types, for the places where a type has to be written, such
+/// as the type of a field that holds a [`ViewDescriptor`](crate::ViewDescriptor).
+///
+/// It takes what [`component_types!`](crate::component_types) takes, and names the type of the
+/// list that `component_types!` builds from it.
+///
+/// The type it names is deeply nested. Written inside another type, as in
+/// `ViewDescriptor<ComponentList![..]>`, clippy's `type_complexity` lint reports it; behind a
+/// type alias it doesn't.
+///
+/// ```
+/// # pub struct Position(pub f32);
+/// # pub struct Color(pub u8);
+/// use nalfecs::{ComponentList, Container, ViewDescriptor, component_types};
+///
+/// type Drawable = ComponentList![Position, Option<Color>];
+///
+/// struct Renderer {
+///     drawable: ViewDescriptor<Drawable>,
+/// }
+///
+/// let container = Container::builder().build();
+/// let renderer = Renderer {
+///     drawable: container.view_descriptor(component_types!(Position, Option<Color>)),
+/// };
+/// # let _ = renderer.drawable;
+/// ```
 #[macro_export]
-macro_rules! __component_list {
+macro_rules! ComponentList {
     () => { () };
     (Option<$component_type:ty> $(, $($tail:tt)*)?) => {
-        ($crate::Optional<$component_type>, $crate::__component_list!($($($tail)*)?))
+        ($crate::Optional<$component_type>, $crate::ComponentList![$($($tail)*)?])
     };
     ($component_type:ty $(, $($tail:tt)*)?) => {
-        ($crate::Required<$component_type>, $crate::__component_list!($($($tail)*)?))
+        ($crate::Required<$component_type>, $crate::ComponentList![$($($tail)*)?])
     };
 }
 

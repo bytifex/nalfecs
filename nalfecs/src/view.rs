@@ -4,8 +4,11 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectContainer, ObjectIndex, WouldBlock, component_ref::ComponentSource,
-    container::ContainerShared, lock_scope::ViewScope, object_container::ObjectIndices,
+    ComponentList, ObjectIndex, WouldBlock,
+    component_ref::ComponentSource,
+    container::ContainerShared,
+    lock_scope::ViewScope,
+    object_container::{ObjectContainer, ObjectIndices},
     view_descriptor::ViewDescriptorPart,
 };
 

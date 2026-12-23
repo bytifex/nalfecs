@@ -9,7 +9,7 @@ use rand::{RngExt, SeedableRng};
 #[test]
 fn field_names_used_by_generated_code() {
     // Each field has a name that the generated code also uses for a local or a parameter.
-    #[nalfecs::object(container_name = "NamedContainer")]
+    #[nalfecs::object]
     struct Named {
         position: usize,
         index: u8,
@@ -80,6 +80,12 @@ fn field_names_used_by_generated_code() {
 }
 
 #[test]
+fn unknown_arguments_of_the_object_attribute_are_rejected() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/container_name_argument.rs");
+}
+
+#[test]
 fn duplicate_component_type_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/duplicate_component_type.rs");
@@ -91,14 +97,14 @@ mod component {
     pub struct Appearance(pub String);
 }
 
-#[nalfecs::object(container_name = "RigidBoxContainer")]
+#[nalfecs::object]
 pub struct RigidBox {
     label: String,
     rigid_body: component::RigidBody,
     appearance: component::Appearance,
 }
 
-#[nalfecs::object(container_name = "RigidSphereContainer")]
+#[nalfecs::object]
 pub struct RigidSphere {
     appearance: component::Appearance,
     rigid_body: component::RigidBody,

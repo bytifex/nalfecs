@@ -16,7 +16,7 @@ pub struct C0(pub u64);
 pub struct C1(pub u64);
 pub struct C2(pub u64);
 
-#[nalfecs::object(container_name = "BodyContainer")]
+#[nalfecs::object]
 pub struct Body {
     c0: C0,
     c1: C1,
@@ -24,7 +24,7 @@ pub struct Body {
 }
 
 /// A second object type with the components of a body.
-#[nalfecs::object(container_name = "MarkerContainer")]
+#[nalfecs::object]
 pub struct Marker {
     c2: C2,
     c1: C1,

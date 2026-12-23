@@ -12,13 +12,13 @@ pub struct Position(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color(u8);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     color: Color,
 }
 
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 pub struct Rock {
     position: Position,
 }
@@ -194,7 +194,7 @@ impl Drop for CountsDrops {
     }
 }
 
-#[nalfecs::object(container_name = "CountedContainer")]
+#[nalfecs::object]
 pub struct Counted {
     position: Position,
     counts_drops: CountsDrops,
@@ -340,7 +340,7 @@ impl Drop for ViewsOnDrop {
     }
 }
 
-#[nalfecs::object(container_name = "ViewingContainer")]
+#[nalfecs::object]
 pub struct Viewing {
     views_on_drop: ViewsOnDrop,
 }
@@ -368,7 +368,7 @@ impl Drop for PanicsOnDrop {
     }
 }
 
-#[nalfecs::object(container_name = "PanickingContainer")]
+#[nalfecs::object]
 pub struct Panicking {
     panics_on_drop: PanicsOnDrop,
 }

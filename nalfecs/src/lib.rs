@@ -37,7 +37,6 @@ pub use container_builder::ContainerBuilder;
 pub use has_component::{Covers, HasComponent};
 pub use macros::*;
 pub use object::*;
-pub use object_container::{ObjectContainer, ObjectContainerOf};
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;

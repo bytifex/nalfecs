@@ -11,8 +11,8 @@ help: the trait `HasComponent<Health>` is not implemented for `Rock`
       but trait `HasComponent<Position>` is implemented for it
   --> tests/ui/view_on_lacks_component.rs:4:1
    |
- 4 | #[nalfecs::object(container_name = "RockContainer")]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 4 | #[nalfecs::object]
+   | ^^^^^^^^^^^^^^^^^^
    = help: for that trait implementation, expected `Position`, found `Health`
    = note: required for `(Required<Health>, ())` to implement `Covers<Rock>`
    = note: 1 redundant requirement hidden

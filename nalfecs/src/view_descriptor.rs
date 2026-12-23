@@ -2,15 +2,15 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
-    ComponentList, ObjectContainer, ObjectContainerIndex, component_list::ComponentLocation,
-    container::ContainerShared, tick::Tick,
+    ComponentList, ObjectContainerIndex, component_list::ComponentLocation,
+    container::ContainerShared, object_container::ObjectContainer, tick::Tick,
 };
 
 /// The object containers of a `Container` that the list `L` covers, and where they store its
@@ -65,7 +65,7 @@ pub(crate) struct ViewDescriptorPart {
     /// Where the component of each entry of the list is stored, in list order.
     pub(crate) component_locations: SboVec<ComponentLocation, 8>,
     /// The tick of the latest round of changes that the last view of this part could see.
-    last_visit: AtomicU32,
+    last_visit: AtomicU64,
 }
 
 impl Clone for ViewDescriptorPart {
@@ -73,7 +73,7 @@ impl Clone for ViewDescriptorPart {
         Self {
             object_container_index: self.object_container_index,
             component_locations: self.component_locations.clone(),
-            last_visit: AtomicU32::new(self.last_visit.load(Ordering::Relaxed)),
+            last_visit: AtomicU64::new(self.last_visit.load(Ordering::Relaxed)),
         }
     }
 }
@@ -93,7 +93,7 @@ impl ViewDescriptorPart {
         Some(Self {
             object_container_index,
             component_locations,
-            last_visit: AtomicU32::new(0),
+            last_visit: AtomicU64::new(0),
         })
     }
 

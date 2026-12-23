@@ -13,7 +13,7 @@ pub fn object(arg: TokenStream, input: TokenStream) -> TokenStream {
     let item: Item = syn::parse_macro_input!(input);
 
     let mut tokens = TokenStream2::new();
-    item.to_tokens(&mut tokens, args.container_name());
+    item.to_tokens(&mut tokens);
 
     if args.debug() {
         eprintln!("{}", tokens);

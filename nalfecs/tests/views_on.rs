@@ -11,21 +11,21 @@ pub struct Health(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color(u8);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     health: Health,
     color: Color,
 }
 
-#[nalfecs::object(container_name = "DogContainer")]
+#[nalfecs::object]
 pub struct Dog {
     health: Health,
     position: Position,
 }
 
 /// An object type that no container of these tests stores.
-#[nalfecs::object(container_name = "GhostContainer")]
+#[nalfecs::object]
 pub struct Ghost {
     position: Position,
     health: Health,

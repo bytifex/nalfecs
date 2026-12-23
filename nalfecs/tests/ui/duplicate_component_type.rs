@@ -3,7 +3,7 @@ mod component {
     pub struct Transform(pub String);
 }
 
-#[nalfecs::object(container_name = "DuplicateComponentContainer")]
+#[nalfecs::object]
 struct DuplicateComponentObject {
     primary: component::Transform,
     secondary: component::Transform,

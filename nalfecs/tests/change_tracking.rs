@@ -8,7 +8,7 @@ pub struct Position(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Health(i32);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 pub struct Enemy {
     position: Position,
     #[tracked]
@@ -16,7 +16,7 @@ pub struct Enemy {
 }
 
 /// A dog's health is not tracked.
-#[nalfecs::object(container_name = "DogContainer")]
+#[nalfecs::object]
 pub struct Dog {
     health: Health,
 }
@@ -282,7 +282,7 @@ fn the_record_of_a_change_follows_its_object() {
 
 #[test]
 fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
-    #[nalfecs::object(container_name = "WolfContainer")]
+    #[nalfecs::object]
     pub struct Wolf {
         #[tracked]
         health: Health,

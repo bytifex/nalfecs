@@ -1,7 +1,10 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The number of a round of changes. A later round has a larger tick.
-pub type Tick = u32;
+///
+/// 64 bits, so that it never wraps: at a million rounds a second that would take more than
+/// 500,000 years.
+pub type Tick = u64;
 
 /// Counts the rounds of changes of a container.
 ///
@@ -9,7 +12,7 @@ pub type Tick = u32;
 /// type locked for writing.
 #[derive(Default)]
 pub(crate) struct ChangeClock {
-    latest: AtomicU32,
+    latest: AtomicU64,
 }
 
 impl ChangeClock {
@@ -18,7 +21,7 @@ impl ChangeClock {
     /// The caller holds the object type it is about to change locked for writing. A thread
     /// that locks the object type afterwards then finds this tick in [`latest`](Self::latest).
     pub(crate) fn next(&self) -> Tick {
-        self.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        self.latest.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// The tick of the round of changes that was started last.

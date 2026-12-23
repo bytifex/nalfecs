@@ -6,14 +6,14 @@ pub struct Position(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Health(i32);
 
-#[nalfecs::object(container_name = "EnemyContainer")]
+#[nalfecs::object]
 #[derive(Debug, PartialEq)]
 pub struct Enemy {
     position: Position,
     health: Health,
 }
 
-#[nalfecs::object(container_name = "RockContainer")]
+#[nalfecs::object]
 #[derive(Debug, PartialEq)]
 pub struct Rock {
     position: Position,

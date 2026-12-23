@@ -5,13 +5,13 @@ use std::{
 };
 
 use crate::{
-    ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainer,
-    ObjectContainerIndex, ObjectContainerOf, ObjectIndex, UnknownObjectType, View, ViewDescriptor,
-    WouldBlock,
+    ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainerIndex,
+    ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
     add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
     lock_scope,
+    object_container::{ObjectContainer, ObjectContainerOf},
     pending::{PendingQueue, RemoveObject},
     tick::ChangeClock,
     view::WhenLocked,
