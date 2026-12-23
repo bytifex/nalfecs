@@ -174,6 +174,21 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     );
 
     benchmarks.bench(
+        &format!("iterate 3 components, {objects}: view.iter().for_each()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                container
+                    .view(&descriptor)
+                    .iter()
+                    .for_each(|(_index, components!(c0, c1, c2))| sum += c0.0 + c1.0 + c2.0);
+                black_box(sum);
+            })
+        },
+    );
+
+    benchmarks.bench(
         &format!("iterate 3 components, {objects}: view.slices()"),
         OBJECTS,
         || {
@@ -278,6 +293,23 @@ macro_rules! iterate_wide {
                         black_box(index);
                         $(sum += $component.0;)+
                     }
+                    black_box(sum);
+                })
+            },
+        );
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components: view.iter().for_each()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    $container
+                        .view(&descriptor)
+                        .iter()
+                        .for_each(|(_index, components!($($component),+))| {
+                            $(sum += $component.0;)+
+                        });
                     black_box(sum);
                 })
             },
