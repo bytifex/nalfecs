@@ -14,7 +14,7 @@ quote = "1.0.47"
 proc-macro2 = "1.0.107"
 syn = "3.0.10"
 parking_lot = "0.13.0"
-tokio = "1.54.2"
+tokio = "1.55.0"
 rand = "0.10.5"
 trybuild = "1.0.128"
 bytifex-utils = { git = "https://github.com/bytifex/bytifex-utils.git" }
