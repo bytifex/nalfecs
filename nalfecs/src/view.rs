@@ -4,12 +4,9 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectIndex, WouldBlock,
-    component_ref::ComponentSource,
-    container::ContainerShared,
-    lock_scope::ViewScope,
-    object_container::{ObjectContainer, ObjectIndices},
-    view_descriptor::ViewDescriptorPart,
+    ComponentList, ObjectIndex, ObjectIndexInObjectContainer, WouldBlock,
+    component_ref::ComponentSource, container::ContainerShared, lock_scope::ViewScope,
+    object_container::ObjectContainer, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -232,7 +229,7 @@ impl<'a> ViewPart<'a> {
 
         ComponentSlices {
             source: &self.source,
-            object_indices: self.source.objects.object_indices(),
+            indices: self.source.objects.indices_by_position(),
             slices: L::slices(&mut component_containers)
                 .expect("a view's part stores the components of its component list"),
         }
@@ -255,19 +252,19 @@ fn read<T: ?Sized>(
 /// The components of the object at a position are at that position of every slice.
 pub struct ComponentSlices<'v, L: ComponentList> {
     source: &'v ComponentSource<'v>,
-    /// The object indices of `source`, looked up once for all objects.
-    object_indices: &'v ObjectIndices,
+    /// The index of the object at each position, looked up in `source` once for all objects.
+    indices: &'v [ObjectIndexInObjectContainer],
     slices: L::Slices<'v>,
 }
 
 impl<'v, L: ComponentList> ComponentSlices<'v, L> {
     /// The number of objects, which is the length of every slice.
     pub fn len(&self) -> usize {
-        self.object_indices.len()
+        self.indices.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.object_indices.is_empty()
+        self.indices.is_empty()
     }
 
     /// The slices, nested like the list: [`components!`](crate::components) is the pattern
@@ -281,7 +278,7 @@ impl<'v, L: ComponentList> ComponentSlices<'v, L> {
     pub fn object_index(&self, position: usize) -> Option<ObjectIndex> {
         Some(ObjectIndex::new(
             self.source.object_container_index,
-            self.object_indices.index_at(position)?,
+            *self.indices.get(position)?,
         ))
     }
 

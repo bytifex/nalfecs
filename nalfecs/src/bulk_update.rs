@@ -77,7 +77,7 @@ where
 
     fn apply(&mut self, n: usize, objects: &mut dyn ErasedObjects, tick: Tick) {
         let part = &self.parts[n];
-        let (object_indices, mut all_component_containers) = objects.split_mut();
+        let (indices, mut all_component_containers) = objects.split_mut();
 
         // No two locations name the same component container, so each one is taken once.
         let mut component_containers = part.component_locations.iter().map(|location| {
@@ -93,11 +93,10 @@ where
             return;
         };
 
-        for position in 0..object_indices.len() {
-            let (Some(index), Some(components)) = (
-                object_indices.index_at(position),
-                L::muts(&mut slices, position, tick),
-            ) else {
+        for position in 0..indices.len() {
+            let (Some(&index), Some(components)) =
+                (indices.get(position), L::muts(&mut slices, position, tick))
+            else {
                 continue;
             };
 

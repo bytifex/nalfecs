@@ -16,6 +16,9 @@ pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
 #[derive(Default)]
 pub(crate) struct Objects<C> {
     object_indices: ObjectIndices,
+    /// The index of the object at each position: what `object_indices` knows, the other way
+    /// round, as a slice that loops over the objects can read.
+    indices_by_position: Vec<ObjectIndexInObjectContainer>,
     component_containers: C,
 }
 
@@ -28,6 +31,7 @@ impl<C: ComponentContainers> Objects<C> {
         tick: Tick,
     ) -> ObjectIndexInObjectContainer {
         let index = self.object_indices.insert(());
+        self.indices_by_position.push(index);
         self.component_containers.push(components, tick);
 
         index
@@ -38,14 +42,23 @@ impl<C: ComponentContainers> Objects<C> {
 pub(crate) trait ErasedObjects: Any + Send + Sync {
     fn object_indices(&self) -> &ObjectIndices;
 
+    /// The index of the object at each position.
+    fn indices_by_position(&self) -> &[ObjectIndexInObjectContainer];
+
     /// The component container with the given id, which is a `ComponentContainer<T>`.
     fn component_container(&self, id: ComponentContainerId) -> Option<&dyn Any>;
 
     /// The component container with the given id, which is a `ComponentContainer<T>`.
     fn component_container_mut(&mut self, id: ComponentContainerId) -> Option<&mut dyn Any>;
 
-    /// The object indices, and every component container in the order of their ids.
-    fn split_mut(&mut self) -> (&ObjectIndices, SboVec<Option<&mut dyn Any>, 16>);
+    /// The index of the object at each position, and every component container in the order
+    /// of their ids.
+    fn split_mut(
+        &mut self,
+    ) -> (
+        &[ObjectIndexInObjectContainer],
+        SboVec<Option<&mut dyn Any>, 16>,
+    );
 
     /// Removes the object and drops its components, if the object exists.
     fn remove(&mut self, index: ObjectIndexInObjectContainer);
@@ -56,6 +69,10 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
         &self.object_indices
     }
 
+    fn indices_by_position(&self) -> &[ObjectIndexInObjectContainer] {
+        &self.indices_by_position
+    }
+
     fn component_container(&self, id: ComponentContainerId) -> Option<&dyn Any> {
         self.component_containers.get(id)
     }
@@ -64,15 +81,21 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
         self.component_containers.get_mut(id)
     }
 
-    fn split_mut(&mut self) -> (&ObjectIndices, SboVec<Option<&mut dyn Any>, 16>) {
+    fn split_mut(
+        &mut self,
+    ) -> (
+        &[ObjectIndexInObjectContainer],
+        SboVec<Option<&mut dyn Any>, 16>,
+    ) {
         let mut component_containers = SboVec::new();
         self.component_containers.all_mut(&mut component_containers);
 
-        (&self.object_indices, component_containers)
+        (&self.indices_by_position, component_containers)
     }
 
     fn remove(&mut self, index: ObjectIndexInObjectContainer) {
         if let Some((position, ())) = self.object_indices.remove_with_position(index) {
+            self.indices_by_position.swap_remove(position);
             // Every component is taken out before any of them is dropped, so that a `Drop`
             // that panics leaves the component containers in step with each other.
             let _removed_components = self.component_containers.swap_remove(position);

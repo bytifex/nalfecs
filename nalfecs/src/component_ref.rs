@@ -69,7 +69,7 @@ impl<C: 'static> ComponentRef<'_, C> {
     /// `update` runs while the object's type is locked for writing, so taking a view in it
     /// panics.
     pub fn update_later(&self, update: impl FnOnce(&mut C) + Send + 'static) {
-        let Some(object_index) = self.source.objects.object_indices().index_at(self.position)
+        let Some(&object_index) = self.source.objects.indices_by_position().get(self.position)
         else {
             return;
         };

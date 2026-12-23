@@ -291,6 +291,52 @@ fn slices_iter_yields_the_objects_of_one_object_type() {
 }
 
 #[test]
+fn objects_keep_their_indices_when_others_are_removed() {
+    let container = container();
+    let rocks: Vec<_> = (0..6).map(|seed| add(&container, rock(seed))).collect();
+
+    // The components of the last rock move into the place of a removed rock.
+    container.remove_later(rocks[1]);
+    container.remove_later(rocks[4]);
+    container.apply_pending();
+    // Takes the slot that a removed rock left.
+    let new_rock = add(&container, rock(6));
+
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    let mut seen = Vec::new();
+    for slices in view.slices() {
+        for position in 0..slices.len() {
+            let index = slices
+                .object_index(position)
+                .expect("the position is in range");
+            let (index_of_object, components!(at_position)) =
+                slices.get(position).expect("the position is in range");
+            let components!(by_index) = view.get(index).expect("the index names a live object");
+
+            assert_eq!(index_of_object, index);
+            assert_eq!(*by_index, *at_position);
+            seen.push((index, *at_position));
+        }
+    }
+    seen.sort_by_key(|(_index, position)| position.0);
+
+    assert_eq!(
+        seen,
+        [
+            (rocks[0], Position(0)),
+            (rocks[2], Position(2)),
+            (rocks[3], Position(3)),
+            (rocks[5], Position(5)),
+            (new_rock, Position(6)),
+        ]
+    );
+    assert!(view.get(rocks[1]).is_none());
+    assert!(view.get(rocks[4]).is_none());
+}
+
+#[test]
 fn a_slice_can_be_kept_as_long_as_its_view() {
     let container = container();
     add(&container, enemy(1));
