@@ -174,20 +174,6 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     );
 
     benchmarks.bench(
-        &format!("iterate 3 components, {objects}: view.for_each()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                container
-                    .view(&descriptor)
-                    .for_each(|_index, components!(c0, c1, c2)| sum += c0.0 + c1.0 + c2.0);
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
         &format!("iterate 3 components, {objects}: view.slices()"),
         OBJECTS,
         || {
@@ -241,17 +227,17 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
     );
 
     benchmarks.bench(
-        "iterate 3 components and the index: view.for_each()",
+        "iterate 3 components and the index: slices.iter()",
         OBJECTS,
         || {
             timed(|| {
                 let mut sum = 0;
-                container
-                    .view(&descriptor)
-                    .for_each(|index, components!(c0, c1, c2)| {
+                for slices in container.view(&descriptor).slices() {
+                    for (index, components!(c0, c1, c2)) in slices.iter() {
                         black_box(index);
                         sum += c0.0 + c1.0 + c2.0;
-                    });
+                    }
+                }
                 black_box(sum);
             })
         },
@@ -308,22 +294,6 @@ macro_rules! iterate_wide {
                             $(sum += $component.0;)+
                         }
                     }
-                    black_box(sum);
-                })
-            },
-        );
-
-        $benchmarks.bench(
-            concat!("iterate ", $count, " components: view.for_each()"),
-            OBJECTS,
-            || {
-                timed(|| {
-                    let mut sum = 0;
-                    $container
-                        .view(&descriptor)
-                        .for_each(|_index, components!($($component),+)| {
-                            $(sum += $component.0;)+
-                        });
                     black_box(sum);
                 })
             },

@@ -148,31 +148,6 @@ fn view_without_objects_is_empty() {
 }
 
 #[test]
-fn for_each_visits_the_objects_iter_yields() {
-    let container = container();
-    for seed in 0..5 {
-        add(&container, enemy(seed));
-        add(&container, dog(seed + 100));
-    }
-
-    let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let view = container.view(&descriptor);
-
-    let mut visited = Vec::new();
-    view.for_each(|index, components!(position, health)| {
-        visited.push((index, *position, *health));
-    });
-
-    let yielded: Vec<_> = view
-        .iter()
-        .map(|(index, components!(position, health))| (index, *position, *health))
-        .collect();
-
-    assert_eq!(visited.len(), 10);
-    assert_eq!(visited, yielded);
-}
-
-#[test]
 fn slices_hold_the_components_of_one_object_type_each() {
     let container = container();
     let first_enemy = add(&container, enemy(1));

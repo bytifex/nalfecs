@@ -165,17 +165,6 @@ impl<'a, L: ComponentList> View<'a, L> {
             current_part: None,
         }
     }
-
-    /// Calls `f` for each object of the view, with its components.
-    pub fn for_each(&self, mut f: impl FnMut(ObjectIndex, L::Refs<'_>)) {
-        for slices in self.slices() {
-            for position in 0..slices.len() {
-                if let Some((index, components)) = slices.get(position) {
-                    f(index, components);
-                }
-            }
-        }
-    }
 }
 
 impl<'v, L: ComponentList> IntoIterator for &'v View<'_, L> {

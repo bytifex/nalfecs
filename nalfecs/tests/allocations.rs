@@ -93,7 +93,9 @@ fn views_allocate_nothing() {
         for (_index, components!(position)) in view.iter() {
             // A view inside a view.
             let nested = container.view(&healths);
-            nested.for_each(|_index, components!(health, _position)| sum += health.0);
+            for (_index, components!(health, _position)) in nested.iter() {
+                sum += health.0;
+            }
             sum += position.0;
         }
         for enemy in &enemies {
