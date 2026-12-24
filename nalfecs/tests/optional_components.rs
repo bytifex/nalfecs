@@ -1,4 +1,4 @@
-use nalfecs::{Container, Object, ObjectIndex, OptionalComponent, component_types, components};
+use nalfecs::{Container, Object, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -27,6 +27,13 @@ pub struct Dog {
 pub struct Player {
     position: Position,
     color: Option<Color>,
+}
+
+/// Has a colour, and may have a second one.
+#[nalfecs::object]
+pub struct Banner {
+    color: Color,
+    trim: Option<Color>,
 }
 
 struct Objects {
@@ -82,78 +89,46 @@ fn objects() -> Objects {
     }
 }
 
-/// The colour of each object in `indices`, as an optional view entry reads it.
-fn colors(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Color>> {
+/// The optional colour of each object in `indices`, or `None` for an object whose type has
+/// no optional colour.
+fn optional_colors(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Option<Color>>> {
     let descriptor = container.view_descriptor(component_types!(Option<Color>));
     let view = container.view(&descriptor);
 
     indices
         .iter()
-        .map(|index| {
-            let components!(color) = view.get(*index).expect("every object is covered");
-            color.get().copied()
-        })
+        .map(|index| view.get(*index).map(|components!(color)| *color))
         .collect()
 }
 
 #[test]
-fn an_optional_entry_covers_object_types_with_the_component_with_its_option_and_without() {
+fn an_option_in_a_list_is_a_component_type_of_its_own() {
     let objects = objects();
     let descriptor = objects
         .container
         .view_descriptor(component_types!(Position, Option<Color>));
+    let view = objects.container.view(&descriptor);
 
+    // Only players have a component of the type `Option<Color>`.
     let mut seen = Vec::new();
-    objects
-        .container
-        .view(&descriptor)
-        .for_each(|index, components!(position, color)| {
-            let kind = match color {
-                OptionalComponent::Present(color) => format!("present {:?}", *color),
-                OptionalComponent::Optional(color) => format!("optional {:?}", *color),
-                OptionalComponent::Absent => "absent".to_string(),
-            };
-            seen.push((index, *position, kind, color.get().copied()));
-        });
+    view.for_each(|index, components!(position, color)| {
+        seen.push((index, *position, *color));
+    });
 
     assert_eq!(
         seen,
         [
-            (
-                objects.enemy,
-                Position(1),
-                "present Red".to_string(),
-                Some(Color::Red)
-            ),
-            (objects.dog, Position(2), "absent".to_string(), None),
-            (
-                objects.colorless_player,
-                Position(3),
-                "optional None".to_string(),
-                None
-            ),
-            (
-                objects.green_player,
-                Position(4),
-                "optional Some(Green)".to_string(),
-                Some(Color::Green)
-            ),
+            (objects.colorless_player, Position(3), None),
+            (objects.green_player, Position(4), Some(Color::Green)),
         ]
     );
+    // Not the enemy, whose colour is a `Color`, and not the dog, which has none.
+    assert!(view.get(objects.enemy).is_none());
+    assert!(view.get(objects.dog).is_none());
 }
 
 #[test]
-fn a_list_of_only_optional_entries_covers_every_object() {
-    let objects = objects();
-    let descriptor = objects
-        .container
-        .view_descriptor(component_types!(Option<Color>));
-
-    assert_eq!(objects.container.view(&descriptor).len(), 4);
-}
-
-#[test]
-fn a_required_entry_does_not_cover_an_object_type_with_its_option() {
+fn a_component_type_does_not_cover_its_option() {
     let objects = objects();
     let descriptor = objects.container.view_descriptor(component_types!(Color));
     let view = objects.container.view(&descriptor);
@@ -164,14 +139,16 @@ fn a_required_entry_does_not_cover_an_object_type_with_its_option() {
 }
 
 #[test]
-fn an_option_written_with_its_path_is_a_required_entry() {
+fn an_option_written_with_its_path_is_the_same_component_type() {
+    use nalfecs::{ComponentList, ViewDescriptor};
+
     let objects = objects();
-    let descriptor = objects
+    // The two ways of writing it name one list type.
+    let descriptor: ViewDescriptor<ComponentList![Option<Color>]> = objects
         .container
         .view_descriptor(component_types!(core::option::Option<Color>));
     let view = objects.container.view(&descriptor);
 
-    // Only players have a component of the type `Option<Color>`.
     assert_eq!(view.len(), 2);
     let components!(color) = view
         .get(objects.green_player)
@@ -186,27 +163,21 @@ fn an_optional_component_can_be_updated_later() {
         .container
         .view_descriptor(component_types!(Option<Color>));
 
+    // A colour is given and taken away.
     objects
         .container
         .view(&descriptor)
         .for_each(|_index, components!(color)| {
-            match color {
-                OptionalComponent::Present(color) => {
-                    color.update_later(|color| *color = Color::Green)
+            color.update_later(|color| {
+                *color = match color {
+                    Some(_) => None,
+                    None => Some(Color::Red),
                 }
-                // The field itself, so that a colour can be given and taken away.
-                OptionalComponent::Optional(color) => color.update_later(|color| {
-                    *color = match color {
-                        Some(_) => None,
-                        None => Some(Color::Red),
-                    }
-                }),
-                OptionalComponent::Absent => {}
-            }
+            });
         });
 
     assert_eq!(
-        colors(
+        optional_colors(
             &objects.container,
             &[
                 objects.enemy,
@@ -215,7 +186,7 @@ fn an_optional_component_can_be_updated_later() {
                 objects.green_player
             ]
         ),
-        [Some(Color::Green), None, Some(Color::Red), None]
+        [None, None, Some(Some(Color::Red)), Some(None)]
     );
 }
 
@@ -226,189 +197,68 @@ fn a_bulk_update_writes_optional_components() {
         .container
         .view_descriptor(component_types!(Position, Option<Color>));
 
-    objects
-        .container
-        .bulk_update_later(&descriptor, |_index, components!(mut position, color)| {
+    objects.container.bulk_update_later(
+        &descriptor,
+        |_index, components!(mut position, mut color)| {
             position.0 += 10;
-            match color {
-                OptionalComponent::Present(mut color) => color.set(Color::Green),
-                OptionalComponent::Optional(mut color) => {
-                    if color.is_none() {
-                        color.set(Some(Color::Red));
-                    }
-                }
-                OptionalComponent::Absent => {}
+            if color.is_none() {
+                color.set(Some(Color::Red));
             }
-        });
-
-    assert_eq!(
-        colors(
-            &objects.container,
-            &[
-                objects.enemy,
-                objects.dog,
-                objects.colorless_player,
-                objects.green_player
-            ]
-        ),
-        [
-            Some(Color::Green),
-            None,
-            Some(Color::Red),
-            Some(Color::Green)
-        ]
+        },
     );
 
+    assert_eq!(
+        optional_colors(
+            &objects.container,
+            &[objects.colorless_player, objects.green_player]
+        ),
+        [Some(Some(Color::Red)), Some(Some(Color::Green))]
+    );
+
+    // Only the players were written.
     let positions = objects
         .container
         .view_descriptor(component_types!(Position));
     let view = objects.container.view(&positions);
-    let components!(position) = view.get(objects.dog).expect("the dog exists");
-    assert_eq!(*position, Position(12));
+    let position_of = |index| view.get(index).map(|components!(position)| *position);
+    assert_eq!(position_of(objects.dog), Some(Position(2)));
+    assert_eq!(position_of(objects.colorless_player), Some(Position(13)));
+    assert_eq!(position_of(objects.green_player), Some(Position(14)));
 }
 
 #[test]
-#[should_panic(expected = "a bulk update can't name a component type twice")]
-fn a_bulk_update_rejects_a_component_listed_as_required_and_as_optional() {
-    let objects = objects();
-    let descriptor = objects
-        .container
-        .view_descriptor(component_types!(Color, Option<Color>));
-
-    objects
-        .container
-        .bulk_update_later(&descriptor, |_index, components!(_color, _same_color)| {});
-}
-
-#[test]
-fn a_component_type_and_its_option_cannot_be_fields_of_one_object() {
-    let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/component_type_and_its_option.rs");
-}
-
-/// What a view of `Position` and `Option<Color>` hands out for one object, as plain values.
-type Seen = (ObjectIndex, Position, &'static str, Option<Color>);
-
-fn seen(
-    index: ObjectIndex,
-    position: &Position,
-    color: nalfecs::OptionalComponentRef<'_, Color>,
-) -> Seen {
-    let kind = match color {
-        OptionalComponent::Present(_) => "present",
-        OptionalComponent::Optional(_) => "optional",
-        OptionalComponent::Absent => "absent",
-    };
-
-    (index, *position, kind, color.get().copied())
-}
-
-#[test]
-fn the_methods_of_a_view_hand_out_optional_entries_as_the_object_types_store_them() {
-    let objects = objects();
-    let descriptor = objects
-        .container
-        .view_descriptor(component_types!(Position, Option<Color>));
-    let view = objects.container.view(&descriptor);
-
-    let expected = [
-        (objects.enemy, Position(1), "present", Some(Color::Red)),
-        (objects.dog, Position(2), "absent", None),
-        (objects.colorless_player, Position(3), "optional", None),
-        (
-            objects.green_player,
-            Position(4),
-            "optional",
-            Some(Color::Green),
-        ),
-    ];
-
-    // The loop of the methods, which is one per way an object type stores the entry, and the
-    // loop over an object type, which is the same for all of them.
-    let mut visited = Vec::new();
-    view.for_each(|index, components!(position, color)| {
-        visited.push(seen(index, &position, color));
-    });
-    let mut nested = Vec::new();
-    for object_type in view.object_types() {
-        for (index, components!(position, color)) in object_type.iter() {
-            nested.push(seen(index, &position, color));
-        }
-    }
-    assert_eq!(visited, expected);
-    assert_eq!(nested, expected);
-
-    let folded = view.fold(
-        Vec::new(),
-        |mut folded, index, components!(position, color)| {
-            folded.push(seen(index, &position, color));
-            folded
+fn an_object_can_have_a_component_and_its_option() {
+    let container = Container::builder().with_container_of::<Banner>().build();
+    let plain = add(
+        &container,
+        Banner {
+            color: Color::Red,
+            trim: None,
         },
     );
-    assert_eq!(folded, expected);
-
-    let positions_of_the_colored: i32 =
-        view.sum(
-            |_index, components!(position, color)| {
-                if color.get().is_some() { position.0 } else { 0 }
-            },
-        );
-    assert_eq!(positions_of_the_colored, 1 + 4);
-    assert_eq!(
-        view.count(|_index, components!(_position, color)| color.get().is_none()),
-        2
+    let trimmed = add(
+        &container,
+        Banner {
+            color: Color::Green,
+            trim: Some(Color::Red),
+        },
     );
+    let descriptor = container.view_descriptor(component_types!(Color, Option<Color>));
+    let colors_of = |index| {
+        let view = container.view(&descriptor);
+        view.get(index)
+            .map(|components!(color, trim)| (*color, *trim))
+    };
 
-    let found = view
-        .find(|_index, components!(_position, color)| color.get() == Some(&Color::Green))
-        .map(|(index, components!(position, color))| seen(index, &position, color));
-    assert_eq!(found, Some(expected[3]));
-    assert!(
-        view.find(|_index, components!(position, _color)| position.0 > 4)
-            .is_none()
-    );
+    assert_eq!(colors_of(plain), Some((Color::Red, None)));
+    assert_eq!(colors_of(trimmed), Some((Color::Green, Some(Color::Red))));
 
-    assert!(view.any(|_index, components!(_position, color)| {
-        matches!(color, OptionalComponent::Absent)
-    }));
-    assert!(!view.all(|_index, components!(_position, color)| color.get().is_some()));
-    assert!(view.all(|_index, components!(position, _color)| position.0 > 0));
-}
+    // They are two component types, so one bulk update can write both.
+    container.bulk_update_later(&descriptor, |_index, components!(mut color, mut trim)| {
+        trim.set(Some(*color));
+        color.set(Color::Green);
+    });
 
-#[test]
-fn object_types_yield_an_optional_entry_as_what_they_store() {
-    let objects = objects();
-    let descriptor = objects
-        .container
-        .view_descriptor(component_types!(Position, Option<Color>));
-    let view = objects.container.view(&descriptor);
-
-    let mut seen = Vec::new();
-    for object_type in view.object_types() {
-        let objects: Vec<_> = object_type
-            .iter()
-            .map(|(_index, components!(position, color))| {
-                let color = match color {
-                    OptionalComponent::Present(color) => format!("present {:?}", *color),
-                    OptionalComponent::Optional(color) => format!("optional {:?}", *color),
-                    OptionalComponent::Absent => "absent".to_string(),
-                };
-
-                (*position, color)
-            })
-            .collect();
-        seen.push(objects);
-    }
-
-    assert_eq!(
-        seen,
-        [
-            vec![(Position(1), "present Red".to_string())],
-            vec![(Position(2), "absent".to_string())],
-            vec![
-                (Position(3), "optional None".to_string()),
-                (Position(4), "optional Some(Green)".to_string()),
-            ],
-        ]
-    );
+    assert_eq!(colors_of(plain), Some((Color::Green, Some(Color::Red))));
+    assert_eq!(colors_of(trimmed), Some((Color::Green, Some(Color::Green))));
 }

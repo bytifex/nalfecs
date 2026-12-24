@@ -6,7 +6,6 @@ error[E0277]: `Rock` has no component of type `Health`
    |                          |
    |                          required by a bound introduced by this call
    |
-   = note: write `Option<Health>` in the list to also accept object types without the component
 help: the trait `HasComponent<Health>` is not implemented for `Rock`
       but trait `HasComponent<Position>` is implemented for it
   --> tests/ui/view_on_lacks_component.rs:4:1

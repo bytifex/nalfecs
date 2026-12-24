@@ -31,13 +31,6 @@ pub struct Marker {
     c0: C0,
 }
 
-/// A body without its second component.
-#[nalfecs::object]
-pub struct Light {
-    c0: C0,
-    c2: C2,
-}
-
 pub struct C3(pub u64);
 pub struct C4(pub u64);
 pub struct C5(pub u64);
@@ -100,21 +93,6 @@ fn bodies_and_markers() -> Container {
     for id in 0..OBJECTS / 2 {
         container.try_add(body(id)).expect("bodies are stored");
         container.try_add(marker(id)).expect("markers are stored");
-    }
-
-    container
-}
-
-/// A container with `OBJECTS` lights, which have no `C1`.
-fn lights() -> Container {
-    let container = Container::builder().with_container_of::<Light>().build();
-    for id in 0..OBJECTS as u64 {
-        container
-            .try_add(Light {
-                c0: C0(id),
-                c2: C2(id),
-            })
-            .expect("lights are stored");
     }
 
     container
@@ -288,44 +266,6 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
                 let found =
                     view.find(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(found.is_some());
-            })
-        },
-    );
-}
-
-/// Like `iterate`, but the second component of the list is optional. `has_it` says how the
-/// objects in `container` store it: as the component, or not at all.
-fn iterate_optional(benchmarks: &Benchmarks, has_it: &str, container: &Container) {
-    let descriptor = container.view_descriptor(component_types!(C0, Option<C1>, C2));
-
-    benchmarks.bench(
-        &format!("iterate 3 components, 1 optional, {has_it}: view.for_each()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                container
-                    .view(&descriptor)
-                    .for_each(|_index, components!(c0, c1, c2)| {
-                        sum += c0.0 + c1.get().map_or(0, |c1| c1.0) + c2.0;
-                    });
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
-        &format!("iterate 3 components, 1 optional, {has_it}: object_type.iter()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for object_type in container.view(&descriptor).object_types() {
-                    for (_index, components!(c0, c1, c2)) in object_type.iter() {
-                        sum += c0.0 + c1.get().map_or(0, |c1| c1.0) + c2.0;
-                    }
-                }
-                black_box(sum);
             })
         },
     );
@@ -557,8 +497,6 @@ fn main() {
     let (bodies, _indices) = bodies();
     iterate(&benchmarks, "1 object type", &bodies);
     iterate(&benchmarks, "2 object types", &bodies_and_markers());
-    iterate_optional(&benchmarks, "stored", &bodies);
-    iterate_optional(&benchmarks, "not stored", &lights());
     iterate_with_index(&benchmarks, &bodies);
     iterate_long_lists(&benchmarks);
     look_up(&benchmarks);

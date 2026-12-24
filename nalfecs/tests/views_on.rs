@@ -1,6 +1,4 @@
-use nalfecs::{
-    Container, Object, ObjectIndex, OptionalComponent, TryViewOnError, component_types, components,
-};
+use nalfecs::{Container, Object, ObjectIndex, TryViewOnError, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -90,27 +88,6 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     let components!(position, health) = view.get(dog).expect("the dog exists");
     assert_eq!((*position, *health), (Position(3), Health(30)));
     assert_eq!(view.len(), 1);
-}
-
-#[test]
-fn a_view_on_an_object_type_accepts_optional_entries_it_lacks() {
-    let container = container();
-    add(&container, enemy(1));
-    add(&container, dog(2));
-    let descriptor = container.view_descriptor(component_types!(Position, Option<Color>));
-
-    container
-        .view_on::<Enemy, _>(&descriptor)
-        .expect("the container stores enemies")
-        .for_each(|_index, components!(_position, color)| {
-            assert!(matches!(color, OptionalComponent::Present(color) if *color == Color(1)));
-        });
-    container
-        .view_on::<Dog, _>(&descriptor)
-        .expect("the container stores dogs")
-        .for_each(|_index, components!(_position, color)| {
-            assert!(matches!(color, OptionalComponent::Absent));
-        });
 }
 
 #[test]

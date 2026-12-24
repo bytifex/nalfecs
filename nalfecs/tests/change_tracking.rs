@@ -1,6 +1,4 @@
-use nalfecs::{
-    Change, Container, Object, ObjectIndex, OptionalComponent, component_types, components,
-};
+use nalfecs::{Change, Container, Object, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -309,30 +307,4 @@ fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
         health_changes(&container, &healths, &[enemy, wolf]),
         [Change::Unchanged, Change::Changed]
     );
-}
-
-#[test]
-fn optional_components_report_their_changes() {
-    let container = container();
-    let enemy = add(&container, enemy(1));
-    let dog = add(&container, Dog { health: Health(2) });
-    let descriptor = container.view_descriptor(component_types!(Option<Position>, Health));
-    let optional_healths = container.view_descriptor(component_types!(Option<Health>));
-
-    let view = container.view(&optional_healths);
-    let change_of = |index: ObjectIndex| {
-        let components!(health) = view.get(index).expect("the object exists");
-        match health {
-            OptionalComponent::Present(health) => Some(health.change()),
-            OptionalComponent::Optional(health) => Some(health.change()),
-            OptionalComponent::Absent => None,
-        }
-    };
-    assert_eq!(change_of(enemy), Some(Change::Changed));
-    assert_eq!(change_of(dog), Some(Change::Untracked));
-
-    // The dog has no position.
-    let view = container.view(&descriptor);
-    let components!(position, _health) = view.get(dog).expect("the dog exists");
-    assert!(matches!(position, OptionalComponent::Absent));
 }

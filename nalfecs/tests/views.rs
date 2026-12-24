@@ -538,13 +538,16 @@ fn component_list_names_the_type_that_component_types_builds() {
 
     type Nothing = ComponentList![];
     type Positions = ComponentList![Position];
-    // With a trailing comma, an optional entry and a type with its own brackets.
-    type Everything = ComponentList![Health, Option<Color>, Option<Vec<Position>>,];
+    // With a trailing comma.
+    type Enemies = ComponentList![Position, Health, Color,];
+    // With an `Option` and a type with its own brackets, which no object type has.
+    type Unstored = ComponentList![Health, Option<Color>, Vec<Position>];
 
     struct Descriptors {
         nothing: ViewDescriptor<Nothing>,
         positions: ViewDescriptor<Positions>,
-        everything: ViewDescriptor<Everything>,
+        enemies: ViewDescriptor<Enemies>,
+        unstored: ViewDescriptor<Unstored>,
     }
 
     let container = container();
@@ -554,16 +557,14 @@ fn component_list_names_the_type_that_component_types_builds() {
     let descriptors = Descriptors {
         nothing: container.view_descriptor(component_types!()),
         positions: container.view_descriptor(component_types!(Position)),
-        everything: container.view_descriptor(component_types!(
-            Health,
-            Option<Color>,
-            Option<Vec<Position>>,
-        )),
+        enemies: container.view_descriptor(component_types!(Position, Health, Color,)),
+        unstored: container.view_descriptor(component_types!(Health, Option<Color>, Vec<Position>)),
     };
 
     assert_eq!(container.view(&descriptors.nothing).len(), 2);
     assert_eq!(container.view(&descriptors.positions).len(), 2);
-    assert_eq!(container.view(&descriptors.everything).len(), 1);
+    assert_eq!(container.view(&descriptors.enemies).len(), 1);
+    assert_eq!(container.view(&descriptors.unstored).len(), 0);
 }
 
 #[test]

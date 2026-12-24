@@ -345,7 +345,7 @@ impl World {
             });
         let optional_colors = self
             .container
-            .view_descriptor(component_types!(Health, core::option::Option<Color>));
+            .view_descriptor(component_types!(Health, Option<Color>));
         self.container.bulk_update_later(
             &optional_colors,
             move |_index, components!(health, mut color)| {
@@ -378,11 +378,9 @@ impl World {
         let enemies_descriptor = self
             .container
             .view_descriptor(component_types!(Id, Health, Color));
-        let players_descriptor = self.container.view_descriptor(component_types!(
-            Id,
-            Health,
-            core::option::Option<Color>
-        ));
+        let players_descriptor =
+            self.container
+                .view_descriptor(component_types!(Id, Health, Option<Color>));
         let dogs_descriptor = self.container.view_descriptor(component_types!(Id, Health));
         let ids_descriptor = self.container.view_descriptor(component_types!(Id));
         let enemies = self
