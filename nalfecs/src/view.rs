@@ -130,8 +130,8 @@ impl<'a, L: ComponentList> View<'a, L> {
 
     /// Iterates over the object types of the view, with the objects of each type.
     ///
-    /// A loop over the objects of one object type is faster than a `for` loop over
-    /// [`iter`](Self::iter), which yields the objects of all object types in one loop.
+    /// [`for_each`](Self::for_each) and the other methods that visit the objects are loops
+    /// over it. It is for what a closure can't do, such as a loop with `break`.
     ///
     /// ```
     /// # use nalfecs::{Container, component_types, components};
@@ -319,27 +319,6 @@ impl<'a, L: ComponentList> View<'a, L> {
 
         true
     }
-
-    /// Iterates over the objects of the view, with their components.
-    ///
-    /// The iterator's methods that visit every object without stopping early (`for_each`,
-    /// `fold`, `sum`, `count`) are faster than a `for` loop over it: they run one loop per
-    /// object type, as a loop over [`object_types`](Self::object_types) does.
-    pub fn iter(&self) -> ViewIter<'_, L> {
-        ViewIter {
-            object_types: self.object_types(),
-            current_part: None,
-        }
-    }
-}
-
-impl<'v, L: ComponentList> IntoIterator for &'v View<'_, L> {
-    type Item = (ObjectIndex, L::Refs<'v>);
-    type IntoIter = ViewIter<'v, L>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
 }
 
 /// One object container of a view, locked for reading.
@@ -428,9 +407,6 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
 
     /// Iterates over the objects, with their components.
     ///
-    /// Inside a loop over [`View::object_types`], this is the fastest `for` loop over the objects of
-    /// a view: [`View::iter`] yields the same objects in one loop, but slower.
-    ///
     /// ```
     /// # use nalfecs::{Container, component_types, components};
     /// # pub struct Position(pub f32);
@@ -494,7 +470,10 @@ pub struct ViewObjectTypeIter<'v, L: ComponentList> {
 impl<'v, L: ComponentList> Iterator for ViewObjectTypeIter<'v, L> {
     type Item = (ObjectIndex, L::Refs<'v>);
 
-    // Always inlined, for the reason given at `ViewIter::next`.
+    // Always inlined: a `next` that is not inlined costs a call per object that returns the
+    // components through memory. The compiler's estimate of its cost grows with the list (70
+    // with 3 components, 195 with 8), and the limit is 325 where a list is iterated in several
+    // loops (rustc 1.100.1).
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let components = self.objects.next()?;
@@ -506,58 +485,5 @@ impl<'v, L: ComponentList> Iterator for ViewObjectTypeIter<'v, L> {
             ObjectIndex::new(source.object_container_index, *index),
             components,
         ))
-    }
-}
-
-/// An iterator over the objects of a [`View`], with their components.
-pub struct ViewIter<'v, L: ComponentList> {
-    object_types: ViewObjectTypes<'v, L>,
-    /// The objects that are left of the object type whose objects are being yielded.
-    current_part: Option<ViewObjectTypeIter<'v, L>>,
-}
-
-impl<'v, L: ComponentList> Iterator for ViewIter<'v, L> {
-    type Item = (ObjectIndex, L::Refs<'v>);
-
-    // Always inlined: left to the compiler's estimate, `next` is not inlined for lists of 4 or
-    // more components that are iterated in several loops, and then every object costs a call
-    // that returns its components through memory (4 to 7 times slower, rustc 1.100.1).
-    #[inline(always)]
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(objects) = &mut self.current_part
-                && let Some(object) = objects.next()
-            {
-                return Some(object);
-            }
-
-            // Without this hint the compiler keeps the loop's values, the caller's included,
-            // on the stack: a load and a store per object (15 to 25% slower, rustc 1.100.1).
-            std::hint::cold_path();
-            self.current_part = Some(self.object_types.next()?.iter());
-        }
-    }
-
-    // One loop per object type, which a loop over `next` can't be. Without it, the methods
-    // built on `fold` (`for_each`, `sum`, `count`) are about 2 times slower (rustc 1.100.1).
-    #[inline]
-    fn fold<B, F>(mut self, init: B, mut f: F) -> B
-    where
-        F: FnMut(B, Self::Item) -> B,
-    {
-        let mut accumulator = init;
-
-        if let Some(objects) = self.current_part.take() {
-            for object in objects {
-                accumulator = f(accumulator, object);
-            }
-        }
-        for object_type in self.object_types {
-            for object in object_type.iter() {
-                accumulator = f(accumulator, object);
-            }
-        }
-
-        accumulator
     }
 }

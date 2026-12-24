@@ -160,35 +160,6 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
     let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
 
     benchmarks.bench(
-        &format!("iterate 3 components, {objects}: view.iter()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for (_index, components!(c0, c1, c2)) in container.view(&descriptor).iter() {
-                    sum += c0.0 + c1.0 + c2.0;
-                }
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
-        &format!("iterate 3 components, {objects}: view.iter().for_each()"),
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                container
-                    .view(&descriptor)
-                    .iter()
-                    .for_each(|(_index, components!(c0, c1, c2))| sum += c0.0 + c1.0 + c2.0);
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
         &format!("iterate 3 components, {objects}: object_type.iter()"),
         OBJECTS,
         || {
@@ -305,21 +276,6 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
     let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
 
     benchmarks.bench(
-        "iterate 3 components and the index: view.iter()",
-        OBJECTS,
-        || {
-            timed(|| {
-                let mut sum = 0;
-                for (index, components!(c0, c1, c2)) in container.view(&descriptor).iter() {
-                    black_box(index);
-                    sum += c0.0 + c1.0 + c2.0;
-                }
-                black_box(sum);
-            })
-        },
-    );
-
-    benchmarks.bench(
         "iterate 3 components and the index: view.for_each()",
         OBJECTS,
         || {
@@ -356,38 +312,24 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
 
 /// Iterates over a list of components of the wide objects in `$container`.
 ///
-/// Each list is iterated by two `iter` loops. With a single loop the compiler inlines the
+/// Each list is iterated by several loops. With a single loop the compiler inlines the
 /// iterator whatever it costs, which hides an iterator that is too costly to inline.
 macro_rules! iterate_wide {
     ($benchmarks:expr, $container:expr, $count:literal, $($component:ident: $type:ident),+) => {{
         let descriptor = $container.view_descriptor(component_types!($($type),+));
 
         $benchmarks.bench(
-            concat!("iterate ", $count, " components: view.iter()"),
+            concat!("iterate ", $count, " components and the index: view.for_each()"),
             OBJECTS,
             || {
                 timed(|| {
                     let mut sum = 0;
-                    for (_index, components!($($component),+)) in $container.view(&descriptor).iter()
-                    {
-                        $(sum += $component.0;)+
-                    }
-                    black_box(sum);
-                })
-            },
-        );
-
-        $benchmarks.bench(
-            concat!("iterate ", $count, " components and the index: view.iter()"),
-            OBJECTS,
-            || {
-                timed(|| {
-                    let mut sum = 0;
-                    for (index, components!($($component),+)) in $container.view(&descriptor).iter()
-                    {
-                        black_box(index);
-                        $(sum += $component.0;)+
-                    }
+                    $container
+                        .view(&descriptor)
+                        .for_each(|index, components!($($component),+)| {
+                            black_box(index);
+                            $(sum += $component.0;)+
+                        });
                     black_box(sum);
                 })
             },
@@ -402,23 +344,6 @@ macro_rules! iterate_wide {
                     $container
                         .view(&descriptor)
                         .for_each(|_index, components!($($component),+)| {
-                            $(sum += $component.0;)+
-                        });
-                    black_box(sum);
-                })
-            },
-        );
-
-        $benchmarks.bench(
-            concat!("iterate ", $count, " components: view.iter().for_each()"),
-            OBJECTS,
-            || {
-                timed(|| {
-                    let mut sum = 0;
-                    $container
-                        .view(&descriptor)
-                        .iter()
-                        .for_each(|(_index, components!($($component),+))| {
                             $(sum += $component.0;)+
                         });
                     black_box(sum);

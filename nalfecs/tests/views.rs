@@ -152,47 +152,6 @@ fn view_without_objects_is_empty() {
     assert!(!view.any(|_index, components!(_health)| true));
 }
 
-#[test]
-fn iterator_methods_visit_the_objects_a_loop_does() {
-    let container = container();
-    for seed in 0..5 {
-        add(&container, enemy(seed));
-        add(&container, dog(seed + 100));
-    }
-
-    let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let view = container.view(&descriptor);
-
-    let mut looped = Vec::new();
-    for (index, components!(position, health)) in view.iter() {
-        looped.push((index, *position, *health));
-    }
-    assert_eq!(looped.len(), 10);
-
-    let mut visited = Vec::new();
-    view.iter()
-        .for_each(|(index, components!(position, health))| {
-            visited.push((index, *position, *health));
-        });
-    assert_eq!(visited, looped);
-    assert_eq!(view.iter().count(), 10);
-
-    // Started in the middle of an object type, and after the last object.
-    for taken in [2, 5, 7, 10] {
-        let mut iter = view.iter();
-        for _ in 0..taken {
-            iter.next();
-        }
-
-        let rest: Vec<_> = iter.fold(Vec::new(), |mut rest, object| {
-            let (index, components!(position, health)) = object;
-            rest.push((index, *position, *health));
-            rest
-        });
-        assert_eq!(rest, looped[taken..]);
-    }
-}
-
 /// A container with five enemies (seeds 0 to 4) and five dogs (seeds 100 to 104). A view
 /// yields the enemies first.
 fn enemies_and_dogs() -> Container {
