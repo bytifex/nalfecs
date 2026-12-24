@@ -11,7 +11,10 @@ fn main() {
         .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
 
+    let mut positions = Vec::new();
     // The view is dropped at the end of this statement, and its locks with it.
-    let components: Vec<_> = container.view(&descriptor).iter().collect();
-    println!("{}", components.len());
+    container
+        .view(&descriptor)
+        .for_each(|_index, nalfecs::components!(position)| positions.push(position));
+    println!("{}", positions.len());
 }

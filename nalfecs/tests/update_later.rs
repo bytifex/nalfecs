@@ -59,13 +59,15 @@ fn an_update_is_applied_after_the_view() {
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    for (_index, components!(position, health)) in container.view(&descriptor).iter() {
-        let amount = position.0;
-        health.update_later(move |health| health.0 += amount);
+    container
+        .view(&descriptor)
+        .for_each(|_index, components!(position, health)| {
+            let amount = position.0;
+            health.update_later(move |health| health.0 += amount);
 
-        // The view still shows the value it locked.
-        assert_eq!(health.0, position.0 * 10);
-    }
+            // The view still shows the value it locked.
+            assert_eq!(health.0, position.0 * 10);
+        });
 
     assert_eq!(
         healths(&container, &enemies),
@@ -188,9 +190,11 @@ fn updates_reach_every_object_type_of_the_view() {
     );
     let descriptor = container.view_descriptor(component_types!(Position));
 
-    for (_index, components!(position)) in container.view(&descriptor).iter() {
-        position.update_later(|position| position.0 = -position.0);
-    }
+    container
+        .view(&descriptor)
+        .for_each(|_index, components!(position)| {
+            position.update_later(|position| position.0 = -position.0);
+        });
 
     let view = container.view(&descriptor);
     let positions =
@@ -207,9 +211,11 @@ fn updates_queued_by_several_threads_are_all_applied() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                for (_index, components!(health)) in container.view(&descriptor).iter() {
-                    health.update_later(|health| health.0 += 1);
-                }
+                container
+                    .view(&descriptor)
+                    .for_each(|_index, components!(health)| {
+                        health.update_later(|health| health.0 += 1);
+                    });
             });
         }
     });

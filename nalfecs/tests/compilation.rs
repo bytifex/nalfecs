@@ -196,10 +196,12 @@ async fn parallel_add_update_remove() {
             let descriptor = container.view_descriptor(component_types!(component::Appearance));
 
             let mut marked = 0;
-            for (_index, components!(appearance)) in container.view(&descriptor).iter() {
-                appearance.update_later(|appearance| appearance.0.push_str(MARKER_TWO));
-                marked += 1;
-            }
+            container
+                .view(&descriptor)
+                .for_each(|_index, components!(appearance)| {
+                    appearance.update_later(|appearance| appearance.0.push_str(MARKER_TWO));
+                    marked += 1;
+                });
             container.apply_pending();
 
             marked
@@ -222,11 +224,11 @@ async fn parallel_add_update_remove() {
     {
         let view = container.view(&descriptor);
         assert_eq!(view.len(), TOTAL_ITEMS);
-        for (_index, components!(label, rigid_body, appearance)) in view.iter() {
+        view.for_each(|_index, components!(label, rigid_body, appearance)| {
             assert!(label.starts_with("rigid_"));
             assert_eq!(rigid_body.0, MARKER_ONE);
             assert_eq!(appearance.0, MARKER_TWO);
-        }
+        });
     }
 
     let remove_tasks: Vec<_> = (0..TASK_COUNT)

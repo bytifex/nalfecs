@@ -67,10 +67,10 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
     let view = container.view_on::<Enemy, _>(&descriptor);
-    let objects: Vec<_> = view
-        .iter()
-        .map(|(index, components!(position, health))| (index, *position, *health))
-        .collect();
+    let mut objects = Vec::new();
+    view.for_each(|index, components!(position, health)| {
+        objects.push((index, *position, *health));
+    });
 
     assert_eq!(
         objects,
@@ -95,13 +95,16 @@ fn a_view_on_an_object_type_accepts_optional_entries_it_lacks() {
     add(&container, dog(2));
     let descriptor = container.view_descriptor(component_types!(Position, Option<Color>));
 
-    for (_index, components!(_position, color)) in container.view_on::<Enemy, _>(&descriptor).iter()
-    {
-        assert!(matches!(color, OptionalComponent::Present(color) if *color == Color(1)));
-    }
-    for (_index, components!(_position, color)) in container.view_on::<Dog, _>(&descriptor).iter() {
-        assert!(matches!(color, OptionalComponent::Absent));
-    }
+    container
+        .view_on::<Enemy, _>(&descriptor)
+        .for_each(|_index, components!(_position, color)| {
+            assert!(matches!(color, OptionalComponent::Present(color) if *color == Color(1)));
+        });
+    container
+        .view_on::<Dog, _>(&descriptor)
+        .for_each(|_index, components!(_position, color)| {
+            assert!(matches!(color, OptionalComponent::Absent));
+        });
 }
 
 #[test]
@@ -113,7 +116,7 @@ fn a_view_on_an_object_type_the_container_does_not_store_is_empty() {
     let view = container.view_on::<Ghost, _>(&descriptor);
 
     assert!(view.is_empty());
-    assert!(view.iter().next().is_none());
+    assert!(!view.any(|_index, components!(_position, _health)| true));
 }
 
 #[test]
@@ -123,9 +126,11 @@ fn updates_can_be_queued_through_a_view_on_an_object_type() {
     let dog = add(&container, dog(2));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    for (_index, components!(health)) in container.view_on::<Dog, _>(&descriptor).iter() {
-        health.update_later(|health| health.0 += 1);
-    }
+    container
+        .view_on::<Dog, _>(&descriptor)
+        .for_each(|_index, components!(health)| {
+            health.update_later(|health| health.0 += 1);
+        });
 
     let view = container.view(&descriptor);
     let health_of = |index| view.get(index).map(|components!(health)| *health);

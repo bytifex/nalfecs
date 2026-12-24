@@ -40,11 +40,10 @@ fn container() -> Container {
 /// The sizes of all asteroids, sorted.
 fn sizes(container: &Container) -> Vec<i32> {
     let descriptor = container.view_descriptor(component_types!(Size));
-    let mut sizes: Vec<i32> = container
+    let mut sizes = Vec::new();
+    container
         .view(&descriptor)
-        .iter()
-        .map(|(_index, components!(size))| size.0)
-        .collect();
+        .for_each(|_index, components!(size)| sizes.push(size.0));
     sizes.sort_unstable();
 
     sizes
@@ -140,11 +139,13 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
     let descriptor = container.view_descriptor(component_types!(Size));
 
     // Each asteroid gets a copy.
-    for (_index, components!(size)) in container.view(&descriptor).iter() {
-        container
-            .try_add_later(Asteroid { size: *size })
-            .expect("the container stores asteroids");
-    }
+    container
+        .view(&descriptor)
+        .for_each(|_index, components!(size)| {
+            container
+                .try_add_later(Asteroid { size: *size })
+                .expect("the container stores asteroids");
+        });
     assert_eq!(sizes(&container), [1, 1, 4, 4]);
 
     // Each large asteroid splits in two: it shrinks, and a new one of its type is queued while

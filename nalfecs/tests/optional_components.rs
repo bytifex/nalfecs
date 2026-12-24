@@ -104,14 +104,17 @@ fn an_optional_entry_covers_object_types_with_the_component_with_its_option_and_
         .view_descriptor(component_types!(Position, Option<Color>));
 
     let mut seen = Vec::new();
-    for (index, components!(position, color)) in objects.container.view(&descriptor).iter() {
-        let kind = match color {
-            OptionalComponent::Present(color) => format!("present {:?}", *color),
-            OptionalComponent::Optional(color) => format!("optional {:?}", *color),
-            OptionalComponent::Absent => "absent".to_string(),
-        };
-        seen.push((index, *position, kind, color.get().copied()));
-    }
+    objects
+        .container
+        .view(&descriptor)
+        .for_each(|index, components!(position, color)| {
+            let kind = match color {
+                OptionalComponent::Present(color) => format!("present {:?}", *color),
+                OptionalComponent::Optional(color) => format!("optional {:?}", *color),
+                OptionalComponent::Absent => "absent".to_string(),
+            };
+            seen.push((index, *position, kind, color.get().copied()));
+        });
 
     assert_eq!(
         seen,
@@ -183,19 +186,24 @@ fn an_optional_component_can_be_updated_later() {
         .container
         .view_descriptor(component_types!(Option<Color>));
 
-    for (_index, components!(color)) in objects.container.view(&descriptor).iter() {
-        match color {
-            OptionalComponent::Present(color) => color.update_later(|color| *color = Color::Green),
-            // The field itself, so that a colour can be given and taken away.
-            OptionalComponent::Optional(color) => color.update_later(|color| {
-                *color = match color {
-                    Some(_) => None,
-                    None => Some(Color::Red),
+    objects
+        .container
+        .view(&descriptor)
+        .for_each(|_index, components!(color)| {
+            match color {
+                OptionalComponent::Present(color) => {
+                    color.update_later(|color| *color = Color::Green)
                 }
-            }),
-            OptionalComponent::Absent => {}
-        }
-    }
+                // The field itself, so that a colour can be given and taken away.
+                OptionalComponent::Optional(color) => color.update_later(|color| {
+                    *color = match color {
+                        Some(_) => None,
+                        None => Some(Color::Red),
+                    }
+                }),
+                OptionalComponent::Absent => {}
+            }
+        });
 
     assert_eq!(
         colors(

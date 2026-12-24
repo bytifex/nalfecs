@@ -90,14 +90,12 @@ fn views_allocate_nothing() {
     let allocations = allocations(|| {
         let view = container.view(&positions);
         let mut sum = 0;
-        for (_index, components!(position)) in view.iter() {
+        view.for_each(|_index, components!(position)| {
             // A view inside a view.
             let nested = container.view(&healths);
-            for (_index, components!(health, _position)) in nested.iter() {
-                sum += health.0;
-            }
+            nested.for_each(|_index, components!(health, _position)| sum += health.0);
             sum += position.0;
-        }
+        });
         for enemy in &enemies {
             if let Some(components!(position)) = view.get(*enemy) {
                 sum += position.0;
@@ -117,9 +115,11 @@ fn queued_operations_allocate_at_most_once_each() {
     // 100 updates, 100 removals and 1 bulk update, and then 100 enemies in place of the
     // removed ones.
     let mut queue_and_apply = || {
-        for (_index, components!(health)) in container.view(&healths).iter() {
-            health.update_later(|health| health.0 += 1);
-        }
+        container
+            .view(&healths)
+            .for_each(|_index, components!(health)| {
+                health.update_later(|health| health.0 += 1);
+            });
         for enemy in enemies.drain(..) {
             container.remove_later(enemy);
         }

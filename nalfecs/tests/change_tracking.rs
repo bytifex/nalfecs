@@ -104,10 +104,10 @@ fn a_new_object_counts_as_changed_once() {
     container.apply_pending();
 
     let view = container.view(&healths);
-    let changes: Vec<_> = view
-        .iter()
-        .map(|(index, components!(health))| (index == first, index == second, health.change()))
-        .collect();
+    let mut changes = Vec::new();
+    view.for_each(|index, components!(health)| {
+        changes.push((index == first, index == second, health.change()));
+    });
     assert_eq!(
         changes,
         [
@@ -205,11 +205,12 @@ fn possibly_changed_filters_the_objects_to_handle() {
     });
 
     let view = container.view(&descriptor);
-    let to_handle: Vec<ObjectIndex> = view
-        .iter()
-        .filter(|(_index, components!(health))| health.change().possibly_changed())
-        .map(|(index, _components)| index)
-        .collect();
+    let mut to_handle = Vec::new();
+    view.for_each(|index, components!(health)| {
+        if health.change().possibly_changed() {
+            to_handle.push(index);
+        }
+    });
 
     // The enemy that changed, and the dog, whose health is not tracked.
     assert_eq!(to_handle, [enemies[1], dog]);

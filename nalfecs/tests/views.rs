@@ -73,9 +73,11 @@ fn view_covers_the_object_types_with_every_component() {
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
     let mut objects = Vec::new();
-    for (index, components!(position, health)) in container.view(&descriptor).iter() {
-        objects.push((index, *position, *health));
-    }
+    container
+        .view(&descriptor)
+        .for_each(|index, components!(position, health)| {
+            objects.push((index, *position, *health));
+        });
 
     assert_eq!(
         objects,
@@ -96,9 +98,9 @@ fn components_come_in_the_order_of_the_list() {
     let view = container.view(&descriptor);
 
     let mut objects = Vec::new();
-    for (_index, components!(health, color, position)) in &view {
+    view.for_each(|_index, components!(health, color, position)| {
         objects.push((*health, *color, *position));
-    }
+    });
 
     assert_eq!(objects, [(Health(10), Color(1), Position(1))]);
 }
@@ -111,9 +113,11 @@ fn a_component_type_can_be_listed_twice() {
     let descriptor = container.view_descriptor(component_types!(Position, Health, Position));
 
     let mut objects = Vec::new();
-    for (_index, components!(first, health, second)) in container.view(&descriptor).iter() {
-        objects.push((*first, *health, *second));
-    }
+    container
+        .view(&descriptor)
+        .for_each(|_index, components!(first, health, second)| {
+            objects.push((*first, *health, *second));
+        });
 
     assert_eq!(objects, [(Position(2), Health(20), Position(2))]);
 }
@@ -128,7 +132,8 @@ fn the_empty_list_covers_every_object() {
     let descriptor = container.view_descriptor(component_types!());
     let view = container.view(&descriptor);
 
-    let indices: Vec<ObjectIndex> = view.iter().map(|(index, components!())| index).collect();
+    let mut indices = Vec::new();
+    view.for_each(|index, components!()| indices.push(index));
     assert_eq!(indices, [enemy, dog, rock]);
     assert_eq!(view.len(), 3);
     assert!(!view.is_empty());
@@ -144,7 +149,7 @@ fn view_without_objects_is_empty() {
 
     assert_eq!(view.len(), 0);
     assert!(view.is_empty());
-    assert!(view.iter().next().is_none());
+    assert!(!view.any(|_index, components!(_health)| true));
 }
 
 #[test]
@@ -455,13 +460,13 @@ fn an_object_types_iter_yields_the_objects_of_that_type() {
         object_counts.push(object_type.iter().count());
     }
 
-    let yielded: Vec<_> = view
-        .iter()
-        .map(|(index, components!(position, health))| (index, *position, *health))
-        .collect();
+    let mut visited = Vec::new();
+    view.for_each(|index, components!(position, health)| {
+        visited.push((index, *position, *health));
+    });
 
     assert_eq!(object_counts, [5, 5]);
-    assert_eq!(nested, yielded);
+    assert_eq!(nested, visited);
 }
 
 #[test]
@@ -614,13 +619,17 @@ fn views_can_be_nested_on_one_thread() {
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let mut pairs = 0;
-    for (_index, components!(position)) in container.view(&positions).iter() {
-        for (_other, components!(_health, other_position)) in container.view(&healths).iter() {
-            if *position == *other_position {
-                pairs += 1;
-            }
-        }
-    }
+    container
+        .view(&positions)
+        .for_each(|_index, components!(position)| {
+            container
+                .view(&healths)
+                .for_each(|_other, components!(_health, other_position)| {
+                    if *position == *other_position {
+                        pairs += 1;
+                    }
+                });
+        });
 
     // Each of the 6 objects meets the enemy and the dog with its position.
     assert_eq!(pairs, 12);
@@ -640,10 +649,7 @@ fn views_read_from_several_threads_at_once() {
             scope.spawn(|| {
                 // The first view stays locked while the other threads lock theirs.
                 let view = container.view(&descriptor);
-                let sum: i32 = view
-                    .iter()
-                    .map(|(_index, components!(position))| position.0)
-                    .sum();
+                let sum: i32 = view.sum(|_index, components!(position)| position.0);
                 assert_eq!(sum, (0..100).sum::<i32>());
             });
         }

@@ -520,9 +520,11 @@ fn write(benchmarks: &Benchmarks) {
         OBJECTS,
         || {
             timed(|| {
-                for (_index, components!(c1)) in container.view(&descriptor).iter() {
-                    c1.update_later(|c1| c1.0 += 1);
-                }
+                container
+                    .view(&descriptor)
+                    .for_each(|_index, components!(c1)| {
+                        c1.update_later(|c1| c1.0 += 1);
+                    });
                 container.apply_pending();
             })
         },

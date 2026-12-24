@@ -304,19 +304,21 @@ impl World {
         self.model.apply_queued();
         let descriptor = self.container.view_descriptor(component_types!(Id, Health));
 
-        for (index, components!(id, health)) in self.container.view(&descriptor).iter() {
-            if self.rng.random_bool(0.3) {
-                let delta = self.rng.random_range(-5..=5);
-                health.update_later(move |health| health.0 += delta);
-                self.model
-                    .queued
-                    .push(ModelOperation::UpdateHealth { id: id.0, delta });
-            }
-            if self.rng.random_bool(0.05) {
-                self.container.remove_later(index);
-                self.model.queued.push(ModelOperation::Remove(Some(id.0)));
-            }
-        }
+        self.container
+            .view(&descriptor)
+            .for_each(|index, components!(id, health)| {
+                if self.rng.random_bool(0.3) {
+                    let delta = self.rng.random_range(-5..=5);
+                    health.update_later(move |health| health.0 += delta);
+                    self.model
+                        .queued
+                        .push(ModelOperation::UpdateHealth { id: id.0, delta });
+                }
+                if self.rng.random_bool(0.05) {
+                    self.container.remove_later(index);
+                    self.model.queued.push(ModelOperation::Remove(Some(id.0)));
+                }
+            });
 
         // The view has ended.
         self.model.apply_queued();
@@ -367,7 +369,7 @@ impl World {
         let view = self.container.view(&descriptor);
 
         let mut seen = BTreeSet::new();
-        for (index, components!(id, health, color)) in view.iter() {
+        view.for_each(|index, components!(id, health, color)| {
             let object = self.model.objects.get_mut(&id.0).unwrap_or_else(|| {
                 panic!("the container shows object {}, the model has none", id.0)
             });
@@ -392,7 +394,7 @@ impl World {
                 .get(index)
                 .expect("an object that is shown can be looked up");
             assert_eq!(*same_id, *id);
-        }
+        });
         assert_eq!(seen.len(), self.model.objects.len());
         assert_eq!(view.len(), self.model.objects.len());
 
@@ -421,17 +423,19 @@ impl World {
     fn check_changes(&mut self) {
         self.model.apply_queued();
 
-        for (_index, components!(id, health)) in self.container.view(&self.tracked_healths).iter() {
-            let object = &self.model.objects[&id.0];
-            let expected = if !object.tracks_health() {
-                Change::Untracked
-            } else if self.model.changed_health.contains(&id.0) {
-                Change::Changed
-            } else {
-                Change::Unchanged
-            };
-            assert_eq!(health.change(), expected, "the health of object {}", id.0);
-        }
+        self.container
+            .view(&self.tracked_healths)
+            .for_each(|_index, components!(id, health)| {
+                let object = &self.model.objects[&id.0];
+                let expected = if !object.tracks_health() {
+                    Change::Untracked
+                } else if self.model.changed_health.contains(&id.0) {
+                    Change::Changed
+                } else {
+                    Change::Unchanged
+                };
+                assert_eq!(health.change(), expected, "the health of object {}", id.0);
+            });
 
         self.model.changed_health.clear();
     }

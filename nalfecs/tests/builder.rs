@@ -39,11 +39,10 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         .expect("the container stores rocks");
 
     let descriptor = container.view_descriptor(component_types!(Position));
-    let positions: Vec<_> = container
+    let mut positions = Vec::new();
+    container
         .view(&descriptor)
-        .iter()
-        .map(|(index, components!(position))| (index, *position))
-        .collect();
+        .for_each(|index, components!(position)| positions.push((index, *position)));
     assert_eq!(positions, [(enemy, Position(1)), (rock, Position(2))]);
 }
 

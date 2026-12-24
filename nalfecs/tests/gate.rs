@@ -53,10 +53,7 @@ fn apply_pending_gets_in_while_views_overlap() {
                     let _outer = container.view(&descriptor);
                     for _ in 0..4 {
                         let nested = container.view(&descriptor);
-                        let sum: i32 = nested
-                            .iter()
-                            .map(|(_index, components!(position))| position.0)
-                            .sum();
+                        let sum: i32 = nested.sum(|_index, components!(position)| position.0);
                         black_box(sum);
                     }
                 }
