@@ -298,7 +298,9 @@ fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
     let healths = container.view_descriptor(component_types!(Health));
 
     {
-        let view = container.view_on::<Enemy, _>(&healths);
+        let view = container
+            .view_on::<Enemy, _>(&healths)
+            .expect("the container stores enemies");
         let components!(health) = view.get(enemy).expect("the enemy exists");
         assert_eq!(health.change(), Change::Changed);
     }

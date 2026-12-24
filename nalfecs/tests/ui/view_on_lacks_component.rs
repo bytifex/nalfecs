@@ -13,6 +13,6 @@ fn main() {
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position, Health));
 
     // A rock has no health.
-    let view = container.view_on::<Rock, _>(&descriptor);
+    let view = container.view_on::<Rock, _>(&descriptor).unwrap();
     println!("{}", view.len());
 }

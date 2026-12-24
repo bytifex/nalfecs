@@ -24,6 +24,7 @@ mod unknown_object_type;
 mod update_component;
 mod view;
 mod view_descriptor;
+mod view_on_error;
 mod would_block;
 
 pub use change::Change;
@@ -44,6 +45,7 @@ pub use optional_component::{OptionalComponent, OptionalComponentMut, OptionalCo
 pub use unknown_object_type::UnknownObjectType;
 pub use view::{View, ViewObjectType, ViewObjectTypeIter, ViewObjectTypes};
 pub use view_descriptor::ViewDescriptor;
+pub use view_on_error::{ObjectTypeNotStored, TryViewOnError};
 pub use would_block::WouldBlock;
 
 pub use bytifex_utils;

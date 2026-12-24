@@ -1,5 +1,5 @@
 use nalfecs::{
-    Container, Object, ObjectIndex, OptionalComponent, WouldBlock, component_types, components,
+    Container, Object, ObjectIndex, OptionalComponent, TryViewOnError, component_types, components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,7 +66,9 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     let dog = add(&container, dog(3));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let view = container.view_on::<Enemy, _>(&descriptor);
+    let view = container
+        .view_on::<Enemy, _>(&descriptor)
+        .expect("the container stores enemies");
     let mut objects = Vec::new();
     view.for_each(|index, components!(position, health)| {
         objects.push((index, *position, *health));
@@ -82,7 +84,9 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     assert_eq!(view.len(), 2);
     assert!(view.get(dog).is_none());
 
-    let view = container.view_on::<Dog, _>(&descriptor);
+    let view = container
+        .view_on::<Dog, _>(&descriptor)
+        .expect("the container stores dogs");
     let components!(position, health) = view.get(dog).expect("the dog exists");
     assert_eq!((*position, *health), (Position(3), Health(30)));
     assert_eq!(view.len(), 1);
@@ -97,26 +101,42 @@ fn a_view_on_an_object_type_accepts_optional_entries_it_lacks() {
 
     container
         .view_on::<Enemy, _>(&descriptor)
+        .expect("the container stores enemies")
         .for_each(|_index, components!(_position, color)| {
             assert!(matches!(color, OptionalComponent::Present(color) if *color == Color(1)));
         });
     container
         .view_on::<Dog, _>(&descriptor)
+        .expect("the container stores dogs")
         .for_each(|_index, components!(_position, color)| {
             assert!(matches!(color, OptionalComponent::Absent));
         });
 }
 
 #[test]
-fn a_view_on_an_object_type_the_container_does_not_store_is_empty() {
+fn a_view_on_an_object_type_the_container_does_not_store_fails() {
     let container = container();
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let view = container.view_on::<Ghost, _>(&descriptor);
+    let Err(error) = container.view_on::<Ghost, _>(&descriptor) else {
+        panic!("the container stores no ghosts");
+    };
+    assert!(error.object_type().ends_with("Ghost"));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the container stores no objects of type `{}`",
+            std::any::type_name::<Ghost>()
+        )
+    );
 
-    assert!(view.is_empty());
-    assert!(!view.any(|_index, components!(_position, _health)| true));
+    // Without waiting too, and before any lock is asked for.
+    let Err(try_error) = container.try_view_on::<Ghost, _>(&descriptor) else {
+        panic!("the container stores no ghosts");
+    };
+    assert_eq!(try_error, TryViewOnError::ObjectTypeNotStored(error));
+    assert_eq!(try_error.to_string(), error.to_string());
 }
 
 #[test]
@@ -128,6 +148,7 @@ fn updates_can_be_queued_through_a_view_on_an_object_type() {
 
     container
         .view_on::<Dog, _>(&descriptor)
+        .expect("the container stores dogs")
         .for_each(|_index, components!(health)| {
             health.update_later(|health| health.0 += 1);
         });
@@ -167,7 +188,7 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
 
         assert!(matches!(
             container.try_view_on::<Enemy, _>(&descriptor),
-            Err(WouldBlock)
+            Err(TryViewOnError::WouldBlock)
         ));
         let dogs = container
             .try_view_on::<Dog, _>(&descriptor)

@@ -410,11 +410,17 @@ impl World {
                 .count()
         };
         assert_eq!(
-            self.container.view_on::<Enemy, _>(&descriptor).len(),
+            self.container
+                .view_on::<Enemy, _>(&descriptor)
+                .expect("the container stores enemies")
+                .len(),
             count_of(Kind::Enemy)
         );
         assert_eq!(
-            self.container.view_on::<Rock, _>(&descriptor).len(),
+            self.container
+                .view_on::<Rock, _>(&descriptor)
+                .expect("the container stores rocks")
+                .len(),
             count_of(Kind::Rock)
         );
     }

@@ -6,7 +6,8 @@ use std::{
 
 use crate::{
     ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainerIndex,
-    ObjectIndex, UnknownObjectType, View, ViewDescriptor, WouldBlock,
+    ObjectIndex, ObjectTypeNotStored, TryViewOnError, UnknownObjectType, View, ViewDescriptor,
+    WouldBlock,
     add_object::AddObject,
     bulk_update::BulkUpdate,
     gate::Gate,
@@ -104,8 +105,8 @@ impl Container {
 
     /// Like [`view`](Self::view), but only of the objects of type `T`.
     ///
-    /// It compiles only if `T` has every component that the list requires. The view is empty
-    /// if the container wasn't built to store objects of type `T`.
+    /// It compiles only if `T` has every component that the list requires. It fails if the
+    /// container wasn't built to store objects of type `T`.
     ///
     /// # Panics
     ///
@@ -114,19 +115,20 @@ impl Container {
     pub fn view_on<'a, T: Object, L: Covers<T>>(
         &'a self,
         descriptor: &'a ViewDescriptor<L>,
-    ) -> View<'a, L> {
+    ) -> Result<View<'a, L>, ObjectTypeNotStored> {
         match self.lock_view_on::<T, L>(descriptor, WhenLocked::Wait) {
-            Ok(view) => view,
-            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+            Ok(view) => Ok(view),
+            Err(TryViewOnError::ObjectTypeNotStored(error)) => Err(error),
+            Err(TryViewOnError::WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
         }
     }
 
-    /// Like [`view_on`](Self::view_on), but fails instead of waiting for a lock.
+    /// Like [`view_on`](Self::view_on), but also fails instead of waiting for a lock.
     #[track_caller]
     pub fn try_view_on<'a, T: Object, L: Covers<T>>(
         &'a self,
         descriptor: &'a ViewDescriptor<L>,
-    ) -> Result<View<'a, L>, WouldBlock> {
+    ) -> Result<View<'a, L>, TryViewOnError> {
         self.lock_view_on::<T, L>(descriptor, WhenLocked::GiveUp)
     }
 
@@ -144,16 +146,22 @@ impl Container {
         &'a self,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
-    ) -> Result<View<'a, L>, WouldBlock> {
-        let object_container_index = self
-            .object_container_of::<T>()
-            .map(|(object_container_index, _object_container)| object_container_index);
+    ) -> Result<View<'a, L>, TryViewOnError> {
+        // Checked first, so that a descriptor of another container panics for every `T`.
+        self.assert_created(descriptor);
+        let Some((object_container_index, _object_container)) = self.object_container_of::<T>()
+        else {
+            return Err(TryViewOnError::ObjectTypeNotStored(
+                ObjectTypeNotStored::of::<T>(),
+            ));
+        };
         let parts = descriptor
             .parts
             .iter()
-            .filter(|part| Some(part.object_container_index) == object_container_index);
+            .filter(|part| part.object_container_index == object_container_index);
 
         self.lock_view_parts(descriptor, parts, when_locked)
+            .map_err(|WouldBlock| TryViewOnError::WouldBlock)
     }
 
     /// Locks `parts`, which are parts of `descriptor`.
@@ -164,12 +172,20 @@ impl Container {
         parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, WouldBlock> {
+        self.assert_created(descriptor);
+
+        View::lock(&self.shared, parts, when_locked)
+    }
+
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container.
+    #[track_caller]
+    fn assert_created<L>(&self, descriptor: &ViewDescriptor<L>) {
         assert!(
             Arc::ptr_eq(&self.shared, &descriptor.container),
             "the view descriptor was created by another container"
         );
-
-        View::lock(&self.shared, parts, when_locked)
     }
 
     /// Stores `object` and returns its index. It waits until no view of the object's type is
