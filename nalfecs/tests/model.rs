@@ -6,8 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nalfecs::{
-    Change, ComponentList, Container, ObjectIndex, OptionalComponent, ViewDescriptor,
-    component_types, components,
+    Change, ComponentList, Container, ObjectIndex, ViewDescriptor, component_types, components,
 };
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
@@ -57,7 +56,8 @@ enum Kind {
     Rock,
 }
 
-/// What the colour entry of a view says about an object.
+/// The colour of an object, as its type stores it: enemies have a colour, players have an
+/// optional one, and the others have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelColor {
     Present(u8),
@@ -331,26 +331,36 @@ impl World {
             delta: self.rng.random_range(1..4),
             color: self.rng.random_range(0..=255),
         };
-        let descriptor = self
+        // The colours first, each way of storing one in its own bulk update: they go by the
+        // health that the last bulk update changes. Reading the health must not count as a
+        // change.
+        let colors = self
             .container
-            .view_descriptor(component_types!(Health, Option<Color>));
-
-        self.container.bulk_update_later(
-            &descriptor,
-            move |_index, components!(mut health, color)| {
-                // Reading must not count as a change.
-                if !rule.applies_to(health.0) {
-                    return;
+            .view_descriptor(component_types!(Health, Color));
+        self.container
+            .bulk_update_later(&colors, move |_index, components!(health, mut color)| {
+                if rule.applies_to(health.0) {
+                    color.set(Color(rule.color));
                 }
-
-                health.0 += rule.delta;
-                match color {
-                    OptionalComponent::Present(mut color) => color.set(Color(rule.color)),
-                    OptionalComponent::Optional(mut color) => color.set(Some(Color(rule.color))),
-                    OptionalComponent::Absent => {}
+            });
+        let optional_colors = self
+            .container
+            .view_descriptor(component_types!(Health, core::option::Option<Color>));
+        self.container.bulk_update_later(
+            &optional_colors,
+            move |_index, components!(health, mut color)| {
+                if rule.applies_to(health.0) {
+                    color.set(Some(Color(rule.color)));
                 }
             },
         );
+        let healths = self.container.view_descriptor(component_types!(Health));
+        self.container
+            .bulk_update_later(&healths, move |_index, components!(mut health)| {
+                if rule.applies_to(health.0) {
+                    health.0 += rule.delta;
+                }
+            });
         self.model.queued.push(ModelOperation::Bulk(rule));
     }
 
@@ -363,43 +373,91 @@ impl World {
     /// objects that were added later.
     fn check_objects(&mut self) {
         self.model.apply_queued();
-        let descriptor =
-            self.container
-                .view_descriptor(component_types!(Id, Option<Health>, Option<Color>));
-        let view = self.container.view(&descriptor);
 
+        // One view per object type, each with every component that the type has.
+        let enemies_descriptor = self
+            .container
+            .view_descriptor(component_types!(Id, Health, Color));
+        let players_descriptor = self.container.view_descriptor(component_types!(
+            Id,
+            Health,
+            core::option::Option<Color>
+        ));
+        let dogs_descriptor = self.container.view_descriptor(component_types!(Id, Health));
+        let ids_descriptor = self.container.view_descriptor(component_types!(Id));
+        let enemies = self
+            .container
+            .view_on::<Enemy, _>(&enemies_descriptor)
+            .expect("the container stores enemies");
+        let players = self
+            .container
+            .view_on::<Player, _>(&players_descriptor)
+            .expect("the container stores players");
+        let dogs = self
+            .container
+            .view_on::<Dog, _>(&dogs_descriptor)
+            .expect("the container stores dogs");
+        let rocks = self
+            .container
+            .view_on::<Rock, _>(&ids_descriptor)
+            .expect("the container stores rocks");
+
+        let objects = &mut self.model.objects;
         let mut seen = BTreeSet::new();
-        view.for_each(|index, components!(id, health, color)| {
-            let object = self.model.objects.get_mut(&id.0).unwrap_or_else(|| {
+        let mut check = |index: ObjectIndex, id: Id, health: Option<i64>, color: ModelColor| {
+            let object = objects.get_mut(&id.0).unwrap_or_else(|| {
                 panic!("the container shows object {}, the model has none", id.0)
             });
             assert!(seen.insert(id.0), "object {} is shown twice", id.0);
 
-            assert_eq!(health.get().map(|health| health.0), object.health);
-            let shown_color = match color {
-                OptionalComponent::Present(color) => ModelColor::Present(color.0),
-                OptionalComponent::Optional(color) => {
-                    ModelColor::Optional(color.map(|color| color.0))
-                }
-                OptionalComponent::Absent => ModelColor::Absent,
-            };
-            assert_eq!(shown_color, object.color);
+            assert_eq!(health, object.health);
+            assert_eq!(color, object.color);
 
             if let Some(known_index) = object.index {
                 assert_eq!(index, known_index, "object {} changed its index", id.0);
             }
             object.index = Some(index);
+        };
+        enemies.for_each(|index, components!(id, health, color)| {
+            check(index, *id, Some(health.0), ModelColor::Present(color.0));
 
-            let components!(same_id, _health, _color) = view
+            let components!(same_id, _health, _color) = enemies
+                .get(index)
+                .expect("an object that is shown can be looked up");
+            assert_eq!(*same_id, *id);
+        });
+        players.for_each(|index, components!(id, health, color)| {
+            let color = ModelColor::Optional(color.map(|color| color.0));
+            check(index, *id, Some(health.0), color);
+
+            let components!(same_id, _health, _color) = players
+                .get(index)
+                .expect("an object that is shown can be looked up");
+            assert_eq!(*same_id, *id);
+        });
+        dogs.for_each(|index, components!(id, health)| {
+            check(index, *id, Some(health.0), ModelColor::Absent);
+
+            let components!(same_id, _health) = dogs
+                .get(index)
+                .expect("an object that is shown can be looked up");
+            assert_eq!(*same_id, *id);
+        });
+        rocks.for_each(|index, components!(id)| {
+            check(index, *id, None, ModelColor::Absent);
+
+            let components!(same_id) = rocks
                 .get(index)
                 .expect("an object that is shown can be looked up");
             assert_eq!(*same_id, *id);
         });
         assert_eq!(seen.len(), self.model.objects.len());
-        assert_eq!(view.len(), self.model.objects.len());
 
+        // Every object has an id.
+        let everything = self.container.view(&ids_descriptor);
+        assert_eq!(everything.len(), self.model.objects.len());
         for stale_index in &self.model.stale_indices {
-            assert!(view.get(*stale_index).is_none());
+            assert!(everything.get(*stale_index).is_none());
         }
 
         let count_of = |kind| {
@@ -409,20 +467,10 @@ impl World {
                 .filter(|object| object.kind == kind)
                 .count()
         };
-        assert_eq!(
-            self.container
-                .view_on::<Enemy, _>(&descriptor)
-                .expect("the container stores enemies")
-                .len(),
-            count_of(Kind::Enemy)
-        );
-        assert_eq!(
-            self.container
-                .view_on::<Rock, _>(&descriptor)
-                .expect("the container stores rocks")
-                .len(),
-            count_of(Kind::Rock)
-        );
+        assert_eq!(enemies.len(), count_of(Kind::Enemy));
+        assert_eq!(players.len(), count_of(Kind::Player));
+        assert_eq!(dogs.len(), count_of(Kind::Dog));
+        assert_eq!(rocks.len(), count_of(Kind::Rock));
     }
 
     /// Compares the changes of healths that the tracking descriptor reports with the model.
