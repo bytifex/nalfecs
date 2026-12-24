@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{iter::Sum, marker::PhantomData};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
@@ -156,6 +156,168 @@ impl<'a, L: ComponentList> View<'a, L> {
             parts: self.parts.iter(),
             _component_list: PhantomData,
         }
+    }
+
+    /// Calls `f` for each object of the view, with the object's index and components.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// view.for_each(|_index, components!(position, velocity)| {
+    ///     let moved = position.0 + velocity.0;
+    ///     position.update_later(move |position| position.0 = moved);
+    /// });
+    /// ```
+    pub fn for_each<'v>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>)) {
+        for object_type in self.object_types() {
+            for (index, components) in object_type.iter() {
+                f(index, components);
+            }
+        }
+    }
+
+    /// Calls `f` for each object of the view, with what it returned for the object before
+    /// and the object's index and components. `f` gets `init` for the first object.
+    ///
+    /// Returns what `f` returned for the last object, or `init` if the view has no objects.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// let fastest = view.fold(0.0, |fastest: f32, _index, components!(_position, velocity)| {
+    ///     fastest.max(velocity.0)
+    /// });
+    /// # assert_eq!(fastest, 2.0);
+    /// ```
+    pub fn fold<'v, B>(
+        &'v self,
+        init: B,
+        mut f: impl FnMut(B, ObjectIndex, L::Refs<'v>) -> B,
+    ) -> B {
+        let mut accumulator = init;
+        for object_type in self.object_types() {
+            for (index, components) in object_type.iter() {
+                accumulator = f(accumulator, index, components);
+            }
+        }
+
+        accumulator
+    }
+
+    /// The sum of what `f` returns for the objects of the view.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// let sum: f32 = view.sum(|_index, components!(position, velocity)| position.0 * velocity.0);
+    /// # assert_eq!(sum, 2.0);
+    /// ```
+    pub fn sum<'v, S, T>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>) -> T) -> S
+    where
+        S: Sum<T>,
+    {
+        self.object_types()
+            .flat_map(|object_type| object_type.iter())
+            .map(|(index, components)| f(index, components))
+            .sum()
+    }
+
+    /// The number of objects of the view that `predicate` returns `true` for.
+    ///
+    /// [`len`](Self::len) is the number of all objects.
+    pub fn count<'v>(
+        &'v self,
+        mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool,
+    ) -> usize {
+        self.fold(0, |count, index, components| {
+            count + usize::from(predicate(index, components))
+        })
+    }
+
+    /// The first object of the view that `predicate` returns `true` for, with its components.
+    ///
+    /// The objects after it are not visited.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Velocity(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position, velocity: Velocity }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
+    /// let view = container.view(&descriptor);
+    /// let moving = view.find(|_index, components!(_position, velocity)| velocity.0 != 0.0);
+    /// # assert!(moving.is_some());
+    /// if let Some((_index, components!(position, _velocity))) = moving {
+    ///     println!("the first moving object is at {}", position.0);
+    /// }
+    /// ```
+    pub fn find<'v>(
+        &'v self,
+        mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool,
+    ) -> Option<(ObjectIndex, L::Refs<'v>)> {
+        for object_type in self.object_types() {
+            for (index, components) in object_type.iter() {
+                if predicate(index, components) {
+                    return Some((index, components));
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Whether `predicate` returns `true` for an object of the view.
+    ///
+    /// The objects after the first such object are not visited.
+    pub fn any<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
+        for object_type in self.object_types() {
+            for (index, components) in object_type.iter() {
+                if predicate(index, components) {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Whether `predicate` returns `true` for every object of the view.
+    ///
+    /// The objects after the first one that it returns `false` for are not visited.
+    pub fn all<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
+        for object_type in self.object_types() {
+            for (index, components) in object_type.iter() {
+                if !predicate(index, components) {
+                    return false;
+                }
+            }
+        }
+
+        true
     }
 
     /// Iterates over the objects of the view, with their components.

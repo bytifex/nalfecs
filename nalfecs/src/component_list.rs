@@ -67,7 +67,7 @@ pub struct Optional<C> {
 /// One entry of a [`ComponentList`]: [`Required`] or [`Optional`].
 pub trait ComponentListItem: sealed::SealedItem + 'static {
     /// The component of one object for reading.
-    type Ref<'v>;
+    type Ref<'v>: Copy;
 
     /// The component of one object for writing.
     type Mut<'m>;
@@ -447,7 +447,7 @@ impl<C: 'static> ComponentListItem for Optional<C> {
 /// [`Muts`](Self::Muts).
 pub trait ComponentList: sealed::Sealed + 'static {
     /// The components of one object for reading, nested like the list.
-    type Refs<'v>;
+    type Refs<'v>: Copy;
 
     /// The components of one object for writing, nested like the list.
     type Muts<'m>;

@@ -203,6 +203,101 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
             })
         },
     );
+
+    benchmarks.bench(
+        &format!("iterate 3 components, {objects}: view.for_each()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                container
+                    .view(&descriptor)
+                    .for_each(|_index, components!(c0, c1, c2)| sum += c0.0 + c1.0 + c2.0);
+                black_box(sum);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        &format!("iterate 3 components, {objects}: view.fold()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let sum = container
+                    .view(&descriptor)
+                    .fold(0, |sum, _index, components!(c0, c1, c2)| {
+                        sum + c0.0 + c1.0 + c2.0
+                    });
+                black_box(sum);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        &format!("iterate 3 components, {objects}: view.sum()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let sum: u64 = container
+                    .view(&descriptor)
+                    .sum(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0);
+                black_box(sum);
+            })
+        },
+    );
+
+    // The searches look for an object that isn't there, so they visit every object.
+    benchmarks.bench(
+        &format!("search 3 components, {objects}: view.count()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let count = container
+                    .view(&descriptor)
+                    .count(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
+                black_box(count);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        &format!("search 3 components, {objects}: view.any()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let any = container
+                    .view(&descriptor)
+                    .any(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
+                black_box(any);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        &format!("search 3 components, {objects}: view.all()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let all = container
+                    .view(&descriptor)
+                    .all(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 != u64::MAX);
+                black_box(all);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        &format!("search 3 components, {objects}: view.find()"),
+        OBJECTS,
+        || {
+            timed(|| {
+                let view = container.view(&descriptor);
+                let found =
+                    view.find(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
+                black_box(found.is_some());
+            })
+        },
+    );
 }
 
 /// Like `iterate`, but the loop also uses each object's index.
@@ -219,6 +314,23 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
                     black_box(index);
                     sum += c0.0 + c1.0 + c2.0;
                 }
+                black_box(sum);
+            })
+        },
+    );
+
+    benchmarks.bench(
+        "iterate 3 components and the index: view.for_each()",
+        OBJECTS,
+        || {
+            timed(|| {
+                let mut sum = 0;
+                container
+                    .view(&descriptor)
+                    .for_each(|index, components!(c0, c1, c2)| {
+                        black_box(index);
+                        sum += c0.0 + c1.0 + c2.0;
+                    });
                 black_box(sum);
             })
         },
@@ -276,6 +388,22 @@ macro_rules! iterate_wide {
                         black_box(index);
                         $(sum += $component.0;)+
                     }
+                    black_box(sum);
+                })
+            },
+        );
+
+        $benchmarks.bench(
+            concat!("iterate ", $count, " components: view.for_each()"),
+            OBJECTS,
+            || {
+                timed(|| {
+                    let mut sum = 0;
+                    $container
+                        .view(&descriptor)
+                        .for_each(|_index, components!($($component),+)| {
+                            $(sum += $component.0;)+
+                        });
                     black_box(sum);
                 })
             },

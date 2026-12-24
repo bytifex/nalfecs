@@ -188,6 +188,192 @@ fn iterator_methods_visit_the_objects_a_loop_does() {
     }
 }
 
+/// A container with five enemies (seeds 0 to 4) and five dogs (seeds 100 to 104). A view
+/// yields the enemies first.
+fn enemies_and_dogs() -> Container {
+    let container = container();
+    for seed in 0..5 {
+        add(&container, enemy(seed));
+        add(&container, dog(seed + 100));
+    }
+
+    container
+}
+
+#[test]
+fn for_each_visits_the_objects_of_every_object_type() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut nested = Vec::new();
+    for object_type in view.object_types() {
+        for (index, components!(position, health)) in object_type.iter() {
+            nested.push((index, *position, *health));
+        }
+    }
+
+    let mut visited = Vec::new();
+    view.for_each(|index, components!(position, health)| {
+        visited.push((index, *position, *health));
+    });
+
+    assert_eq!(visited.len(), 10);
+    assert_eq!(visited, nested);
+}
+
+#[test]
+fn components_from_for_each_can_be_kept_as_long_as_the_view() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    let mut kept = Vec::new();
+    view.for_each(|_index, components!(position)| kept.push(position));
+    let positions: Vec<i32> = kept.iter().map(|position| position.0).collect();
+
+    assert_eq!(positions, [0, 1, 2, 3, 4, 100, 101, 102, 103, 104]);
+}
+
+#[test]
+fn fold_hands_on_what_the_closure_returned() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    let positions = view.fold(
+        Vec::new(),
+        |mut positions, _index, components!(position)| {
+            positions.push(position.0);
+            positions
+        },
+    );
+
+    assert_eq!(positions, [0, 1, 2, 3, 4, 100, 101, 102, 103, 104]);
+}
+
+#[test]
+fn sum_adds_up_a_value_of_each_object() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let healths: i32 = view.sum(|_index, components!(_position, health)| health.0);
+    let positions: i64 = view.sum(|_index, components!(position, _health)| i64::from(position.0));
+
+    assert_eq!(healths, 100 + 5100);
+    assert_eq!(positions, 10 + 510);
+}
+
+#[test]
+fn count_counts_the_objects_that_match() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    assert_eq!(
+        view.count(|_index, components!(position)| position.0 >= 3),
+        7
+    );
+    assert_eq!(
+        view.count(|_index, components!(_position)| true),
+        view.len()
+    );
+    assert_eq!(view.count(|_index, components!(_position)| false), 0);
+}
+
+#[test]
+fn find_returns_the_first_match_and_visits_nothing_after_it() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut visited = 0;
+    let found = view.find(|_index, components!(position, _health)| {
+        visited += 1;
+        position.0 >= 2
+    });
+    let (index, components!(position, health)) = found.expect("an enemy matches");
+    let components!(position_by_index, _health) = view.get(index).expect("the object is alive");
+
+    assert_eq!((*position, *health), (Position(2), Health(20)));
+    assert_eq!(*position_by_index, Position(2));
+    assert_eq!(visited, 3);
+
+    let mut visited = 0;
+    let found = view.find(|_index, components!(position, _health)| {
+        visited += 1;
+        position.0 < 0
+    });
+
+    assert!(found.is_none());
+    assert_eq!(visited, 10);
+}
+
+#[test]
+fn any_and_all_stop_at_the_object_that_decides() {
+    let container = enemies_and_dogs();
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let view = container.view(&descriptor);
+
+    let mut visited = 0;
+    assert!(view.any(|_index, components!(position)| {
+        visited += 1;
+        position.0 == 1
+    }));
+    assert_eq!(visited, 2);
+
+    let mut visited = 0;
+    assert!(!view.any(|_index, components!(position)| {
+        visited += 1;
+        position.0 < 0
+    }));
+    assert_eq!(visited, 10);
+
+    // The first dog is the sixth object.
+    let mut visited = 0;
+    assert!(!view.all(|_index, components!(position)| {
+        visited += 1;
+        position.0 < 100
+    }));
+    assert_eq!(visited, 6);
+
+    let mut visited = 0;
+    assert!(view.all(|_index, components!(position)| {
+        visited += 1;
+        position.0 >= 0
+    }));
+    assert_eq!(visited, 10);
+}
+
+#[test]
+fn the_methods_of_a_view_without_objects() {
+    let container = container();
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+
+    let mut visited = 0;
+    view.for_each(|_index, components!(_position, _health)| visited += 1);
+    let sum: i32 = view.sum(|_index, components!(_position, health)| health.0);
+
+    assert_eq!(visited, 0);
+    assert_eq!(
+        view.fold(7, |_last, _index, components!(_position, _health)| 0),
+        7
+    );
+    assert_eq!(sum, 0);
+    assert_eq!(
+        view.count(|_index, components!(_position, _health)| true),
+        0
+    );
+    assert!(
+        view.find(|_index, components!(_position, _health)| true)
+            .is_none()
+    );
+    assert!(!view.any(|_index, components!(_position, _health)| true));
+    assert!(view.all(|_index, components!(_position, _health)| false));
+}
+
 #[test]
 fn object_types_yield_their_own_objects() {
     let container = container();
