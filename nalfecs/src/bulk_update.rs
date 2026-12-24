@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
-    ComponentList, ObjectContainerIndex, ObjectIndex, component_list::ComponentLocation,
+    ComponentContainerId, ComponentList, ObjectContainerIndex, ObjectIndex,
     object_container::ErasedObjects, pending::PendingOperation, tick::Tick,
     view_descriptor::ViewDescriptorPart,
 };
@@ -19,9 +19,9 @@ pub(crate) struct BulkUpdate<L, F> {
 /// Where one object container stores the components of the list.
 struct BulkUpdatePart {
     object_container_index: ObjectContainerIndex,
-    /// Where the component of each entry of the list is stored, in list order. No two of them
-    /// are in the same component container: they are all written at the same time.
-    component_locations: SboVec<ComponentLocation, 8>,
+    /// The id of the component container of each entry of the list, in list order. No two of
+    /// them are the same: the components are all written at the same time.
+    component_container_ids: SboVec<ComponentContainerId, 8>,
 }
 
 impl<L, F> BulkUpdate<L, F> {
@@ -35,11 +35,7 @@ impl<L, F> BulkUpdate<L, F> {
         let parts = parts
             .iter()
             .map(|part| {
-                let ids: SboVec<_, 8> = part
-                    .component_locations
-                    .iter()
-                    .filter_map(|location| location.component_container_id())
-                    .collect();
+                let ids = &part.component_container_ids;
                 assert!(
                     ids.iter()
                         .enumerate()
@@ -49,7 +45,7 @@ impl<L, F> BulkUpdate<L, F> {
 
                 BulkUpdatePart {
                     object_container_index: part.object_container_index,
-                    component_locations: part.component_locations.clone(),
+                    component_container_ids: ids.clone(),
                 }
             })
             .collect();
@@ -79,15 +75,11 @@ where
         let part = &self.parts[n];
         let (indices, mut all_component_containers) = objects.split_mut();
 
-        // No two locations name the same component container, so each one is taken once.
-        let mut component_containers = part.component_locations.iter().map(|location| {
-            let component_container = location.component_container_id().and_then(|id| {
-                all_component_containers
-                    .get_mut(usize::from(id))
-                    .and_then(Option::take)
-            });
-
-            (*location, component_container)
+        // No two ids are the same, so each component container is taken once.
+        let mut component_containers = part.component_container_ids.iter().map(|id| {
+            all_component_containers
+                .get_mut(usize::from(*id))
+                .and_then(Option::take)
         });
         let Some(mut slices) = L::slices_mut(&mut component_containers) else {
             return;

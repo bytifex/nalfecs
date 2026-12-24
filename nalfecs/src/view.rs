@@ -353,13 +353,11 @@ impl<'a> ViewPart<'a> {
     ///
     /// If the part was not locked for the component list `L`.
     fn components<L: ComponentList>(&self) -> ViewObjectType<'_, L> {
-        let mut component_containers = self.descriptor.component_locations.iter().map(|location| {
-            let component_container = location
-                .component_container_id()
-                .and_then(|id| self.source.objects.component_container(id));
-
-            (*location, component_container)
-        });
+        let mut component_containers = self
+            .descriptor
+            .component_container_ids
+            .iter()
+            .map(|id| (*id, self.source.objects.component_container(*id)));
 
         ViewObjectType {
             source: &self.source,

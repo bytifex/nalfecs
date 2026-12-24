@@ -9,8 +9,8 @@ use std::{
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
-    ComponentList, ObjectContainerIndex, component_list::ComponentLocation,
-    container::ContainerShared, object_container::ObjectContainer, tick::Tick,
+    ComponentContainerId, ComponentList, ObjectContainerIndex, container::ContainerShared,
+    object_container::ObjectContainer, tick::Tick,
 };
 
 /// The object containers of a `Container` that the list `L` covers, and where they store its
@@ -62,8 +62,8 @@ impl<L> Clone for ViewDescriptor<L> {
 /// Where one object container stores the components of a list.
 pub(crate) struct ViewDescriptorPart {
     pub(crate) object_container_index: ObjectContainerIndex,
-    /// Where the component of each entry of the list is stored, in list order.
-    pub(crate) component_locations: SboVec<ComponentLocation, 8>,
+    /// The id of the component container of each entry of the list, in list order.
+    pub(crate) component_container_ids: SboVec<ComponentContainerId, 8>,
     /// The tick of the latest round of changes that the last view of this part could see.
     last_visit: AtomicU64,
 }
@@ -72,7 +72,7 @@ impl Clone for ViewDescriptorPart {
     fn clone(&self) -> Self {
         Self {
             object_container_index: self.object_container_index,
-            component_locations: self.component_locations.clone(),
+            component_container_ids: self.component_container_ids.clone(),
             last_visit: AtomicU64::new(self.last_visit.load(Ordering::Relaxed)),
         }
     }
@@ -84,15 +84,15 @@ impl ViewDescriptorPart {
         object_container_index: ObjectContainerIndex,
         object_container: &dyn ObjectContainer,
     ) -> Option<Self> {
-        let mut component_locations = SboVec::new();
-        L::locate(
+        let mut component_container_ids = SboVec::new();
+        L::component_container_ids(
             &mut |component_type| object_container.component_container_id(component_type),
-            &mut component_locations,
+            &mut component_container_ids,
         )?;
 
         Some(Self {
             object_container_index,
-            component_locations,
+            component_container_ids,
             last_visit: AtomicU64::new(0),
         })
     }

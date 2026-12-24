@@ -31,22 +31,6 @@ impl<L> Default for ComponentTypes<L> {
     }
 }
 
-/// Where an object container stores one component of a list.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComponentLocation {
-    /// In the component container with this id, which holds the component type itself.
-    Stored(ComponentContainerId),
-}
-
-impl ComponentLocation {
-    pub(crate) fn component_container_id(self) -> Option<ComponentContainerId> {
-        match self {
-            Self::Stored(id) => Some(id),
-        }
-    }
-}
-
 /// A component type `C` in a list: only object types that have a `C` are covered.
 pub struct Required<C> {
     _component: PhantomData<fn() -> C>,
@@ -68,19 +52,19 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     #[doc(hidden)]
     type SliceMut<'m>;
 
-    /// Where an object container stores the component, or `None` if the entry doesn't cover
-    /// the object container. `component_container_id` returns the id of the object
-    /// container's component container of a type, if it has one.
+    /// The id of the component container that an object container stores the component in,
+    /// or `None` if the entry doesn't cover the object container. `id_of` returns the id of
+    /// the object container's component container of a type, if it has one.
     #[doc(hidden)]
-    fn locate(
-        component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
-    ) -> Option<ComponentLocation>;
+    fn component_container_id(
+        id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
+    ) -> Option<ComponentContainerId>;
 
-    /// `component_container` is the component container at `location`, if there is one.
-    /// Returns `None` if it doesn't fit `location`.
+    /// `component_container` is the component container with the id `id`, if there is one.
+    /// Returns `None` if it doesn't store the component.
     #[doc(hidden)]
     fn slice<'v>(
-        location: ComponentLocation,
+        id: ComponentContainerId,
         component_container: Option<&'v dyn Any>,
     ) -> Option<Self::Slice<'v>>;
 
@@ -116,13 +100,10 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         source: &'v ComponentSource<'v>,
     ) -> Self::Ref<'v>;
 
-    /// `component_container` is the component container at `location`, if there is one.
-    /// Returns `None` if it doesn't fit `location`.
+    /// `component_container` is the component container of the component, if there is one.
+    /// Returns `None` if it doesn't store the component.
     #[doc(hidden)]
-    fn slice_mut<'m>(
-        location: ComponentLocation,
-        component_container: Option<&'m mut dyn Any>,
-    ) -> Option<Self::SliceMut<'m>>;
+    fn slice_mut<'m>(component_container: Option<&'m mut dyn Any>) -> Option<Self::SliceMut<'m>>;
 
     /// The component at `position`, or `None` if the slice is shorter than that. What is
     /// written through it counts as changed at `tick`.
@@ -140,20 +121,16 @@ impl<C: 'static> ComponentListItem for Required<C> {
     type Slice<'v> = ComponentSlice<'v, C>;
     type SliceMut<'m> = ComponentSliceMut<'m, C>;
 
-    fn locate(
-        component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
-    ) -> Option<ComponentLocation> {
-        Some(ComponentLocation::Stored(component_container_id(
-            TypeId::of::<C>(),
-        )?))
+    fn component_container_id(
+        id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
+    ) -> Option<ComponentContainerId> {
+        id_of(TypeId::of::<C>())
     }
 
     fn slice<'v>(
-        location: ComponentLocation,
+        id: ComponentContainerId,
         component_container: Option<&'v dyn Any>,
     ) -> Option<Self::Slice<'v>> {
-        let ComponentLocation::Stored(id) = location;
-
         ComponentSlice::of(component_container?, id)
     }
 
@@ -184,10 +161,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
         slice.component_ref(component, position, source)
     }
 
-    fn slice_mut<'m>(
-        _location: ComponentLocation,
-        component_container: Option<&'m mut dyn Any>,
-    ) -> Option<Self::SliceMut<'m>> {
+    fn slice_mut<'m>(component_container: Option<&'m mut dyn Any>) -> Option<Self::SliceMut<'m>> {
         ComponentSliceMut::of(component_container?)
     }
 
@@ -316,22 +290,22 @@ pub trait ComponentList: sealed::Sealed + 'static {
     #[doc(hidden)]
     type SlicesMut<'m>;
 
-    /// Appends to `locations` where an object container stores each component of the list, in
-    /// list order. Returns `None` if the list doesn't cover the object container.
-    /// `component_container_id` returns the id of the object container's component container
-    /// of a type, if it has one.
+    /// Appends to `ids` the id of the component container that an object container stores
+    /// each component of the list in, in list order. Returns `None` if the list doesn't cover
+    /// the object container. `id_of` returns the id of the object container's component
+    /// container of a type, if it has one.
     #[doc(hidden)]
-    fn locate(
-        component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
-        locations: &mut SboVec<ComponentLocation, 8>,
+    fn component_container_ids(
+        id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
+        ids: &mut SboVec<ComponentContainerId, 8>,
     ) -> Option<()>;
 
-    /// Takes one location per entry from `component_containers`, in list order, each with
-    /// the component container at that location, if there is one. Returns `None` if a
-    /// component container doesn't fit its location.
+    /// Takes one item per entry from `component_containers`, in list order: the id of the
+    /// entry's component container, and that component container, if there is one. Returns
+    /// `None` if a component container doesn't store its entry's component.
     #[doc(hidden)]
     fn slices<'v>(
-        component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'v dyn Any>)>,
+        component_containers: &mut impl Iterator<Item = (ComponentContainerId, Option<&'v dyn Any>)>,
     ) -> Option<Self::Slices<'v>>;
 
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
@@ -374,10 +348,10 @@ pub trait ComponentList: sealed::Sealed + 'static {
         source: &'v ComponentSource<'v>,
     ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>);
 
-    /// Like [`slices`](Self::slices), for writing.
+    /// Like [`slices`](Self::slices), for writing, and without the ids.
     #[doc(hidden)]
     fn slices_mut<'m>(
-        component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'m mut dyn Any>)>,
+        component_containers: &mut impl Iterator<Item = Option<&'m mut dyn Any>>,
     ) -> Option<Self::SlicesMut<'m>>;
 
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
@@ -396,15 +370,15 @@ impl ComponentList for () {
     type Slices<'v> = ();
     type SlicesMut<'m> = ();
 
-    fn locate(
-        _component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
-        _locations: &mut SboVec<ComponentLocation, 8>,
+    fn component_container_ids(
+        _id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
+        _ids: &mut SboVec<ComponentContainerId, 8>,
     ) -> Option<()> {
         Some(())
     }
 
     fn slices<'v>(
-        _component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'v dyn Any>)>,
+        _component_containers: &mut impl Iterator<Item = (ComponentContainerId, Option<&'v dyn Any>)>,
     ) -> Option<Self::Slices<'v>> {
         Some(())
     }
@@ -444,7 +418,7 @@ impl ComponentList for () {
     }
 
     fn slices_mut<'m>(
-        _component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'m mut dyn Any>)>,
+        _component_containers: &mut impl Iterator<Item = Option<&'m mut dyn Any>>,
     ) -> Option<Self::SlicesMut<'m>> {
         Some(())
     }
@@ -465,21 +439,21 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     type Slices<'v> = (Head::Slice<'v>, Tail::Slices<'v>);
     type SlicesMut<'m> = (Head::SliceMut<'m>, Tail::SlicesMut<'m>);
 
-    fn locate(
-        component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
-        locations: &mut SboVec<ComponentLocation, 8>,
+    fn component_container_ids(
+        id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
+        ids: &mut SboVec<ComponentContainerId, 8>,
     ) -> Option<()> {
-        locations.push(Head::locate(component_container_id)?);
-        Tail::locate(component_container_id, locations)
+        ids.push(Head::component_container_id(id_of)?);
+        Tail::component_container_ids(id_of, ids)
     }
 
     fn slices<'v>(
-        component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'v dyn Any>)>,
+        component_containers: &mut impl Iterator<Item = (ComponentContainerId, Option<&'v dyn Any>)>,
     ) -> Option<Self::Slices<'v>> {
-        let (location, component_container) = component_containers.next()?;
+        let (id, component_container) = component_containers.next()?;
 
         Some((
-            Head::slice(location, component_container)?,
+            Head::slice(id, component_container)?,
             Tail::slices(component_containers)?,
         ))
     }
@@ -526,12 +500,12 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     }
 
     fn slices_mut<'m>(
-        component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'m mut dyn Any>)>,
+        component_containers: &mut impl Iterator<Item = Option<&'m mut dyn Any>>,
     ) -> Option<Self::SlicesMut<'m>> {
-        let (location, component_container) = component_containers.next()?;
+        let component_container = component_containers.next()?;
 
         Some((
-            Head::slice_mut(location, component_container)?,
+            Head::slice_mut(component_container)?,
             Tail::slices_mut(component_containers)?,
         ))
     }
