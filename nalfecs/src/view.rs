@@ -1,12 +1,12 @@
-use std::{iter::Sum, marker::PhantomData};
+use std::{convert::Infallible, iter::Sum, marker::PhantomData, ops::ControlFlow};
 
 use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
     ComponentList, ObjectIndex, ObjectIndexInObjectContainer, WouldBlock,
-    component_ref::ComponentSource, container::ContainerShared, lock_scope::ViewScope,
-    object_container::ObjectContainer, view_descriptor::ViewDescriptorPart,
+    component_list::ObjectsVisitor, component_ref::ComponentSource, container::ContainerShared,
+    lock_scope::ViewScope, object_container::ObjectContainer, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -176,11 +176,10 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// });
     /// ```
     pub fn for_each<'v>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>)) {
-        for object_type in self.object_types() {
-            for (index, components) in object_type.iter() {
-                f(index, components);
-            }
-        }
+        let ControlFlow::Continue(()) = self.try_fold((), move |(), index, components| {
+            f(index, components);
+            ControlFlow::<Infallible>::Continue(())
+        });
     }
 
     /// Calls `f` for each object of the view, with what it returned for the object before
@@ -208,12 +207,10 @@ impl<'a, L: ComponentList> View<'a, L> {
         init: B,
         mut f: impl FnMut(B, ObjectIndex, L::Refs<'v>) -> B,
     ) -> B {
-        let mut accumulator = init;
-        for object_type in self.object_types() {
-            for (index, components) in object_type.iter() {
-                accumulator = f(accumulator, index, components);
-            }
-        }
+        let ControlFlow::Continue(accumulator) =
+            self.try_fold(init, move |accumulator, index, components| {
+                ControlFlow::<Infallible, B>::Continue(f(accumulator, index, components))
+            });
 
         accumulator
     }
@@ -233,13 +230,24 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// let sum: f32 = view.sum(|_index, components!(position, velocity)| position.0 * velocity.0);
     /// # assert_eq!(sum, 2.0);
     /// ```
-    pub fn sum<'v, S, T>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>) -> T) -> S
+    pub fn sum<'v, S, T>(&'v self, f: impl FnMut(ObjectIndex, L::Refs<'v>) -> T) -> S
     where
-        S: Sum<T>,
+        S: Sum<T> + Sum<S>,
     {
+        // The sum of each object type's objects, and then the sum of those. `f` goes into
+        // each loop and comes back, for the reason given at `try_fold`.
+        let mut f = Some(f);
         self.object_types()
-            .flat_map(|object_type| object_type.iter())
-            .map(|(index, components)| f(index, components))
+            .map(|object_type| {
+                let (sum, returned) = object_type.visit(SumOf {
+                    f: f.take()
+                        .expect("the closure came back from the loop before"),
+                    _sum: PhantomData::<fn() -> S>,
+                });
+                f = Some(returned);
+
+                sum
+            })
             .sum()
     }
 
@@ -279,45 +287,181 @@ impl<'a, L: ComponentList> View<'a, L> {
         &'v self,
         mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool,
     ) -> Option<(ObjectIndex, L::Refs<'v>)> {
-        for object_type in self.object_types() {
-            for (index, components) in object_type.iter() {
-                if predicate(index, components) {
-                    return Some((index, components));
-                }
+        self.search(move |index, components| {
+            if predicate(index, components) {
+                ControlFlow::Break((index, components))
+            } else {
+                ControlFlow::Continue(())
             }
-        }
-
-        None
+        })
+        .break_value()
     }
 
     /// Whether `predicate` returns `true` for an object of the view.
     ///
     /// The objects after the first such object are not visited.
     pub fn any<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
-        for object_type in self.object_types() {
-            for (index, components) in object_type.iter() {
-                if predicate(index, components) {
-                    return true;
-                }
+        self.search(move |index, components| {
+            if predicate(index, components) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
             }
-        }
-
-        false
+        })
+        .is_break()
     }
 
     /// Whether `predicate` returns `true` for every object of the view.
     ///
     /// The objects after the first one that it returns `false` for are not visited.
     pub fn all<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
+        self.search(move |index, components| {
+            if predicate(index, components) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })
+        .is_continue()
+    }
+
+    /// Calls `f` for each object of the view, with what it returned for the object before
+    /// (`init` for the first object), until it returns `Break`.
+    ///
+    /// One loop per object type, and each loop reads the components without a check per
+    /// object: see [`ViewObjectType::visit`].
+    ///
+    /// `f` goes into each loop by value and comes back. Behind a reference, the compiler
+    /// can't tell what `f` writes from the components that the loop reads, and a loop over 5
+    /// or more components is then not vectorised (rustc 1.100.1).
+    fn try_fold<'v, B, R, F>(&'v self, init: B, mut f: F) -> ControlFlow<R, B>
+    where
+        F: FnMut(B, ObjectIndex, L::Refs<'v>) -> ControlFlow<R, B>,
+    {
+        let mut accumulator = init;
+        for object_type in self.object_types() {
+            let (flow, returned) = object_type.visit(TryFold { accumulator, f });
+            f = returned;
+            accumulator = flow?;
+        }
+
+        ControlFlow::Continue(accumulator)
+    }
+
+    /// Calls `f` for each object of the view, until it returns `Break`.
+    ///
+    /// A loop that can stop early is 7% slower in the way of [`try_fold`](Self::try_fold)
+    /// than over [`ViewObjectType::iter`]. A list with an optional entry gains more than that
+    /// from reading it without a check; other lists gain nothing, so they get the loop over
+    /// the iterator (rustc 1.100.1).
+    fn search<'v, R>(
+        &'v self,
+        mut f: impl FnMut(ObjectIndex, L::Refs<'v>) -> ControlFlow<R>,
+    ) -> ControlFlow<R> {
+        if L::HAS_OPTIONAL {
+            return self.try_fold((), move |(), index, components| f(index, components));
+        }
+
         for object_type in self.object_types() {
             for (index, components) in object_type.iter() {
-                if !predicate(index, components) {
-                    return false;
-                }
+                f(index, components)?;
             }
         }
 
-        true
+        ControlFlow::Continue(())
+    }
+}
+
+/// Folds the objects of one object type, until the closure returns `Break`, and hands the
+/// closure back.
+struct TryFold<B, F> {
+    accumulator: B,
+    f: F,
+}
+
+impl<B, R, Refs, F> ObjectsVisitor<(ObjectIndex, Refs)> for TryFold<B, F>
+where
+    F: FnMut(B, ObjectIndex, Refs) -> ControlFlow<R, B>,
+{
+    type Output = (ControlFlow<R, B>, F);
+
+    fn visit<I: Iterator>(
+        self,
+        objects: I,
+        object: impl Fn(I::Item) -> (ObjectIndex, Refs),
+    ) -> Self::Output {
+        let Self {
+            mut accumulator,
+            mut f,
+        } = self;
+        for item in objects {
+            let (index, components) = object(item);
+            accumulator = match f(accumulator, index, components) {
+                ControlFlow::Continue(accumulator) => accumulator,
+                ControlFlow::Break(result) => return (ControlFlow::Break(result), f),
+            };
+        }
+
+        (ControlFlow::Continue(accumulator), f)
+    }
+}
+
+/// Sums up what the closure returns for the objects of one object type, and hands the closure
+/// back.
+struct SumOf<F, S> {
+    f: F,
+    _sum: PhantomData<fn() -> S>,
+}
+
+impl<S, T, Refs, F> ObjectsVisitor<(ObjectIndex, Refs)> for SumOf<F, S>
+where
+    F: FnMut(ObjectIndex, Refs) -> T,
+    S: Sum<T>,
+{
+    type Output = (S, F);
+
+    fn visit<I: Iterator>(
+        self,
+        objects: I,
+        object: impl Fn(I::Item) -> (ObjectIndex, Refs),
+    ) -> Self::Output {
+        let mut f = self.f;
+        let sum = objects
+            .map(|item| {
+                let (index, components) = object(item);
+                f(index, components)
+            })
+            .sum();
+
+        (sum, f)
+    }
+}
+
+/// Hands on the objects of one object type with their indices in the container.
+struct WithObjectIndices<V> {
+    object_container_index: crate::ObjectContainerIndex,
+    visitor: V,
+}
+
+impl<'v, Refs, V> ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, Refs)>
+    for WithObjectIndices<V>
+where
+    V: ObjectsVisitor<(ObjectIndex, Refs)>,
+{
+    type Output = V::Output;
+
+    fn visit<I: Iterator>(
+        self,
+        objects: I,
+        object: impl Fn(I::Item) -> (usize, &'v ObjectIndexInObjectContainer, Refs),
+    ) -> Self::Output {
+        let object_container_index = self.object_container_index;
+
+        self.visitor.visit(objects, move |item| {
+            let (_position, index, components) = object(item);
+
+            (ObjectIndex::new(object_container_index, *index), components)
+        })
     }
 }
 
@@ -403,6 +547,27 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// The components of the object at `position`, or `None` if there are fewer objects.
     fn get(&self, position: usize) -> Option<L::Refs<'v>> {
         L::refs(self.slices, position, self.source)
+    }
+
+    /// Calls `visitor` with an iterator over the objects, with their components.
+    ///
+    /// Unlike [`iter`](Self::iter), whose type is the same for every object type, this
+    /// iterator's type depends on how the object type stores the optional entries of the
+    /// list. A loop over it finds that out once and not for every object, which makes it 2
+    /// times faster where the object type has the component (rustc 1.100.1).
+    fn visit<V>(&self, visitor: V) -> V::Output
+    where
+        V: ObjectsVisitor<(ObjectIndex, L::Refs<'v>)>,
+    {
+        L::visit_objects(
+            self.slices,
+            self.indices,
+            self.source,
+            WithObjectIndices {
+                object_container_index: self.source.object_container_index,
+                visitor,
+            },
+        )
     }
 
     /// Iterates over the objects, with their components.

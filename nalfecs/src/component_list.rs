@@ -80,6 +80,10 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     #[doc(hidden)]
     type SliceMut<'m>;
 
+    /// Whether the entry is optional, and so stored in a way that depends on the object type.
+    #[doc(hidden)]
+    const OPTIONAL: bool;
+
     /// Where an object container stores the component, or `None` if the entry doesn't cover
     /// the object container. `component_container_id` returns the id of the object
     /// container's component container of a type, if it has one.
@@ -128,6 +132,20 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         source: &'v ComponentSource<'v>,
     ) -> Self::Ref<'v>;
 
+    /// Calls `visitor` with an iterator over `slice`, of the type that fits how the object
+    /// type stores the component. `source` is the object container the slice comes from.
+    ///
+    /// Unlike [`iter`](Self::iter), which has one type for every object type, this decides
+    /// once per object type what an optional entry is, and not once per object.
+    #[doc(hidden)]
+    fn visit_slice<'v, V>(
+        slice: Self::Slice<'v>,
+        source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: SliceVisitor<Self::Ref<'v>>;
+
     /// `component_container` is the component container at `location`, if there is one.
     /// Returns `None` if it doesn't fit `location`.
     #[doc(hidden)]
@@ -151,6 +169,8 @@ impl<C: 'static> ComponentListItem for Required<C> {
     type Mut<'m> = ComponentMut<'m, C>;
     type Slice<'v> = ComponentSlice<'v, C>;
     type SliceMut<'m> = ComponentSliceMut<'m, C>;
+
+    const OPTIONAL: bool = false;
 
     fn locate(
         component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
@@ -196,6 +216,19 @@ impl<C: 'static> ComponentListItem for Required<C> {
         source: &'v ComponentSource<'v>,
     ) -> Self::Ref<'v> {
         slice.component_ref(component, position, source)
+    }
+
+    fn visit_slice<'v, V>(
+        slice: Self::Slice<'v>,
+        source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: SliceVisitor<Self::Ref<'v>>,
+    {
+        visitor.visit(slice.components.iter(), move |component, position| {
+            slice.component_ref(component, position, source)
+        })
     }
 
     fn slice_mut<'m>(
@@ -326,6 +359,8 @@ impl<C: 'static> ComponentListItem for Optional<C> {
     type Slice<'v> = OptionalComponentSlice<'v, C>;
     type SliceMut<'m> = OptionalSliceMut<'m, C>;
 
+    const OPTIONAL: bool = true;
+
     fn locate(
         component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
     ) -> Option<ComponentLocation> {
@@ -405,6 +440,32 @@ impl<C: 'static> ComponentListItem for Optional<C> {
         }
     }
 
+    fn visit_slice<'v, V>(
+        slice: Self::Slice<'v>,
+        source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: SliceVisitor<Self::Ref<'v>>,
+    {
+        match slice {
+            OptionalComponent::Present(slice) => {
+                visitor.visit(slice.components.iter(), move |component, position| {
+                    OptionalComponent::Present(slice.component_ref(component, position, source))
+                })
+            }
+            OptionalComponent::Optional(slice) => {
+                visitor.visit(slice.components.iter(), move |component, position| {
+                    OptionalComponent::Optional(slice.component_ref(component, position, source))
+                })
+            }
+            // A range that never ends before the other slices do.
+            OptionalComponent::Absent => {
+                visitor.visit(0..usize::MAX, |_, _| OptionalComponent::Absent)
+            }
+        }
+    }
+
     fn slice_mut<'m>(
         location: ComponentLocation,
         component_container: Option<&'m mut dyn Any>,
@@ -459,6 +520,10 @@ pub trait ComponentList: sealed::Sealed + 'static {
     /// Like [`Slices`](Self::Slices), for writing.
     #[doc(hidden)]
     type SlicesMut<'m>;
+
+    /// Whether the list has an optional entry.
+    #[doc(hidden)]
+    const HAS_OPTIONAL: bool;
 
     /// Appends to `locations` where an object container stores each component of the list, in
     /// list order. Returns `None` if the list doesn't cover the object container.
@@ -518,6 +583,22 @@ pub trait ComponentList: sealed::Sealed + 'static {
         source: &'v ComponentSource<'v>,
     ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>);
 
+    /// Calls `visitor` with an iterator over the objects whose components are in `slices`:
+    /// their positions, their indices from `indices`, and their components. `source` is the
+    /// object container the slices come from.
+    ///
+    /// The iterator's type depends on how the object type stores the optional entries of the
+    /// list, which [`iter`](Self::iter) has to find out for every object.
+    #[doc(hidden)]
+    fn visit_objects<'v, V>(
+        slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>)>;
+
     /// Like [`slices`](Self::slices), for writing.
     #[doc(hidden)]
     fn slices_mut<'m>(
@@ -539,6 +620,8 @@ impl ComponentList for () {
     type Muts<'m> = ();
     type Slices<'v> = ();
     type SlicesMut<'m> = ();
+
+    const HAS_OPTIONAL: bool = false;
 
     fn locate(
         _component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
@@ -587,6 +670,20 @@ impl ComponentList for () {
         (position, index, ())
     }
 
+    fn visit_objects<'v, V>(
+        _slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        _source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>)>,
+    {
+        visitor.visit(indices.iter().enumerate(), |(position, index)| {
+            (position, index, ())
+        })
+    }
+
     fn slices_mut<'m>(
         _component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'m mut dyn Any>)>,
     ) -> Option<Self::SlicesMut<'m>> {
@@ -608,6 +705,8 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     type Muts<'m> = (Head::Mut<'m>, Tail::Muts<'m>);
     type Slices<'v> = (Head::Slice<'v>, Tail::Slices<'v>);
     type SlicesMut<'m> = (Head::SliceMut<'m>, Tail::SlicesMut<'m>);
+
+    const HAS_OPTIONAL: bool = Head::OPTIONAL || Tail::HAS_OPTIONAL;
 
     fn locate(
         component_container_id: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
@@ -669,6 +768,27 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
         )
     }
 
+    fn visit_objects<'v, V>(
+        (head, tail): Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        source: &'v ComponentSource<'v>,
+        visitor: V,
+    ) -> V::Output
+    where
+        V: ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>)>,
+    {
+        Tail::visit_objects(
+            tail,
+            indices,
+            source,
+            WithTailObjects::<Head, V> {
+                head,
+                source,
+                visitor,
+            },
+        )
+    }
+
     fn slices_mut<'m>(
         component_containers: &mut impl Iterator<Item = (ComponentLocation, Option<&'m mut dyn Any>)>,
     ) -> Option<Self::SlicesMut<'m>> {
@@ -690,6 +810,112 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
             Head::at_mut(head, position, tick)?,
             Tail::muts(tail, position, tick)?,
         ))
+    }
+}
+
+/// Gets the objects of one object type, as an iterator whose type the caller picks.
+///
+/// A closure can't take an iterator of any type, which is what an object type's objects
+/// are: the type depends on how the object type stores each optional entry of the list.
+#[doc(hidden)]
+pub trait ObjectsVisitor<Object> {
+    type Output;
+
+    /// `objects` yields one item per object, in order, and `object` turns an item into the
+    /// object. Kept apart, so that the items are zipped slice iterators and nothing else: a
+    /// loop that can stop early is up to 25% slower over iterators that convert at every
+    /// level of the list (rustc 1.100.1).
+    fn visit<I: Iterator>(self, objects: I, object: impl Fn(I::Item) -> Object) -> Self::Output;
+}
+
+/// Gets one component of every object of an object type, as an iterator whose type the
+/// caller picks.
+#[doc(hidden)]
+pub trait SliceVisitor<Ref> {
+    type Output;
+
+    /// `components` yields one item per object, in order. `component_ref` turns an item and
+    /// the position of its object into what a view hands out.
+    fn visit<I: Iterator>(
+        self,
+        components: I,
+        component_ref: impl Fn(I::Item, usize) -> Ref,
+    ) -> Self::Output;
+}
+
+/// Gets the objects with the components of a list's tail, and asks the list's head for its
+/// components.
+struct WithTailObjects<'v, Head: ComponentListItem, V> {
+    head: Head::Slice<'v>,
+    source: &'v ComponentSource<'v>,
+    visitor: V,
+}
+
+impl<'v, Head, TailRefs, V> ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, TailRefs)>
+    for WithTailObjects<'v, Head, V>
+where
+    Head: ComponentListItem,
+    V: ObjectsVisitor<(
+        usize,
+        &'v ObjectIndexInObjectContainer,
+        (Head::Ref<'v>, TailRefs),
+    )>,
+{
+    type Output = V::Output;
+
+    fn visit<I: Iterator>(
+        self,
+        tail_objects: I,
+        tail_object: impl Fn(I::Item) -> (usize, &'v ObjectIndexInObjectContainer, TailRefs),
+    ) -> Self::Output {
+        Head::visit_slice(
+            self.head,
+            self.source,
+            WithHeadComponents {
+                tail_objects,
+                tail_object,
+                visitor: self.visitor,
+            },
+        )
+    }
+}
+
+/// Gets the components of a list's head, and hands on the objects with the components of the
+/// whole list.
+struct WithHeadComponents<T, O, V> {
+    tail_objects: T,
+    tail_object: O,
+    visitor: V,
+}
+
+impl<'v, HeadRef, TailRefs, T, O, V> SliceVisitor<HeadRef> for WithHeadComponents<T, O, V>
+where
+    T: Iterator,
+    O: Fn(T::Item) -> (usize, &'v ObjectIndexInObjectContainer, TailRefs),
+    V: ObjectsVisitor<(usize, &'v ObjectIndexInObjectContainer, (HeadRef, TailRefs))>,
+{
+    type Output = V::Output;
+
+    fn visit<I: Iterator>(
+        self,
+        components: I,
+        component_ref: impl Fn(I::Item, usize) -> HeadRef,
+    ) -> Self::Output {
+        let tail_object = self.tail_object;
+
+        // The head's components are the outer iterator, as in `ComponentList::iter`.
+        self.visitor.visit(
+            components.zip(self.tail_objects),
+            move |(component, tail_item)| {
+                let (position, index, tail_refs) = tail_object(tail_item);
+
+                (
+                    position,
+                    index,
+                    (component_ref(component, position), tail_refs),
+                )
+            },
+        )
     }
 }
 

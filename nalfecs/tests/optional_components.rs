@@ -286,6 +286,95 @@ fn a_component_type_and_its_option_cannot_be_fields_of_one_object() {
     tests.compile_fail("tests/ui/component_type_and_its_option.rs");
 }
 
+/// What a view of `Position` and `Option<Color>` hands out for one object, as plain values.
+type Seen = (ObjectIndex, Position, &'static str, Option<Color>);
+
+fn seen(
+    index: ObjectIndex,
+    position: &Position,
+    color: nalfecs::OptionalComponentRef<'_, Color>,
+) -> Seen {
+    let kind = match color {
+        OptionalComponent::Present(_) => "present",
+        OptionalComponent::Optional(_) => "optional",
+        OptionalComponent::Absent => "absent",
+    };
+
+    (index, *position, kind, color.get().copied())
+}
+
+#[test]
+fn the_methods_of_a_view_hand_out_optional_entries_as_the_object_types_store_them() {
+    let objects = objects();
+    let descriptor = objects
+        .container
+        .view_descriptor(component_types!(Position, Option<Color>));
+    let view = objects.container.view(&descriptor);
+
+    let expected = [
+        (objects.enemy, Position(1), "present", Some(Color::Red)),
+        (objects.dog, Position(2), "absent", None),
+        (objects.colorless_player, Position(3), "optional", None),
+        (
+            objects.green_player,
+            Position(4),
+            "optional",
+            Some(Color::Green),
+        ),
+    ];
+
+    // The loop of the methods, which is one per way an object type stores the entry, and the
+    // loop over an object type, which is the same for all of them.
+    let mut visited = Vec::new();
+    view.for_each(|index, components!(position, color)| {
+        visited.push(seen(index, &position, color));
+    });
+    let mut nested = Vec::new();
+    for object_type in view.object_types() {
+        for (index, components!(position, color)) in object_type.iter() {
+            nested.push(seen(index, &position, color));
+        }
+    }
+    assert_eq!(visited, expected);
+    assert_eq!(nested, expected);
+
+    let folded = view.fold(
+        Vec::new(),
+        |mut folded, index, components!(position, color)| {
+            folded.push(seen(index, &position, color));
+            folded
+        },
+    );
+    assert_eq!(folded, expected);
+
+    let positions_of_the_colored: i32 =
+        view.sum(
+            |_index, components!(position, color)| {
+                if color.get().is_some() { position.0 } else { 0 }
+            },
+        );
+    assert_eq!(positions_of_the_colored, 1 + 4);
+    assert_eq!(
+        view.count(|_index, components!(_position, color)| color.get().is_none()),
+        2
+    );
+
+    let found = view
+        .find(|_index, components!(_position, color)| color.get() == Some(&Color::Green))
+        .map(|(index, components!(position, color))| seen(index, &position, color));
+    assert_eq!(found, Some(expected[3]));
+    assert!(
+        view.find(|_index, components!(position, _color)| position.0 > 4)
+            .is_none()
+    );
+
+    assert!(view.any(|_index, components!(_position, color)| {
+        matches!(color, OptionalComponent::Absent)
+    }));
+    assert!(!view.all(|_index, components!(_position, color)| color.get().is_some()));
+    assert!(view.all(|_index, components!(position, _color)| position.0 > 0));
+}
+
 #[test]
 fn object_types_yield_an_optional_entry_as_what_they_store() {
     let objects = objects();
