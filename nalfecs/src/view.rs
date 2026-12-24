@@ -125,7 +125,7 @@ impl<'a, L: ComponentList> View<'a, L> {
             .object_indices()
             .position_of(index.object_index_in_object_container)?;
 
-        part.components::<L>().get(position)
+        part.components::<L>().at(position)
     }
 
     /// Iterates over the object types of the view, with the objects of each type.
@@ -398,8 +398,46 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
         self.indices.is_empty()
     }
 
+    /// The components of the object, or `None` if the object is not of this object type or
+    /// doesn't exist.
+    ///
+    /// For many lookups of objects of one object type, this is faster than [`View::get`],
+    /// which finds where the object type stores its components on every call.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # let bullets = [container.try_add(Bullet { position: Position(1.0) }).unwrap()];
+    /// # let descriptor = container.view_descriptor(component_types!(Position));
+    /// let view = container.view(&descriptor);
+    /// let mut sum = 0.0;
+    /// for object_type in view.object_types() {
+    ///     for bullet in &bullets {
+    ///         if let Some(components!(position)) = object_type.get(*bullet) {
+    ///             sum += position.0;
+    ///         }
+    ///     }
+    /// }
+    /// # assert_eq!(sum, 1.0);
+    /// ```
+    pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'v>> {
+        if index.object_container_index != self.source.object_container_index {
+            return None;
+        }
+        let position = self
+            .source
+            .objects
+            .object_indices()
+            .position_of(index.object_index_in_object_container)?;
+
+        self.at(position)
+    }
+
     /// The components of the object at `position`, or `None` if there are fewer objects.
-    fn get(&self, position: usize) -> Option<L::Refs<'v>> {
+    fn at(&self, position: usize) -> Option<L::Refs<'v>> {
         L::refs(self.slices, position, self.source)
     }
 

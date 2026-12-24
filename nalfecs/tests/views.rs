@@ -520,6 +520,54 @@ fn get_finds_the_components_of_one_object() {
 }
 
 #[test]
+fn an_object_type_of_a_view_finds_its_own_objects() {
+    let container = container();
+    let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
+    let dog = add(&container, dog(4));
+    let rock = add(&container, rock(5));
+    // Removing the first enemy moves the last one into its place.
+    container.remove_later(enemies[0]);
+    container.apply_pending();
+
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let view = container.view(&descriptor);
+    let found: Vec<_> = view
+        .object_types()
+        .map(|object_type| {
+            [enemies[0], enemies[1], enemies[2], dog, rock].map(|index| {
+                let components = object_type.get(index);
+                // What the view finds, if the object is of this object type.
+                if components.is_some() {
+                    let components!(position, _health) = view.get(index).expect("it exists");
+                    assert_eq!(
+                        components.map(|components!(found, _health)| *found),
+                        Some(*position)
+                    );
+                }
+
+                components.map(|components!(position, health)| (*position, *health))
+            })
+        })
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            // The enemies: the removed one is gone, and no dog or rock is among them.
+            [
+                None,
+                Some((Position(2), Health(20))),
+                Some((Position(3), Health(30))),
+                None,
+                None
+            ],
+            // The dogs.
+            [None, None, None, Some((Position(4), Health(40))), None],
+        ]
+    );
+}
+
+#[test]
 fn a_descriptor_covers_objects_added_after_it_was_created() {
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Position));
