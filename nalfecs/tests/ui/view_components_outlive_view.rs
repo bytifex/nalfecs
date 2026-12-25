@@ -10,12 +10,13 @@ fn main() {
         .with_container_of::<Rock>()
         .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
-    let guard = nalfecs::Guard::new();
+    let mut guard = nalfecs::ContainerGuard::new();
 
     let mut positions = Vec::new();
     // The view is dropped at the end of this statement, and its locks with it.
-    container
-        .view(&guard, &descriptor)
+    let session = container.enter(&mut guard);
+    session
+        .view(&descriptor)
         .for_each(|_index, nalfecs::components!(position)| positions.push(position));
     println!("{}", positions.len());
 }

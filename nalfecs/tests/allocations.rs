@@ -7,7 +7,7 @@ use std::{
     hint::black_box,
 };
 
-use nalfecs::{Container, Guard, ObjectIndex, component_types, components};
+use nalfecs::{Container, ContainerGuard, ObjectIndex, component_types, components};
 
 struct CountingAllocator;
 
@@ -57,7 +57,7 @@ pub struct Rock {
 
 /// A container with 100 enemies and 100 rocks, and the indices of the enemies.
 fn container() -> (Container, Vec<ObjectIndex>) {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
@@ -90,17 +90,18 @@ fn container() -> (Container, Vec<ObjectIndex>) {
 
 #[test]
 fn views_allocate_nothing() {
-    let guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let (container, enemies) = container();
     let positions = container.view_descriptor(component_types!(Position));
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let allocations = allocations(|| {
-        let view = container.view(&guard, &positions);
+        let session = container.enter(&mut guard);
+        let view = session.view(&positions);
         let mut sum = 0;
         view.for_each(|_index, components!(position)| {
             // A view inside a view.
-            let nested = container.view(&guard, &healths);
+            let nested = session.view(&healths);
             nested.for_each(|_index, components!(health, _position)| sum += health.0);
             sum += position.0;
         });
@@ -117,7 +118,7 @@ fn views_allocate_nothing() {
 
 #[test]
 fn queued_operations_allocate_at_most_once_each() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let (container, mut enemies) = container();
     let healths = container.view_descriptor(component_types!(Health));
 
@@ -125,7 +126,8 @@ fn queued_operations_allocate_at_most_once_each() {
     // removed ones.
     let mut queue_and_apply = || {
         container
-            .view(&guard, &healths)
+            .enter(&mut guard)
+            .view(&healths)
             .for_each(|_index, components!(health)| {
                 health.update_later(|health| health.0 += 1);
             });

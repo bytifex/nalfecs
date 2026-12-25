@@ -1,4 +1,4 @@
-use nalfecs::{Container, Guard, component_types, components};
+use nalfecs::{Container, ContainerGuard, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -21,7 +21,7 @@ pub struct Rock {
 
 #[test]
 fn a_built_container_stores_the_object_types_it_was_given() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
@@ -48,14 +48,15 @@ fn a_built_container_stores_the_object_types_it_was_given() {
     let descriptor = container.view_descriptor(component_types!(Position));
     let mut positions = Vec::new();
     container
-        .view(&guard, &descriptor)
+        .enter(&mut guard)
+        .view(&descriptor)
         .for_each(|index, components!(position)| positions.push((index, *position)));
     assert_eq!(positions, [(enemy, Position(1)), (rock, Position(2))]);
 }
 
 #[test]
 fn a_built_container_stores_no_other_object_type() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = Container::builder().with_container_of::<Rock>().build();
 
     let not_added = container
@@ -72,7 +73,7 @@ fn a_built_container_stores_no_other_object_type() {
 
 #[test]
 fn a_container_can_be_built_without_object_types() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = Container::builder().build();
 
     assert!(
@@ -86,7 +87,7 @@ fn a_container_can_be_built_without_object_types() {
             .is_err()
     );
     let descriptor = container.view_descriptor(component_types!());
-    assert!(container.view(&guard, &descriptor).is_empty());
+    assert!(container.enter(&mut guard).view(&descriptor).is_empty());
 }
 
 #[test]

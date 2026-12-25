@@ -4,7 +4,7 @@ use std::sync::{
     mpsc,
 };
 
-use nalfecs::{Container, Guard, Object, ObjectIndex, component_types, components};
+use nalfecs::{Container, ContainerGuard, Object, ObjectIndex, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -31,7 +31,7 @@ fn container() -> Container {
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     container
         .try_add(&mut guard, object)
         .expect("the container stores this object type")
@@ -50,14 +50,15 @@ fn rock(seed: i32) -> Rock {
     }
 }
 
-/// The positions of the objects in `indices` that exist, in a new view of `guard`.
+/// The positions of the objects in `indices` that exist, in a new session of `guard`.
 fn positions(
     container: &Container,
-    guard: &Guard,
+    guard: &mut ContainerGuard,
     indices: &[ObjectIndex],
 ) -> Vec<Option<Position>> {
     let descriptor = container.view_descriptor(component_types!(Position));
-    let view = container.view(guard, &descriptor);
+    let session = container.enter(guard);
+    let view = session.view(&descriptor);
 
     indices
         .iter()
@@ -67,7 +68,7 @@ fn positions(
 
 #[test]
 fn a_queued_removal_removes_the_object_when_it_is_applied() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let rock = add(&container, rock(4));
@@ -79,7 +80,7 @@ fn a_queued_removal_removes_the_object_when_it_is_applied() {
     assert_eq!(
         positions(
             &container,
-            &guard,
+            &mut guard,
             &[enemies[0], enemies[1], enemies[2], rock]
         ),
         [None, Some(Position(2)), Some(Position(3)), None]
@@ -88,7 +89,7 @@ fn a_queued_removal_removes_the_object_when_it_is_applied() {
 
 #[test]
 fn removing_an_object_that_is_gone_does_nothing() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemies = [1, 2].map(|seed| add(&container, enemy(seed)));
 
@@ -99,14 +100,14 @@ fn removing_an_object_that_is_gone_does_nothing() {
     container.apply_pending(&mut guard);
 
     assert_eq!(
-        positions(&container, &guard, &enemies),
+        positions(&container, &mut guard, &enemies),
         [None, Some(Position(2))]
     );
 }
 
 #[test]
 fn an_index_of_another_container_is_left_out() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let small_container = Container::builder().with_container_of::<Rock>().build();
     let container = container();
     let enemy = add(&container, enemy(1));
@@ -118,45 +119,40 @@ fn an_index_of_another_container_is_left_out() {
     container.apply_pending(&mut guard);
 
     assert_eq!(
-        positions(&container, &guard, &[enemy, rock]),
+        positions(&container, &mut guard, &[enemy, rock]),
         [Some(Position(1)), Some(Position(2))]
     );
 }
 
 #[test]
 fn applying_with_nothing_queued_does_nothing() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
 
     container.apply_pending(&mut guard);
 
-    assert_eq!(positions(&container, &guard, &[enemy]), [Some(Position(1))]);
+    assert_eq!(
+        positions(&container, &mut guard, &[enemy]),
+        [Some(Position(1))]
+    );
 }
 
 #[test]
-fn apply_pending_cannot_be_called_while_a_view_of_the_guard_exists() {
+fn apply_pending_cannot_be_called_during_a_session_of_the_guard() {
     let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/apply_pending_under_a_view.rs");
+    tests.compile_fail("tests/ui/apply_pending_during_a_session.rs");
 }
 
 #[test]
-#[should_panic(expected = "queued operations can't be applied while a view of the guard exists")]
-fn apply_pending_panics_after_a_view_of_the_guard_was_leaked() {
-    let mut guard = Guard::new();
-    let container = container();
-    let enemy = add(&container, enemy(1));
-    container.remove_later(&guard, enemy);
-
-    // The objects stay locked for reading, so `apply_pending` would wait forever.
-    let descriptor = container.view_descriptor(component_types!(Position));
-    std::mem::forget(container.view(&guard, &descriptor));
-    container.apply_pending(&mut guard);
+fn the_guard_cannot_queue_during_its_session() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/remove_later_during_a_session.rs");
 }
 
 #[test]
 fn apply_pending_waits_for_the_views_of_other_threads() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let enemies = container.view_descriptor(component_types!(Color));
@@ -168,13 +164,15 @@ fn apply_pending_waits_for_the_views_of_other_threads() {
         scope.spawn({
             let (container, enemies, view_is_dropped) = (&container, &enemies, &view_is_dropped);
             move || {
-                let guard = Guard::new();
-                let view = container.view(&guard, enemies);
+                let mut guard = ContainerGuard::new();
+                let session = container.enter(&mut guard);
+                let view = session.view(enemies);
                 viewing_sender.send(()).expect("the main thread waits");
 
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 view_is_dropped.store(true, Ordering::SeqCst);
                 drop(view);
+                drop(session);
             }
         });
         viewing.recv().expect("the other thread takes its view");
@@ -184,12 +182,12 @@ fn apply_pending_waits_for_the_views_of_other_threads() {
         assert!(view_is_dropped.load(Ordering::SeqCst));
     });
 
-    assert_eq!(positions(&container, &guard, &[enemy]), [None]);
+    assert_eq!(positions(&container, &mut guard, &[enemy]), [None]);
 }
 
 #[test]
 fn removals_queued_by_several_threads_are_all_applied() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemies: Vec<ObjectIndex> = (0..400).map(|seed| add(&container, enemy(seed))).collect();
 
@@ -197,7 +195,7 @@ fn removals_queued_by_several_threads_are_all_applied() {
         for enemies in enemies.chunks(100) {
             let container = &container;
             scope.spawn(move || {
-                let guard = Guard::new();
+                let guard = ContainerGuard::new();
                 // Every second enemy of the chunk.
                 for enemy in enemies.iter().step_by(2) {
                     container.remove_later(&guard, *enemy);
@@ -207,7 +205,7 @@ fn removals_queued_by_several_threads_are_all_applied() {
     });
     container.apply_pending(&mut guard);
 
-    let remaining = positions(&container, &guard, &enemies);
+    let remaining = positions(&container, &mut guard, &enemies);
     for (seed, position) in remaining.into_iter().enumerate() {
         let expected = (seed % 2 == 1).then_some(Position(seed as i32));
         assert_eq!(position, expected);
@@ -230,7 +228,7 @@ pub struct Counted {
 
 #[test]
 fn the_components_of_a_removed_object_are_dropped_once() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let container = Container::builder().with_container_of::<Counted>().build();
     let counted = [1, 2].map(|seed| {
@@ -268,27 +266,28 @@ fn counted_container() -> Container {
 }
 
 #[test]
-fn a_view_applies_what_was_queued_before_it() {
-    let guard = Guard::new();
+fn entering_a_session_applies_what_was_queued_before_it() {
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
 
     container.remove_later(&guard, enemy);
 
-    assert_eq!(positions(&container, &guard, &[enemy]), [None]);
+    assert_eq!(positions(&container, &mut guard, &[enemy]), [None]);
 }
 
 #[test]
-fn what_is_queued_during_a_view_is_applied_when_the_view_ends() {
-    let guard = Guard::new();
+fn what_is_queued_in_a_session_is_applied_when_the_session_ends() {
+    let mut guard = ContainerGuard::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let container = counted_container();
     let counted = add(&container, counted(1, &drops));
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let view = container.view(&guard, &descriptor);
-        container.remove_later(&guard, counted);
+        let session = container.enter(&mut guard);
+        let view = session.view(&descriptor);
+        session.remove_later(counted);
 
         assert!(view.get(counted).is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -298,21 +297,22 @@ fn what_is_queued_during_a_view_is_applied_when_the_view_ends() {
 }
 
 #[test]
-fn nothing_is_applied_when_a_nested_view_ends() {
-    let guard = Guard::new();
+fn nothing_is_applied_when_a_view_ends() {
+    let mut guard = ContainerGuard::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let container = counted_container();
     let counted = add(&container, counted(1, &drops));
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let _outer = container.view(&guard, &descriptor);
+        let session = container.enter(&mut guard);
         {
-            let _nested = container.view(&guard, &descriptor);
-            container.remove_later(&guard, counted);
+            let _view = session.view(&descriptor);
+            session.remove_later(counted);
         }
-        // A view taken while another one is held applies nothing either.
-        let _ = container.view(&guard, &descriptor);
+        // No view is left, but the session goes on. Its next view applies nothing either.
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        let _ = session.view(&descriptor);
 
         assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
@@ -321,66 +321,44 @@ fn nothing_is_applied_when_a_nested_view_ends() {
 }
 
 #[test]
-fn what_is_queued_is_handed_over_when_the_last_view_of_the_guard_ends() {
-    let guard = Guard::new();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let container = counted_container();
-    let counted = add(&container, counted(1, &drops));
-    let descriptor = container.view_descriptor(component_types!(Position));
-
-    let first = container.view(&guard, &descriptor);
-    let second = container.view(&guard, &descriptor);
-    container.remove_later(&guard, counted);
-
-    // The view that was taken first ends first: the guard still has one.
-    drop(first);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-
-    drop(second);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn the_operations_of_a_guard_keep_their_order_with_and_without_a_view() {
-    let mut guard = Guard::new();
+fn the_operations_of_a_guard_keep_their_order_in_and_out_of_a_session() {
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Position));
-    let multiply_later = |factor: i32| {
-        container.bulk_update_later(
-            &guard,
-            &descriptor,
-            move |_index, components!(mut position)| {
-                position.0 *= factor;
-            },
-        );
-    };
 
-    // Without a view: (1 * 2).
-    multiply_later(2);
+    // Outside a session: (1 * 2).
+    container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
+        position.0 *= 2;
+    });
     {
-        // Taking the view applies what is queued. In the view: ((2 + 1) * 10).
-        let view = container.view(&guard, &descriptor);
+        // Entering the session applies what is queued. In the session: ((2 + 1) * 10).
+        let session = container.enter(&mut guard);
+        let view = session.view(&descriptor);
         let components!(position) = view.get(enemy).expect("the enemy exists");
         position.update_later(|position| position.0 += 1);
-        multiply_later(10);
+        session.bulk_update_later(&descriptor, |_index, components!(mut position)| {
+            position.0 *= 10;
+        });
     }
-    // Without a view again, behind what the view queued: (30 * 3), and then (90 - 5).
-    multiply_later(3);
+    // Outside again, behind what the session queued: (30 * 3), and then (90 - 5).
+    container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
+        position.0 *= 3;
+    });
     container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
         position.0 -= 5;
     });
     container.apply_pending(&mut guard);
 
     assert_eq!(
-        positions(&container, &guard, &[enemy]),
+        positions(&container, &mut guard, &[enemy]),
         [Some(Position(85))]
     );
 }
 
 #[test]
-fn apply_pending_leaves_out_what_was_queued_through_a_guard_with_an_open_view() {
-    let mut guard = Guard::new();
+fn apply_pending_leaves_out_what_was_queued_in_an_open_session_of_another_guard() {
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let everything = container.view_descriptor(component_types!(Position));
@@ -393,72 +371,35 @@ fn apply_pending_leaves_out_what_was_queued_through_a_guard_with_an_open_view() 
         let other = scope.spawn({
             let (container, everything) = (&container, &everything);
             move || {
-                let guard = Guard::new();
-                let view = container.view(&guard, everything);
-                container.remove_later(&guard, enemy);
+                let mut guard = ContainerGuard::new();
+                let session = container.enter(&mut guard);
+                let view = session.view(everything);
+                session.remove_later(enemy);
                 queued_sender.send(()).expect("the main thread waits");
 
                 end_view.recv().expect("the main thread says when");
                 drop(view);
+                drop(session);
             }
         });
         queued.recv().expect("the other thread queues the removal");
 
-        // The removal is still in the guard of the other thread, whose view is open. Nothing
-        // is queued, so this neither waits nor removes.
+        // The removal is still in the guard of the other thread, whose session is open.
+        // Nothing is queued, so this neither waits nor removes.
         container.apply_pending(&mut guard);
-        assert_eq!(container.view(&guard, &enemies).len(), 1);
+        assert_eq!(container.enter(&mut guard).view(&enemies).len(), 1);
 
         end_view_sender.send(()).expect("the other thread waits");
         other.join().expect("the other thread panicked");
     });
 
-    // Handed over when the view ended; applied then or now.
+    // Handed over when the session ended; applied then or now.
     container.apply_pending(&mut guard);
-    assert_eq!(container.view(&guard, &enemies).len(), 0);
-}
-
-#[test]
-fn what_is_queued_for_another_container_is_handed_over_too() {
-    let mut guard = Guard::new();
-    let viewed = container();
-    add(&viewed, rock(1));
-    let other = container();
-    let enemy = add(&other, enemy(2));
-    let descriptor = viewed.view_descriptor(component_types!(Position));
-
-    {
-        let _view = viewed.view(&guard, &descriptor);
-        other.remove_later(&guard, enemy);
-    }
-    // The view was of the first container, so nothing applied the second one's queue.
-    other.apply_pending(&mut guard);
-
-    assert_eq!(positions(&other, &guard, &[enemy]), [None]);
-}
-
-#[test]
-fn what_is_queued_for_a_container_that_is_gone_is_dropped_when_the_last_view_ends() {
-    let guard = Guard::new();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let viewed = container();
-    let descriptor = viewed.view_descriptor(component_types!(Position));
-
-    let view = viewed.view(&guard, &descriptor);
-    {
-        let gone = counted_container();
-        gone.try_add_later(&guard, counted(1, &drops))
-            .unwrap_or_else(|_| panic!("the container stores this object type"));
-    }
-    // The object waits in the guard, which has a view.
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-
-    drop(view);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(container.enter(&mut guard).view(&enemies).len(), 0);
 }
 
 /// A task that is spawned on a runtime with several threads may go on, after an `await`, on
-/// another thread. Its guard and its view go with it.
+/// another thread. Its guard, its session and its view go with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_task_queues_keeps_its_order_across_awaits() {
     let container = container();
@@ -467,51 +408,49 @@ async fn what_a_task_queues_keeps_its_order_across_awaits() {
     let task = tokio::spawn({
         let container = container.clone();
         async move {
-            let guard = Guard::new();
+            let mut guard = ContainerGuard::new();
             let descriptor = container.view_descriptor(component_types!(Position));
-            let view = container.view(&guard, &descriptor);
+            let session = container.enter(&mut guard);
+            let view = session.view(&descriptor);
             let components!(position) = view.get(enemy).expect("the enemy exists");
 
             // (1 + 1).
             position.update_later(|position| position.0 += 1);
             tokio::task::yield_now().await;
             // (2 * 10).
-            container.bulk_update_later(
-                &guard,
-                &descriptor,
-                |_index, components!(mut position)| {
-                    position.0 *= 10;
-                },
-            );
+            session.bulk_update_later(&descriptor, |_index, components!(mut position)| {
+                position.0 *= 10;
+            });
             tokio::task::yield_now().await;
             // (20 + 3).
             position.update_later(|position| position.0 += 3);
 
-            // Nothing is applied while the view exists.
+            // Nothing is applied during the session.
             assert_eq!(*position, Position(1));
         }
     });
     task.await.expect("the task panicked");
 
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     container.apply_pending(&mut guard);
     assert_eq!(
-        positions(&container, &guard, &[enemy]),
+        positions(&container, &mut guard, &[enemy]),
         [Some(Position(23))]
     );
 }
 
 /// The components of a view can be used on other threads while the view is open. What such a
-/// thread queues goes through the guard of the view.
+/// thread queues goes through the guard of the view's session.
 #[test]
 fn what_another_thread_queues_through_a_view_keeps_its_place() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let view = container.view(&guard, &descriptor);
+        let session = container.enter(&mut guard);
+        let view = session.view(&descriptor);
         let components!(position) = view.get(enemy).expect("the enemy exists");
 
         // (1 + 1).
@@ -521,77 +460,100 @@ fn what_another_thread_queues_through_a_view_keeps_its_place() {
             scope.spawn(|| position.update_later(|position| position.0 *= 10));
         });
 
-        // Neither is applied while the view is open.
+        // Neither is applied during the session.
         assert_eq!(*position, Position(1));
     }
     container.apply_pending(&mut guard);
 
     assert_eq!(
-        positions(&container, &guard, &[enemy]),
+        positions(&container, &mut guard, &[enemy]),
         [Some(Position(20))]
     );
 }
 
 #[test]
-fn a_view_that_ends_on_another_thread_hands_over_what_was_queued() {
-    let guard = Guard::new();
+fn a_session_can_be_shared_with_other_threads() {
+    let mut guard = ContainerGuard::new();
     let container = container();
-    let enemy = add(&container, enemy(1));
+    let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let descriptor = container.view_descriptor(component_types!(Position));
 
-    let view = container.view(&guard, &descriptor);
-    container.remove_later(&guard, enemy);
+    {
+        let session = container.enter(&mut guard);
+        std::thread::scope(|scope| {
+            for enemy in &enemies[..2] {
+                let (session, descriptor) = (&session, &descriptor);
+                scope.spawn(move || {
+                    let view = session.view(descriptor);
+                    assert!(view.get(*enemy).is_some());
+                    session.remove_later(*enemy);
+                });
+            }
+        });
+    }
+
+    assert_eq!(
+        positions(&container, &mut guard, &enemies),
+        [None, None, Some(Position(3))]
+    );
+}
+
+#[test]
+fn a_session_that_ends_on_another_thread_hands_over_what_was_queued() {
+    let mut guard = ContainerGuard::new();
+    let container = container();
+    let enemy = add(&container, enemy(1));
+
+    let session = container.enter(&mut guard);
+    session.remove_later(enemy);
     std::thread::scope(|scope| {
-        scope.spawn(move || drop(view));
+        scope.spawn(move || drop(session));
     });
 
     // Another guard finds the removal in the queue.
-    let mut other_guard = Guard::new();
+    let mut other_guard = ContainerGuard::new();
     container.apply_pending(&mut other_guard);
-    assert_eq!(positions(&container, &other_guard, &[enemy]), [None]);
+    assert_eq!(positions(&container, &mut other_guard, &[enemy]), [None]);
 }
 
 #[test]
 fn guards_queue_independently() {
-    let viewing = Guard::new();
-    let queueing = Guard::new();
+    let mut viewing = ContainerGuard::new();
+    let mut queueing = ContainerGuard::new();
     let container = container();
     let rock = add(&container, rock(1));
     let enemies = container.view_descriptor(component_types!(Color));
 
-    let _view = container.view(&viewing, &enemies);
-    // The other guard has a view, this one has none: the removal goes straight to the queue,
-    // and the first view of this guard applies it, since no view holds the rocks.
+    let session = container.enter(&mut viewing);
+    let _view = session.view(&enemies);
+    // The other guard has a session, this one has none: the removal goes straight to the
+    // queue, and entering a session of this guard applies it, since no view holds the rocks.
     container.remove_later(&queueing, rock);
 
-    assert_eq!(positions(&container, &queueing, &[rock]), [None]);
+    assert_eq!(positions(&container, &mut queueing, &[rock]), [None]);
 }
 
 #[test]
-fn what_is_queued_under_a_leaked_view_is_handed_over_when_the_guard_is_dropped() {
+fn what_is_queued_in_a_leaked_session_is_handed_over_when_the_guard_is_dropped() {
     let container = container();
     let rock = add(&container, rock(1));
-    let enemies = container.view_descriptor(component_types!(Color));
 
     {
-        let guard = Guard::new();
-        // The enemies stay locked for reading, and the guard keeps what it is given.
-        std::mem::forget(container.view(&guard, &enemies));
-        container.remove_later(&guard, rock);
+        let mut guard = ContainerGuard::new();
+        let session = container.enter(&mut guard);
+        session.remove_later(rock);
+        // The session never ends, so the guard keeps the removal.
+        std::mem::forget(session);
     }
 
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     container.apply_pending(&mut guard);
-    let rocks = container.view_descriptor(component_types!(Position));
-    let view = container
-        .view_on::<Rock, _>(&guard, &rocks)
-        .expect("the container stores rocks");
-    assert!(view.get(rock).is_none());
+    assert_eq!(positions(&container, &mut guard, &[rock]), [None]);
 }
 
 #[test]
-fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
-    let guard = Guard::new();
+fn entering_a_session_applies_only_up_to_an_object_type_that_another_thread_reads() {
+    let mut guard = ContainerGuard::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let container = counted_container();
     let counted = add(&container, counted(1, &drops));
@@ -605,8 +567,9 @@ fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
         scope.spawn({
             let (container, counted_objects) = (&container, &counted_objects);
             move || {
-                let guard = Guard::new();
-                let _view = container.view(&guard, counted_objects);
+                let mut guard = ContainerGuard::new();
+                let session = container.enter(&mut guard);
+                let _view = session.view(counted_objects);
                 viewing_sender.send(()).expect("the main thread waits");
                 release_receiver.recv().expect("the main thread releases");
             }
@@ -619,7 +582,7 @@ fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
 
         // The second rock's removal is queued behind the counted object's, which has to wait.
         assert_eq!(
-            positions(&container, &guard, &[rocks[0], counted, rocks[1]]),
+            positions(&container, &mut guard, &[rocks[0], counted, rocks[1]]),
             [None, Some(Position(1)), Some(Position(3))]
         );
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -628,40 +591,39 @@ fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
     });
 
     assert_eq!(
-        positions(&container, &guard, &[rocks[0], counted, rocks[1]]),
+        positions(&container, &mut guard, &[rocks[0], counted, rocks[1]]),
         [None, None, None]
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
-pub struct ViewsOnDrop(Container);
+pub struct EntersOnDrop(Container);
 
-impl Drop for ViewsOnDrop {
+impl Drop for EntersOnDrop {
     fn drop(&mut self) {
-        let guard = Guard::new();
-        let descriptor = self.0.view_descriptor(component_types!());
-        let _view = self.0.view(&guard, &descriptor);
+        let mut guard = ContainerGuard::new();
+        let _session = self.0.enter(&mut guard);
     }
 }
 
 #[nalfecs::object]
-pub struct Viewing {
-    views_on_drop: ViewsOnDrop,
+pub struct Entering {
+    enters_on_drop: EntersOnDrop,
 }
 
 #[test]
-#[should_panic(expected = "a view can't be taken while this thread applies queued operations")]
-fn a_view_in_the_drop_of_a_removed_component_panics() {
-    let mut guard = Guard::new();
-    let container = Container::builder().with_container_of::<Viewing>().build();
-    let viewing = add(
+#[should_panic(expected = "a session can't be entered while this thread applies queued operations")]
+fn entering_a_session_in_the_drop_of_a_removed_component_panics() {
+    let mut guard = ContainerGuard::new();
+    let container = Container::builder().with_container_of::<Entering>().build();
+    let entering = add(
         &container,
-        Viewing {
-            views_on_drop: ViewsOnDrop(container.clone()),
+        Entering {
+            enters_on_drop: EntersOnDrop(container.clone()),
         },
     );
 
-    container.remove_later(&guard, viewing);
+    container.remove_later(&guard, entering);
     container.apply_pending(&mut guard);
 }
 
@@ -680,7 +642,7 @@ pub struct Panicking {
 
 #[test]
 fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = Container::builder()
         .with_container_of::<Panicking>()
         .with_container_of::<Rock>()
@@ -701,15 +663,16 @@ fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
     assert!(applied.is_err());
 
     container.apply_pending(&mut guard);
-    assert_eq!(positions(&container, &guard, &[rock]), [None]);
+    assert_eq!(positions(&container, &mut guard, &[rock]), [None]);
 }
 
-/// A view is counted for its guard and not for a thread, so it can go to another thread with
-/// the task that holds it.
+/// None of them belongs to a thread, so they can go to another thread with the task that holds
+/// them.
 #[test]
-fn views_and_guards_are_send_and_sync() {
+fn views_sessions_and_guards_are_send_and_sync() {
     fn assert_send_and_sync<T: Send + Sync>() {}
 
     assert_send_and_sync::<nalfecs::View<'static, (Position, ())>>();
-    assert_send_and_sync::<Guard>();
+    assert_send_and_sync::<nalfecs::Session<'static>>();
+    assert_send_and_sync::<ContainerGuard>();
 }

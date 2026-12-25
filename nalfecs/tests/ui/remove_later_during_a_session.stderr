@@ -1,0 +1,11 @@
+error[E0502]: cannot borrow `guard` as immutable because it is also borrowed as mutable
+  --> tests/ui/remove_later_during_a_session.rs:28:28
+   |
+24 |     let session = container.enter(&mut guard);
+   |                                   ---------- mutable borrow occurs here
+...
+28 |     container.remove_later(&guard, rock);
+   |                            ^^^^^^ immutable borrow occurs here
+29 |     println!("{}", view.len());
+30 | }
+   | - mutable borrow might be used here, when `session` is dropped and runs the `Drop` code for type `Session`

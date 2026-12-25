@@ -1,12 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
-    Guard, ObjectContainerIndex, ObjectIndex,
+    ObjectContainerIndex, ObjectIndex,
     apply_scope::ApplyScope,
     container::ObjectContainers,
     dyn_vec::DynVec,
@@ -62,19 +59,10 @@ pub(crate) struct PendingQueue {
 }
 
 impl PendingQueue {
-    /// Queues `operation` behind the operations that were queued through `guard` before.
-    ///
-    /// While `guard` has a view, the operation waits in it and reaches the queue when its last
-    /// view ends. Other guards don't see it until then.
-    pub(crate) fn push<O: PendingOperation + 'static>(
-        self: &Arc<Self>,
-        guard: &Guard,
-        operation: O,
-    ) {
-        if let Err(operation) = guard.buffer(self, operation) {
-            self.queued.lock().push(operation, |operation| operation);
-            self.maybe_pending.store(true, Ordering::Release);
-        }
+    /// Queues `operation` behind the queued ones.
+    pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
+        self.queued.lock().push(operation, |operation| operation);
+        self.maybe_pending.store(true, Ordering::Release);
     }
 
     /// Moves `operations` behind the queued ones, in their order.
@@ -91,19 +79,15 @@ impl PendingQueue {
     ///
     /// # Panics
     ///
-    /// If a view of `guard` exists, or if the current thread is applying queued operations
-    /// already.
+    /// If the current thread is applying queued operations already.
     #[track_caller]
     pub(crate) fn apply(
-        self: &Arc<Self>,
-        guard: &Guard,
+        &self,
         object_containers: &ObjectContainers,
         gate: &Gate,
         clock: &ChangeClock,
     ) {
-        let _scope = ApplyScope::enter(guard);
-        // Only what was queued under a leaked view is still in the guard.
-        guard.hand_over(Some(self));
+        let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
 
         match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait(gate), clock) {
@@ -115,18 +99,13 @@ impl PendingQueue {
     /// Applies queued operations without waiting, in the order they were queued. It stops at
     /// the first one whose object container is locked by other threads.
     ///
-    /// It does nothing if `guard` has a view, if the current thread is applying queued
-    /// operations already, or if another thread is applying.
-    pub(crate) fn try_apply(
-        &self,
-        guard: &Guard,
-        object_containers: &ObjectContainers,
-        clock: &ChangeClock,
-    ) {
+    /// It does nothing if the current thread is applying queued operations already, or if
+    /// another thread is applying. The caller's guard must not have a session.
+    pub(crate) fn try_apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         if !self.maybe_pending.load(Ordering::Acquire) {
             return;
         }
-        let Some(_scope) = ApplyScope::try_enter(guard) else {
+        let Some(_scope) = ApplyScope::try_enter() else {
             return;
         };
         let Some(mut batch) = self.batch.try_lock() else {

@@ -1,13 +1,11 @@
 //! Whether the current thread is applying queued operations. A thread that would then wait for
 //! a lock it holds itself panics instead.
 //!
-//! This is kept per thread, and not in a [`Guard`]: applying runs from start to end on one
-//! thread, and the code that runs meanwhile (queued closures, the `Drop` of removed components)
-//! has no guard of the caller at hand.
+//! This is kept per thread, and not in a [`ContainerGuard`](crate::ContainerGuard): applying
+//! runs from start to end on one thread, and the code that runs meanwhile (queued closures,
+//! the `Drop` of removed components) has no guard of the caller at hand.
 
 use std::marker::PhantomData;
-
-use crate::Guard;
 
 // For Android, clippy 1.100 asks for a `const` initializer although this is `const` already.
 #[allow(clippy::missing_const_for_thread_local)]
@@ -42,10 +40,9 @@ pub(crate) struct ApplyScope {
 impl ApplyScope {
     /// # Panics
     ///
-    /// If `guard` has a view, or if the current thread is applying queued operations already.
+    /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub(crate) fn enter(guard: &Guard) -> Self {
-        guard.assert_has_no_view("queued operations can't be applied");
+    pub(crate) fn enter() -> Self {
         assert!(
             !APPLYING.get(),
             "this thread is applying queued operations already"
@@ -58,8 +55,8 @@ impl ApplyScope {
     }
 
     /// Like [`enter`](Self::enter), but returns `None` where that panics.
-    pub(crate) fn try_enter(guard: &Guard) -> Option<Self> {
-        (guard.held_views() == 0 && !APPLYING.get()).then(|| {
+    pub(crate) fn try_enter() -> Option<Self> {
+        (!APPLYING.get()).then(|| {
             APPLYING.set(true);
             Self {
                 _not_send: PhantomData,

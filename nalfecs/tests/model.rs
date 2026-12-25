@@ -1,13 +1,12 @@
 //! Random sequences of operations, checked against a simple model of what a container holds.
 //!
 //! Everything runs on one thread with one guard, where queued operations are applied at known
-//! moments: when a view starts or ends while the guard has no other view, and in
-//! `apply_pending`.
+//! moments: when a session starts or ends, and in `apply_pending`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use nalfecs::{
-    Change, ComponentList, Container, Guard, ObjectIndex, ViewDescriptor, component_types,
+    Change, ComponentList, Container, ContainerGuard, ObjectIndex, ViewDescriptor, component_types,
     components,
 };
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
@@ -197,7 +196,7 @@ type TrackedHealths = ComponentList![Id, Health];
 struct World {
     container: Container,
     /// The world works like one task: all its calls go through this guard.
-    guard: Guard,
+    guard: ContainerGuard,
     model: Model,
     rng: SmallRng,
     next_id: u64,
@@ -217,7 +216,7 @@ impl World {
         Self {
             tracked_healths: container.view_descriptor(component_types!(Id, Health)),
             container,
-            guard: Guard::new(),
+            guard: ContainerGuard::new(),
             model: Model::default(),
             rng: SmallRng::seed_from_u64(seed),
             next_id: 0,
@@ -306,13 +305,14 @@ impl World {
         }
     }
 
-    /// Queues updates, and sometimes a removal, while a view is held.
+    /// Queues updates, and sometimes a removal, in a session.
     fn update_later(&mut self) {
         self.model.apply_queued();
         let descriptor = self.container.view_descriptor(component_types!(Id, Health));
 
-        self.container
-            .view(&self.guard, &descriptor)
+        let session = self.container.enter(&mut self.guard);
+        session
+            .view(&descriptor)
             .for_each(|index, components!(id, health)| {
                 if self.rng.random_bool(0.3) {
                     let delta = self.rng.random_range(-5..=5);
@@ -322,12 +322,13 @@ impl World {
                         .push(ModelOperation::UpdateHealth { id: id.0, delta });
                 }
                 if self.rng.random_bool(0.05) {
-                    self.container.remove_later(&self.guard, index);
+                    session.remove_later(index);
                     self.model.queued.push(ModelOperation::Remove(Some(id.0)));
                 }
             });
+        drop(session);
 
-        // The view has ended.
+        // The session has ended.
         self.model.apply_queued();
     }
 
@@ -397,21 +398,18 @@ impl World {
                 .view_descriptor(component_types!(Id, Health, Option<Color>));
         let dogs_descriptor = self.container.view_descriptor(component_types!(Id, Health));
         let ids_descriptor = self.container.view_descriptor(component_types!(Id));
-        let enemies = self
-            .container
-            .view_on::<Enemy, _>(&self.guard, &enemies_descriptor)
+        let session = self.container.enter(&mut self.guard);
+        let enemies = session
+            .view_on::<Enemy, _>(&enemies_descriptor)
             .expect("the container stores enemies");
-        let players = self
-            .container
-            .view_on::<Player, _>(&self.guard, &players_descriptor)
+        let players = session
+            .view_on::<Player, _>(&players_descriptor)
             .expect("the container stores players");
-        let dogs = self
-            .container
-            .view_on::<Dog, _>(&self.guard, &dogs_descriptor)
+        let dogs = session
+            .view_on::<Dog, _>(&dogs_descriptor)
             .expect("the container stores dogs");
-        let rocks = self
-            .container
-            .view_on::<Rock, _>(&self.guard, &ids_descriptor)
+        let rocks = session
+            .view_on::<Rock, _>(&ids_descriptor)
             .expect("the container stores rocks");
 
         let objects = &mut self.model.objects;
@@ -466,7 +464,7 @@ impl World {
         assert_eq!(seen.len(), self.model.objects.len());
 
         // Every object has an id.
-        let everything = self.container.view(&self.guard, &ids_descriptor);
+        let everything = session.view(&ids_descriptor);
         assert_eq!(everything.len(), self.model.objects.len());
         for stale_index in &self.model.stale_indices {
             assert!(everything.get(*stale_index).is_none());
@@ -490,7 +488,8 @@ impl World {
         self.model.apply_queued();
 
         self.container
-            .view(&self.guard, &self.tracked_healths)
+            .enter(&mut self.guard)
+            .view(&self.tracked_healths)
             .for_each(|_index, components!(id, health)| {
                 let object = &self.model.objects[&id.0];
                 let expected = if !object.tracks_health() {
@@ -525,7 +524,7 @@ trait AddToContainer<R> {
     fn add<T: nalfecs::Object + Send>(
         &self,
         container: &Container,
-        guard: &mut Guard,
+        guard: &mut ContainerGuard,
         object: T,
     ) -> R;
 }
@@ -536,7 +535,7 @@ impl AddToContainer<ObjectIndex> for AddNow {
     fn add<T: nalfecs::Object + Send>(
         &self,
         container: &Container,
-        guard: &mut Guard,
+        guard: &mut ContainerGuard,
         object: T,
     ) -> ObjectIndex {
         container
@@ -548,7 +547,12 @@ impl AddToContainer<ObjectIndex> for AddNow {
 struct AddLater;
 
 impl AddToContainer<()> for AddLater {
-    fn add<T: nalfecs::Object + Send>(&self, container: &Container, guard: &mut Guard, object: T) {
+    fn add<T: nalfecs::Object + Send>(
+        &self,
+        container: &Container,
+        guard: &mut ContainerGuard,
+        object: T,
+    ) {
         container
             .try_add_later(guard, object)
             .expect("the container stores this object type");

@@ -3,7 +3,7 @@ use std::{fmt, ops::Deref, sync::Arc};
 use parking_lot::RecursiveRwLockReadGuard;
 
 use crate::{
-    Change, ComponentContainerId, Guard, ObjectContainerIndex, ObjectIndex,
+    Change, ComponentContainerId, ContainerGuard, ObjectContainerIndex, ObjectIndex,
     object_container::ErasedObjects, pending::PendingQueue, tick::Tick,
     update_component::UpdateComponent,
 };
@@ -13,8 +13,8 @@ pub struct ComponentSource<'a> {
     pub(crate) object_container_index: ObjectContainerIndex,
     pub(crate) objects: RecursiveRwLockReadGuard<'a, dyn ErasedObjects>,
     pub(crate) pending: &'a Arc<PendingQueue>,
-    /// The guard of the view.
-    pub(crate) guard: &'a Guard,
+    /// The guard of the view's session.
+    pub(crate) guard: &'a ContainerGuard,
     /// The tick of the latest round of changes that the previous view of the same view
     /// descriptor could see in this object container.
     pub(crate) last_visit: Tick,
@@ -68,16 +68,16 @@ impl<C: 'static> ComponentRef<'_, C> {
     /// `update` gets the component as it is when the change is applied. If the object is
     /// removed before that, `update` is dropped without being called.
     ///
-    /// `update` runs while the object's type is locked for writing, so taking a view in it
-    /// panics.
+    /// `update` runs while the object's type is locked for writing, so entering a session in
+    /// it panics.
     pub fn update_later(&self, update: impl FnOnce(&mut C) + Send + 'static) {
         let Some(&object_index) = self.source.objects.indices_by_position().get(self.position)
         else {
             return;
         };
 
-        self.source.pending.push(
-            self.source.guard,
+        self.source.guard.buffer(
+            self.source.pending,
             UpdateComponent::new(
                 ObjectIndex::new(self.source.object_container_index, object_index),
                 self.component_container_id,

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use nalfecs::{Container, Guard, ObjectIndex, component_types, components};
+use nalfecs::{Container, ContainerGuard, ObjectIndex, Session, component_types, components};
 
 /// How long a test waits for something that must happen before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,11 +39,12 @@ fn container() -> Container {
 
 /// The sizes of all asteroids, sorted.
 fn sizes(container: &Container) -> Vec<i32> {
-    let guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let descriptor = container.view_descriptor(component_types!(Size));
     let mut sizes = Vec::new();
     container
-        .view(&guard, &descriptor)
+        .enter(&mut guard)
+        .view(&descriptor)
         .for_each(|_index, components!(size)| sizes.push(size.0));
     sizes.sort_unstable();
 
@@ -52,7 +53,7 @@ fn sizes(container: &Container) -> Vec<i32> {
 
 #[test]
 fn try_add_stores_the_object_and_returns_its_index() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
 
     let small = container
@@ -63,7 +64,8 @@ fn try_add_stores_the_object_and_returns_its_index() {
         .expect("the container stores asteroids");
 
     let descriptor = container.view_descriptor(component_types!(Size));
-    let view = container.view(&guard, &descriptor);
+    let session = container.enter(&mut guard);
+    let view = session.view(&descriptor);
     let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| *size);
     assert_ne!(small, large);
     assert_eq!(size_of(small), Some(Size(1)));
@@ -72,7 +74,7 @@ fn try_add_stores_the_object_and_returns_its_index() {
 
 #[test]
 fn an_added_object_can_be_removed_by_its_index() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let asteroid = container
         .try_add(&mut guard, Asteroid { size: Size(1) })
@@ -85,7 +87,7 @@ fn an_added_object_can_be_removed_by_its_index() {
 
 #[test]
 fn both_adds_return_an_object_of_a_type_the_container_does_not_store() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
 
     let not_added = container
@@ -122,17 +124,18 @@ fn both_adds_return_an_object_of_a_type_the_container_does_not_store() {
 
 #[test]
 fn try_add_later_stores_the_object_when_the_queue_is_applied() {
-    let guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Size));
 
     {
-        let view = container.view(&guard, &descriptor);
-        container
-            .try_add_later(&guard, Asteroid { size: Size(1) })
+        let session = container.enter(&mut guard);
+        let view = session.view(&descriptor);
+        session
+            .try_add_later(Asteroid { size: Size(1) })
             .expect("the container stores asteroids");
 
-        // Nothing is applied while the guard has a view.
+        // Nothing is applied during the session.
         assert_eq!(view.len(), 0);
     }
 
@@ -141,7 +144,7 @@ fn try_add_later_stores_the_object_when_the_queue_is_applied() {
 
 #[test]
 fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     for size in [4, 1] {
         container
@@ -151,13 +154,16 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
     let descriptor = container.view_descriptor(component_types!(Size));
 
     // Each asteroid gets a copy.
-    container
-        .view(&guard, &descriptor)
-        .for_each(|_index, components!(size)| {
-            container
-                .try_add_later(&guard, Asteroid { size: *size })
-                .expect("the container stores asteroids");
-        });
+    {
+        let session = container.enter(&mut guard);
+        session
+            .view(&descriptor)
+            .for_each(|_index, components!(size)| {
+                session
+                    .try_add_later(Asteroid { size: *size })
+                    .expect("the container stores asteroids");
+            });
+    }
     assert_eq!(sizes(&container), [1, 1, 4, 4]);
 
     // Each large asteroid splits in two: it shrinks, and a new one of its type is queued while
@@ -165,7 +171,7 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
     container.bulk_update_later(&guard, &descriptor, {
         let container = container.clone();
         // The update has no guard of its caller at hand.
-        let guard = Guard::new();
+        let guard = ContainerGuard::new();
         move |_index, components!(mut size)| {
             if size.0 > 1 {
                 size.0 /= 2;
@@ -182,24 +188,25 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
 
 #[test]
 fn a_queued_object_is_added_in_queue_order() {
-    let guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Size));
     let visited = Arc::new(Mutex::new(Vec::new()));
-    let record_visits_later = || {
+    let record_visits_later = |session: &Session| {
         let visited = Arc::clone(&visited);
-        container.bulk_update_later(&guard, &descriptor, move |_index, components!(size)| {
+        session.bulk_update_later(&descriptor, move |_index, components!(size)| {
             visited.lock().unwrap().push(size.0);
         });
     };
 
     {
-        let _view = container.view(&guard, &descriptor);
-        record_visits_later();
-        container
-            .try_add_later(&guard, Asteroid { size: Size(5) })
+        let session = container.enter(&mut guard);
+        let _view = session.view(&descriptor);
+        record_visits_later(&session);
+        session
+            .try_add_later(Asteroid { size: Size(5) })
             .expect("the container stores asteroids");
-        record_visits_later();
+        record_visits_later(&session);
     }
 
     // Only the second bulk update found the asteroid.
@@ -207,27 +214,15 @@ fn a_queued_object_is_added_in_queue_order() {
 }
 
 #[test]
-fn try_add_cannot_be_called_while_a_view_of_the_guard_exists() {
+fn try_add_cannot_be_called_during_a_session_of_the_guard() {
     let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/try_add_under_a_view.rs");
-}
-
-#[test]
-#[should_panic(expected = "`try_add` can't be called while a view of the guard exists")]
-fn try_add_panics_after_a_view_of_the_guard_was_leaked() {
-    let mut guard = Guard::new();
-    let container = container();
-    let descriptor = container.view_descriptor(component_types!(Size));
-
-    // The asteroids stay locked for reading, so `try_add` would wait forever.
-    std::mem::forget(container.view(&guard, &descriptor));
-    let _ = container.try_add(&mut guard, Asteroid { size: Size(1) });
+    tests.compile_fail("tests/ui/try_add_during_a_session.rs");
 }
 
 #[test]
 #[should_panic(expected = "`try_add` can't be called while this thread applies queued operations")]
 fn try_add_panics_in_a_queued_closure() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     container
         .try_add(&mut guard, Asteroid { size: Size(1) })
@@ -237,7 +232,7 @@ fn try_add_panics_in_a_queued_closure() {
     container.bulk_update_later(&guard, &descriptor, {
         let container = container.clone();
         move |_index, components!(_size)| {
-            let _ = container.try_add(&mut Guard::new(), Asteroid { size: Size(2) });
+            let _ = container.try_add(&mut ContainerGuard::new(), Asteroid { size: Size(2) });
         }
     });
     container.apply_pending(&mut guard);
@@ -245,7 +240,7 @@ fn try_add_panics_in_a_queued_closure() {
 
 #[test]
 fn try_add_waits_for_the_views_of_other_threads() {
-    let mut guard = Guard::new();
+    let mut guard = ContainerGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Size));
     let view_is_dropped = AtomicBool::new(false);
@@ -257,13 +252,15 @@ fn try_add_waits_for_the_views_of_other_threads() {
             let (container, descriptor, view_is_dropped) =
                 (&container, &descriptor, &view_is_dropped);
             move || {
-                let guard = Guard::new();
-                let view = container.view(&guard, descriptor);
+                let mut guard = ContainerGuard::new();
+                let session = container.enter(&mut guard);
+                let view = session.view(descriptor);
                 viewing_sender.send(()).expect("the main thread waits");
 
                 thread::sleep(Duration::from_millis(50));
                 view_is_dropped.store(true, Ordering::SeqCst);
                 drop(view);
+                drop(session);
             }
         });
         viewing.recv().expect("the other thread takes its view");
@@ -287,12 +284,13 @@ fn try_add_gets_in_while_views_overlap() {
         .map(|_| {
             let (container, stop) = (container.clone(), Arc::clone(&stop));
             thread::spawn(move || {
-                let guard = Guard::new();
+                let mut guard = ContainerGuard::new();
                 let descriptor = container.view_descriptor(component_types!(Size));
                 while !stop.load(Ordering::Relaxed) {
-                    let _outer = container.view(&guard, &descriptor);
+                    let session = container.enter(&mut guard);
+                    let _outer = session.view(&descriptor);
                     for _ in 0..4 {
-                        black_box(container.view(&guard, &descriptor).len());
+                        black_box(session.view(&descriptor).len());
                     }
                 }
             })
@@ -304,7 +302,7 @@ fn try_add_gets_in_while_views_overlap() {
     let adder = thread::spawn({
         let container = container.clone();
         move || {
-            let mut guard = Guard::new();
+            let mut guard = ContainerGuard::new();
             for size in 0..100 {
                 container
                     .try_add(&mut guard, Asteroid { size: Size(size) })
@@ -335,7 +333,7 @@ fn objects_added_by_several_threads_get_their_own_indices() {
             .map(|thread| {
                 let container = &container;
                 scope.spawn(move || {
-                    let mut guard = Guard::new();
+                    let mut guard = ContainerGuard::new();
                     (0..100)
                         .map(|n| {
                             container

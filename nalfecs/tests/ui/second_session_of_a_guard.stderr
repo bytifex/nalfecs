@@ -1,0 +1,11 @@
+error[E0499]: cannot borrow `guard` as mutable more than once at a time
+  --> tests/ui/second_session_of_a_guard.rs:17:41
+   |
+15 |     let session = container.enter(&mut guard);
+   |                                   ---------- first mutable borrow occurs here
+16 |     // Every view of a task comes from its one session.
+17 |     let other_session = container.enter(&mut guard);
+   |                                         ^^^^^^^^^^ second mutable borrow occurs here
+...
+20 |         session.view(&descriptor).len(),
+   |         ------- first borrow later used here

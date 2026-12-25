@@ -2,11 +2,11 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockWriteGuard, RwLock, RwLockWrit
 
 use crate::{WouldBlock, view::WhenLocked};
 
-/// What a guard passes before it takes its first view, and what a thread closes while it waits
-/// for the views to end.
+/// What a session passes when it starts, and what a thread closes while it waits for the views
+/// to end.
 ///
-/// A guard that has a view already doesn't pass the gate again. So while the gate is closed,
-/// the lock holders can go on and finish, and no new ones start.
+/// The views of a session don't pass the gate again. So while the gate is closed, the sessions
+/// that exist can go on and finish, and no new ones start.
 #[derive(Default)]
 pub(crate) struct Gate {
     /// Read to pass, written to close. A thread waiting to close keeps others from passing.
@@ -28,8 +28,8 @@ impl Gate {
 
     /// Locks `lock` for writing, and closes the gate for as long as it has to wait for that.
     ///
-    /// The lock's readers can then finish, and no thread without a lock becomes a new reader,
-    /// so the wait ends.
+    /// The lock's readers can then finish, and no new session starts. A session that exists
+    /// can still become a reader, so the wait ends when those sessions do.
     pub(crate) fn write<'a, T: ?Sized>(
         &self,
         lock: &'a RecursiveRwLock<T>,
