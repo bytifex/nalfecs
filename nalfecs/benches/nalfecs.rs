@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nalfecs::{Container, ObjectIndex, component_types, components};
+use nalfecs::{Container, Guard, ObjectIndex, component_types, components};
 
 pub struct C0(pub u64);
 pub struct C1(pub u64);
@@ -80,9 +80,14 @@ fn new_container() -> Container {
 
 /// A container with `OBJECTS` bodies, and their indices.
 fn bodies() -> (Container, Vec<ObjectIndex>) {
+    let mut guard = Guard::new();
     let container = new_container();
     let indices = (0..OBJECTS)
-        .map(|id| container.try_add(body(id)).expect("bodies are stored"))
+        .map(|id| {
+            container
+                .try_add(&mut guard, body(id))
+                .expect("bodies are stored")
+        })
         .collect();
 
     (container, indices)
@@ -90,10 +95,15 @@ fn bodies() -> (Container, Vec<ObjectIndex>) {
 
 /// A container with `OBJECTS` objects, half of them bodies and half of them markers.
 fn bodies_and_markers() -> Container {
+    let mut guard = Guard::new();
     let container = new_container();
     for id in 0..OBJECTS / 2 {
-        container.try_add(body(id)).expect("bodies are stored");
-        container.try_add(marker(id)).expect("markers are stored");
+        container
+            .try_add(&mut guard, body(id))
+            .expect("bodies are stored");
+        container
+            .try_add(&mut guard, marker(id))
+            .expect("markers are stored");
     }
 
     container
@@ -101,6 +111,7 @@ fn bodies_and_markers() -> Container {
 
 /// A container with `OBJECTS` wide objects.
 fn wides() -> Container {
+    let mut guard = Guard::new();
     let container = Container::builder().with_container_of::<Wide>().build();
     for id in 0..OBJECTS as u64 {
         let wide = Wide {
@@ -113,7 +124,9 @@ fn wides() -> Container {
             c6: C6(id),
             c7: C7(id),
         };
-        container.try_add(wide).expect("wide objects are stored");
+        container
+            .try_add(&mut guard, wide)
+            .expect("wide objects are stored");
     }
 
     container
@@ -158,6 +171,7 @@ fn timed(f: impl FnOnce()) -> Duration {
 }
 
 fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
+    let guard = Guard::new();
     let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
 
     benchmarks.bench(
@@ -166,7 +180,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let mut sum = 0;
-                for object_type in container.view(&descriptor).object_types() {
+                for object_type in container.view(&guard, &descriptor).object_types() {
                     for (_index, components!(c0, c1, c2)) in object_type.iter() {
                         sum += c0.0 + c1.0 + c2.0;
                     }
@@ -183,7 +197,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
             timed(|| {
                 let mut sum = 0;
                 container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .for_each(|_index, components!(c0, c1, c2)| sum += c0.0 + c1.0 + c2.0);
                 black_box(sum);
             })
@@ -196,7 +210,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let sum = container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .fold(0, |sum, _index, components!(c0, c1, c2)| {
                         sum + c0.0 + c1.0 + c2.0
                     });
@@ -211,7 +225,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let sum: u64 = container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .sum(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0);
                 black_box(sum);
             })
@@ -225,7 +239,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let count = container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .count(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(count);
             })
@@ -238,7 +252,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let any = container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .any(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(any);
             })
@@ -251,7 +265,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let all = container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .all(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 != u64::MAX);
                 black_box(all);
             })
@@ -263,7 +277,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         OBJECTS,
         || {
             timed(|| {
-                let view = container.view(&descriptor);
+                let view = container.view(&guard, &descriptor);
                 let found =
                     view.find(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(found.is_some());
@@ -274,6 +288,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
 
 /// Like `iterate`, but the loop also uses each object's index.
 fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
+    let guard = Guard::new();
     let descriptor = container.view_descriptor(component_types!(C0, C1, C2));
 
     benchmarks.bench(
@@ -283,7 +298,7 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
             timed(|| {
                 let mut sum = 0;
                 container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .for_each(|index, components!(c0, c1, c2)| {
                         black_box(index);
                         sum += c0.0 + c1.0 + c2.0;
@@ -299,7 +314,7 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
         || {
             timed(|| {
                 let mut sum = 0;
-                for object_type in container.view(&descriptor).object_types() {
+                for object_type in container.view(&guard, &descriptor).object_types() {
                     for (index, components!(c0, c1, c2)) in object_type.iter() {
                         black_box(index);
                         sum += c0.0 + c1.0 + c2.0;
@@ -316,7 +331,7 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
 /// Each list is iterated by several loops. With a single loop the compiler inlines the
 /// iterator whatever it costs, which hides an iterator that is too costly to inline.
 macro_rules! iterate_wide {
-    ($benchmarks:expr, $container:expr, $count:literal, $($component:ident: $type:ident),+) => {{
+    ($benchmarks:expr, $container:expr, $guard:expr, $count:literal, $($component:ident: $type:ident),+) => {{
         let descriptor = $container.view_descriptor(component_types!($($type),+));
 
         $benchmarks.bench(
@@ -326,7 +341,7 @@ macro_rules! iterate_wide {
                 timed(|| {
                     let mut sum = 0;
                     $container
-                        .view(&descriptor)
+                        .view($guard, &descriptor)
                         .for_each(|index, components!($($component),+)| {
                             black_box(index);
                             $(sum += $component.0;)+
@@ -343,7 +358,7 @@ macro_rules! iterate_wide {
                 timed(|| {
                     let mut sum = 0;
                     $container
-                        .view(&descriptor)
+                        .view($guard, &descriptor)
                         .for_each(|_index, components!($($component),+)| {
                             $(sum += $component.0;)+
                         });
@@ -358,7 +373,7 @@ macro_rules! iterate_wide {
             || {
                 timed(|| {
                     let mut sum = 0;
-                    for object_type in $container.view(&descriptor).object_types() {
+                    for object_type in $container.view($guard, &descriptor).object_types() {
                         for (_index, components!($($component),+)) in object_type.iter() {
                             $(sum += $component.0;)+
                         }
@@ -371,15 +386,18 @@ macro_rules! iterate_wide {
 }
 
 fn iterate_long_lists(benchmarks: &Benchmarks) {
+    let guard = Guard::new();
     let container = wides();
 
-    iterate_wide!(benchmarks, container, 4, c0: C0, c1: C1, c2: C2, c3: C3);
+    iterate_wide!(benchmarks, container, &guard, 4, c0: C0, c1: C1, c2: C2, c3: C3);
     iterate_wide!(
-        benchmarks, container, 8, c0: C0, c1: C1, c2: C2, c3: C3, c4: C4, c5: C5, c6: C6, c7: C7
+        benchmarks, container, &guard, 8, c0: C0, c1: C1, c2: C2, c3: C3, c4: C4, c5: C5, c6: C6,
+        c7: C7
     );
 }
 
 fn look_up(benchmarks: &Benchmarks) {
+    let guard = Guard::new();
     let (container, indices) = bodies();
     let lookups = lookups(&indices);
     let descriptor = container.view_descriptor(component_types!(C0, C1));
@@ -389,7 +407,7 @@ fn look_up(benchmarks: &Benchmarks) {
         LOOKUPS,
         || {
             timed(|| {
-                let view = container.view(&descriptor);
+                let view = container.view(&guard, &descriptor);
                 let mut sum = 0;
                 for index in &lookups {
                     if let Some(components!(c0, c1)) = view.get(*index) {
@@ -408,7 +426,9 @@ fn look_up(benchmarks: &Benchmarks) {
             timed(|| {
                 let mut sum = 0;
                 for index in &lookups {
-                    if let Some(components!(c0, c1)) = container.view(&descriptor).get(*index) {
+                    if let Some(components!(c0, c1)) =
+                        container.view(&guard, &descriptor).get(*index)
+                    {
                         sum += c0.0 + c1.0;
                     }
                 }
@@ -420,13 +440,14 @@ fn look_up(benchmarks: &Benchmarks) {
     benchmarks.bench("take and drop a view of 2 components", LOOKUPS, || {
         timed(|| {
             for _ in 0..LOOKUPS {
-                black_box(container.view(&descriptor).len());
+                black_box(container.view(&guard, &descriptor).len());
             }
         })
     });
 }
 
 fn write(benchmarks: &Benchmarks) {
+    let mut guard = Guard::new();
     let (container, _indices) = bodies();
     let descriptor = container.view_descriptor(component_types!(C1));
 
@@ -435,8 +456,10 @@ fn write(benchmarks: &Benchmarks) {
         OBJECTS,
         || {
             timed(|| {
-                container.bulk_update_later(&descriptor, |_index, components!(mut c1)| c1.0 += 1);
-                container.apply_pending();
+                container.bulk_update_later(&guard, &descriptor, |_index, components!(mut c1)| {
+                    c1.0 += 1
+                });
+                container.apply_pending(&mut guard);
             })
         },
     );
@@ -447,22 +470,23 @@ fn write(benchmarks: &Benchmarks) {
         || {
             timed(|| {
                 container
-                    .view(&descriptor)
+                    .view(&guard, &descriptor)
                     .for_each(|_index, components!(c1)| {
                         c1.update_later(|c1| c1.0 += 1);
                     });
-                container.apply_pending();
+                container.apply_pending(&mut guard);
             })
         },
     );
 }
 
 fn add_and_remove(benchmarks: &Benchmarks) {
+    let mut guard = Guard::new();
     benchmarks.bench("add: try_add", OBJECTS, || {
         let container = new_container();
         timed(|| {
             for id in 0..OBJECTS {
-                black_box(container.try_add(body(id)).is_ok());
+                black_box(container.try_add(&mut guard, body(id)).is_ok());
             }
         })
     });
@@ -471,9 +495,9 @@ fn add_and_remove(benchmarks: &Benchmarks) {
         let container = new_container();
         timed(|| {
             for id in 0..OBJECTS {
-                black_box(container.try_add_later(body(id)).is_ok());
+                black_box(container.try_add_later(&guard, body(id)).is_ok());
             }
-            container.apply_pending();
+            container.apply_pending(&mut guard);
         })
     });
 
@@ -481,24 +505,25 @@ fn add_and_remove(benchmarks: &Benchmarks) {
         let (container, indices) = bodies();
         timed(|| {
             for index in &indices {
-                container.remove_later(*index);
+                container.remove_later(&guard, *index);
             }
-            container.apply_pending();
+            container.apply_pending(&mut guard);
         })
     });
 }
 
 /// Threads that queue removals at the same time. The time is that of all threads together.
 fn queue_from_threads(benchmarks: &Benchmarks) {
+    let mut guard = Guard::new();
     const THREADS: usize = 4;
 
     let (container, indices) = bodies();
     let descriptor = container.view_descriptor(component_types!(C0));
     // The removal of an object that is gone costs its queueing, and little when it is applied.
     for index in &indices {
-        container.remove_later(*index);
+        container.remove_later(&guard, *index);
     }
-    container.apply_pending();
+    container.apply_pending(&mut guard);
 
     for (in_a_view, name) in [
         (false, "queue: remove_later, 4 threads at once"),
@@ -511,7 +536,7 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
             let barrier = Barrier::new(THREADS);
             let queueing = {
                 // Held so that no thread applies the queue within its time when its view ends.
-                let _view = container.view(&descriptor);
+                let _view = container.view(&guard, &descriptor);
                 std::thread::scope(|scope| {
                     let threads: Vec<_> = indices
                         .chunks(OBJECTS / THREADS)
@@ -519,11 +544,13 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
                             let (container, descriptor, barrier) =
                                 (&container, &descriptor, &barrier);
                             scope.spawn(move || {
+                                let guard = Guard::new();
                                 barrier.wait();
                                 timed(|| {
-                                    let _view = in_a_view.then(|| container.view(descriptor));
+                                    let _view =
+                                        in_a_view.then(|| container.view(&guard, descriptor));
                                     for index in indices {
-                                        container.remove_later(*index);
+                                        container.remove_later(&guard, *index);
                                     }
                                 })
                             })
@@ -536,7 +563,7 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
                         .sum::<Duration>()
                 })
             };
-            container.apply_pending();
+            container.apply_pending(&mut guard);
 
             queueing
         });

@@ -13,7 +13,8 @@ edition = "2024"
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
 syn = "3.0.10"
-parking_lot = "0.13.0"
+# `send_guard`: a view holds lock guards, and can change its thread with the task it is in.
+parking_lot = { version = "0.13.0", features = ["send_guard"] }
 tokio = "1.55.0"
 rand = "0.10.5"
 trybuild = "1.0.128"

@@ -16,7 +16,8 @@ use crate::{
 /// }
 ///
 /// let container = nalfecs::Container::builder().with_container_of::<Ball>().build();
-/// let ball = container.try_add(Ball { position: Position(0.0) });
+/// let mut guard = nalfecs::Guard::new();
+/// let ball = container.try_add(&mut guard, Ball { position: Position(0.0) });
 /// assert!(ball.is_ok());
 /// ```
 #[derive(Default)]

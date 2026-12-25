@@ -4,49 +4,42 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectIndex, ObjectIndexInObjectContainer, WouldBlock,
-    component_ref::ComponentSource,
-    container::ContainerShared,
-    lock_scope::{self, ViewScope},
-    object_container::ObjectContainer,
-    pending,
-    view_descriptor::ViewDescriptorPart,
+    ComponentList, Guard, ObjectIndex, ObjectIndexInObjectContainer, WouldBlock,
+    component_ref::ComponentSource, container::ContainerShared, guard::HeldView,
+    object_container::ObjectContainer, view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
 ///
 /// The components are locked for reading while the view exists.
+///
+/// A view can be sent to another thread, and held across an `.await`; see [`Guard`] for what
+/// to keep in mind then.
 pub struct View<'a, L> {
-    // The fields are dropped in this order: the locks are released, then the view is no longer
-    // counted for its thread, and then queued operations are applied.
+    // The fields are dropped in this order: the locks are released; then the view is no longer
+    // counted for its guard, which hands over what was queued through it if this was its last
+    // view; and then queued operations are applied.
     parts: SboVec<ViewPart<'a>, 8>,
-    _scope: ViewScope,
+    _held: HeldView<'a>,
     _try_apply_pending: TryApplyPendingOnDrop<'a>,
     _component_list: PhantomData<fn() -> L>,
-}
-
-impl<L> Drop for View<'_, L> {
-    fn drop(&mut self) {
-        // This is the thread's last view: what the thread queued while it held views goes to
-        // the queues now, before `_try_apply_pending` applies this container's.
-        if lock_scope::held_views() == 1 {
-            pending::hand_over_buffered(&self._try_apply_pending.container.pending);
-        }
-    }
 }
 
 /// Applies queued operations when it is dropped, as far as that needs no waiting.
 struct TryApplyPendingOnDrop<'a> {
     container: &'a ContainerShared,
+    guard: &'a Guard,
 }
 
 impl Drop for TryApplyPendingOnDrop<'_> {
     fn drop(&mut self) {
         // An operation that panics during a panic would abort the program.
         if !std::thread::panicking() {
-            self.container
-                .pending
-                .try_apply(&self.container.object_containers, &self.container.clock);
+            self.container.pending.try_apply(
+                self.guard,
+                &self.container.object_containers,
+                &self.container.clock,
+            );
         }
     }
 }
@@ -62,9 +55,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Locks the object containers of `parts`, which are parts of a view descriptor for the
     /// list `L` that was created for `container`.
     ///
-    /// If the current thread holds no view yet, it passes the container's gate first. Before
-    /// that, and when the view is dropped, it applies the container's queued operations as far
-    /// as that needs no waiting.
+    /// If `guard` has no view yet, it passes the container's gate first. Before that, and when
+    /// the view is dropped, it applies the container's queued operations as far as that needs
+    /// no waiting.
     ///
     /// Fails only with [`WhenLocked::GiveUp`].
     ///
@@ -75,16 +68,17 @@ impl<'a, L: ComponentList> View<'a, L> {
     #[track_caller]
     pub(crate) fn lock(
         container: &'a ContainerShared,
+        guard: &'a Guard,
         parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         container
             .pending
-            .try_apply(&container.object_containers, &container.clock);
+            .try_apply(guard, &container.object_containers, &container.clock);
 
-        // Entered before any lock is taken, so that it panics instead of waiting.
-        let scope = ViewScope::enter();
-        if scope.is_outermost() {
+        // Counted before any lock is taken, so that it panics instead of waiting.
+        let held = guard.enter_view(&container.pending);
+        if held.is_outermost() {
             container.gate.pass(when_locked)?;
         }
 
@@ -99,6 +93,7 @@ impl<'a, L: ComponentList> View<'a, L> {
                     object_container.as_ref(),
                     part_descriptor,
                     container,
+                    guard,
                     when_locked,
                 )
             })
@@ -106,8 +101,8 @@ impl<'a, L: ComponentList> View<'a, L> {
 
         Ok(Self {
             parts,
-            _scope: scope,
-            _try_apply_pending: TryApplyPendingOnDrop { container },
+            _held: held,
+            _try_apply_pending: TryApplyPendingOnDrop { container, guard },
             _component_list: PhantomData,
         })
     }
@@ -148,15 +143,16 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// over it. It is for what a closure can't do, such as a loop with `break`.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// let mut sum = 0.0;
     /// for object_type in view.object_types() {
     ///     for (_index, components!(position, velocity)) in object_type.iter() {
@@ -175,15 +171,16 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Calls `f` for each object of the view, with the object's index and components.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// view.for_each(|_index, components!(position, velocity)| {
     ///     let moved = position.0 + velocity.0;
     ///     position.update_later(move |position| position.0 = moved);
@@ -203,15 +200,16 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Returns what `f` returned for the last object, or `init` if the view has no objects.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// let fastest = view.fold(0.0, |fastest: f32, _index, components!(_position, velocity)| {
     ///     fastest.max(velocity.0)
     /// });
@@ -235,15 +233,16 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// The sum of what `f` returns for the objects of the view.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// let sum: f32 = view.sum(|_index, components!(position, velocity)| position.0 * velocity.0);
     /// # assert_eq!(sum, 2.0);
     /// ```
@@ -274,15 +273,16 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// The objects after it are not visited.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// let moving = view.find(|_index, components!(_position, velocity)| velocity.0 != 0.0);
     /// # assert!(moving.is_some());
     /// if let Some((_index, components!(position, _velocity))) = moving {
@@ -346,6 +346,7 @@ impl<'a> ViewPart<'a> {
         object_container: &'a dyn ObjectContainer,
         descriptor: &'a ViewDescriptorPart,
         container: &'a ContainerShared,
+        guard: &'a Guard,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         let objects = read(object_container.objects(), when_locked)?;
@@ -358,6 +359,7 @@ impl<'a> ViewPart<'a> {
                 object_container_index: descriptor.object_container_index,
                 objects,
                 pending: &container.pending,
+                guard,
                 last_visit,
             },
         })
@@ -419,14 +421,15 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// which finds where the object type stores its components on every call.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # let bullets = [container.try_add(Bullet { position: Position(1.0) }).unwrap()];
+    /// # let mut guard = Guard::new();
+    /// # let bullets = [container.try_add(&mut guard, Bullet { position: Position(1.0) }).unwrap()];
     /// # let descriptor = container.view_descriptor(component_types!(Position));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// let mut sum = 0.0;
     /// for object_type in view.object_types() {
     ///     for bullet in &bullets {
@@ -458,15 +461,16 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// Iterates over the objects, with their components.
     ///
     /// ```
-    /// # use nalfecs::{Container, component_types, components};
+    /// # use nalfecs::{Container, Guard, component_types, components};
     /// # pub struct Position(pub f32);
     /// # pub struct Velocity(pub f32);
     /// # #[nalfecs::object]
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
-    /// # container.try_add(Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # let mut guard = Guard::new();
+    /// # container.try_add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// let view = container.view(&descriptor);
+    /// let view = container.view(&guard, &descriptor);
     /// for object_type in view.object_types() {
     ///     for (_index, components!(position, velocity)) in object_type.iter() {
     ///         let moved = position.0 + velocity.0;

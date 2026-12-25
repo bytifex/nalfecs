@@ -5,13 +5,13 @@ use std::{
 };
 
 use crate::{
-    ComponentList, ComponentTypes, ContainerBuilder, Covers, Object, ObjectContainerIndex,
+    ComponentList, ComponentTypes, ContainerBuilder, Covers, Guard, Object, ObjectContainerIndex,
     ObjectIndex, ObjectTypeNotStored, TryViewOnError, UnknownObjectType, View, ViewDescriptor,
     WouldBlock,
     add_object::AddObject,
+    apply_scope,
     bulk_update::BulkUpdate,
     gate::Gate,
-    lock_scope,
     object_container::{ObjectContainer, ObjectContainerOf},
     pending::{PendingQueue, RemoveObject},
     tick::ChangeClock,
@@ -27,7 +27,7 @@ pub(crate) struct ContainerShared {
     /// position.
     pub(crate) object_containers: Vec<Box<dyn ObjectContainer>>,
     object_container_indices_by_type: HashMap<TypeId, ObjectContainerIndex>,
-    /// Shared with the buffers of the threads that queue while they hold a view.
+    /// Shared with the guards that keep operations for it while they have a view.
     pub(crate) pending: Arc<PendingQueue>,
     pub(crate) gate: Gate,
     pub(crate) clock: ChangeClock,
@@ -83,13 +83,19 @@ impl Container {
     }
 
     /// Locks the components of `descriptor` for reading, and waits for the locks if it has to.
+    /// The view counts for `guard`.
     ///
     /// # Panics
     ///
-    /// If `descriptor` was created by another container.
+    /// If `descriptor` was created by another container, or if the current thread is applying
+    /// queued operations.
     #[track_caller]
-    pub fn view<'a, L: ComponentList>(&'a self, descriptor: &'a ViewDescriptor<L>) -> View<'a, L> {
-        match self.lock_view(descriptor, WhenLocked::Wait) {
+    pub fn view<'a, L: ComponentList>(
+        &'a self,
+        guard: &'a Guard,
+        descriptor: &'a ViewDescriptor<L>,
+    ) -> View<'a, L> {
+        match self.lock_view(guard, descriptor, WhenLocked::Wait) {
             Ok(view) => view,
             Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
         }
@@ -99,9 +105,10 @@ impl Container {
     #[track_caller]
     pub fn try_view<'a, L: ComponentList>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
     ) -> Result<View<'a, L>, WouldBlock> {
-        self.lock_view(descriptor, WhenLocked::GiveUp)
+        self.lock_view(guard, descriptor, WhenLocked::GiveUp)
     }
 
     /// Like [`view`](Self::view), but only of the objects of type `T`.
@@ -111,13 +118,15 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If `descriptor` was created by another container.
+    /// If `descriptor` was created by another container, or if the current thread is applying
+    /// queued operations.
     #[track_caller]
     pub fn view_on<'a, T: Object, L: Covers<T>>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
     ) -> Result<View<'a, L>, ObjectTypeNotStored> {
-        match self.lock_view_on::<T, L>(descriptor, WhenLocked::Wait) {
+        match self.lock_view_on::<T, L>(guard, descriptor, WhenLocked::Wait) {
             Ok(view) => Ok(view),
             Err(TryViewOnError::ObjectTypeNotStored(error)) => Err(error),
             Err(TryViewOnError::WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
@@ -128,23 +137,26 @@ impl Container {
     #[track_caller]
     pub fn try_view_on<'a, T: Object, L: Covers<T>>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
     ) -> Result<View<'a, L>, TryViewOnError> {
-        self.lock_view_on::<T, L>(descriptor, WhenLocked::GiveUp)
+        self.lock_view_on::<T, L>(guard, descriptor, WhenLocked::GiveUp)
     }
 
     #[track_caller]
     fn lock_view<'a, L: ComponentList>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, WouldBlock> {
-        self.lock_view_parts(descriptor, descriptor.parts.iter(), when_locked)
+        self.lock_view_parts(guard, descriptor, descriptor.parts.iter(), when_locked)
     }
 
     #[track_caller]
     fn lock_view_on<'a, T: Object, L: ComponentList>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, TryViewOnError> {
@@ -161,7 +173,7 @@ impl Container {
             .iter()
             .filter(|part| part.object_container_index == object_container_index);
 
-        self.lock_view_parts(descriptor, parts, when_locked)
+        self.lock_view_parts(guard, descriptor, parts, when_locked)
             .map_err(|WouldBlock| TryViewOnError::WouldBlock)
     }
 
@@ -169,13 +181,14 @@ impl Container {
     #[track_caller]
     fn lock_view_parts<'a, L: ComponentList>(
         &'a self,
+        guard: &'a Guard,
         descriptor: &'a ViewDescriptor<L>,
         parts: impl Iterator<Item = &'a ViewDescriptorPart>,
         when_locked: WhenLocked,
     ) -> Result<View<'a, L>, WouldBlock> {
         self.assert_created(descriptor);
 
-        View::lock(&self.shared, parts, when_locked)
+        View::lock(&self.shared, guard, parts, when_locked)
     }
 
     /// # Panics
@@ -192,15 +205,23 @@ impl Container {
     /// Stores `object` and returns its index. It waits until no view of the object's type is
     /// left.
     ///
+    /// It takes `guard` by `&mut`, so that no view of the guard can exist: it would wait for
+    /// that view forever. Where a view exists, use [`try_add_later`](Self::try_add_later).
+    ///
     /// It fails if the container wasn't built to store objects of type `T`.
     ///
     /// # Panics
     ///
-    /// If the current thread holds a view or is applying queued operations. Use
-    /// [`try_add_later`](Self::try_add_later) there.
+    /// If the current thread is applying queued operations; use
+    /// [`try_add_later`](Self::try_add_later) there. Also if a view of `guard` was leaked.
     #[track_caller]
-    pub fn try_add<T: Object>(&self, object: T) -> Result<ObjectIndex, UnknownObjectType<T>> {
-        lock_scope::assert_holds_no_lock("`try_add` can't be called", "use `try_add_later` there");
+    pub fn try_add<T: Object>(
+        &self,
+        guard: &mut Guard,
+        object: T,
+    ) -> Result<ObjectIndex, UnknownObjectType<T>> {
+        guard.assert_has_no_view("`try_add` can't be called");
+        apply_scope::assert_not_applying("`try_add` can't be called", "use `try_add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
         else {
@@ -224,7 +245,11 @@ impl Container {
     /// Queues `object` to be stored.
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
-    pub fn try_add_later<T: Object + Send>(&self, object: T) -> Result<(), UnknownObjectType<T>> {
+    pub fn try_add_later<T: Object + Send>(
+        &self,
+        guard: &Guard,
+        object: T,
+    ) -> Result<(), UnknownObjectType<T>> {
         let Some((object_container_index, _object_container)) = self.object_container_of::<T>()
         else {
             return Err(UnknownObjectType { object });
@@ -232,7 +257,7 @@ impl Container {
 
         self.shared
             .pending
-            .push(AddObject::new(object_container_index, object));
+            .push(guard, AddObject::new(object_container_index, object));
         Ok(())
     }
 
@@ -257,14 +282,14 @@ impl Container {
     /// Queues the removal of an object. An object that doesn't exist when the removal is
     /// applied is left out.
     ///
-    /// The operations that one thread queues are applied in the order it queued them. What a
-    /// thread queues while it holds a view reaches the queue when its last view ends, and
-    /// comes behind what other threads queued until then.
+    /// The operations that are queued through one guard are applied in the order they were
+    /// queued. What is queued through a guard while it has a view reaches the queue when its
+    /// last view ends, and comes behind what was queued through other guards until then.
     ///
     /// When queued operations are applied is not specified, except that
     /// [`apply_pending`](Self::apply_pending) applies those that have reached the queue.
-    pub fn remove_later(&self, index: ObjectIndex) {
-        self.shared.pending.push(RemoveObject { index });
+    pub fn remove_later(&self, guard: &Guard, index: ObjectIndex) {
+        self.shared.pending.push(guard, RemoveObject { index });
     }
 
     /// Queues `update` for every object that `descriptor` covers, with the object's components
@@ -278,7 +303,7 @@ impl Container {
     /// If `descriptor` was created by another container, or if its list names a component type
     /// twice.
     #[track_caller]
-    pub fn bulk_update_later<L, F>(&self, descriptor: &ViewDescriptor<L>, update: F)
+    pub fn bulk_update_later<L, F>(&self, guard: &Guard, descriptor: &ViewDescriptor<L>, update: F)
     where
         L: ComponentList,
         F: for<'m> FnMut(ObjectIndex, L::Muts<'m>) + Send + 'static,
@@ -292,22 +317,27 @@ impl Container {
         if !descriptor.parts.is_empty() {
             self.shared
                 .pending
-                .push(BulkUpdate::<L, F>::new(&descriptor.parts, update));
+                .push(guard, BulkUpdate::<L, F>::new(&descriptor.parts, update));
         }
     }
 
     /// Applies the operations that reached the queue before the call, in the order they
     /// reached it, and waits for locks if it has to.
     ///
-    /// What another thread has queued while it holds a view is not among them before that
-    /// thread's last view ends: it is applied then, or by the next call.
+    /// What was queued through another guard while it has a view is not among them before
+    /// that guard's last view ends: it is applied then, or by the next call.
+    ///
+    /// It takes `guard` by `&mut`, so that no view of the guard can exist: it would wait for
+    /// that view forever.
     ///
     /// # Panics
     ///
-    /// If the current thread holds a view, or is applying queued operations already.
+    /// If the current thread is applying queued operations already, or if a view of `guard`
+    /// was leaked.
     #[track_caller]
-    pub fn apply_pending(&self) {
+    pub fn apply_pending(&self, guard: &mut Guard) {
         self.shared.pending.apply(
+            guard,
             &self.shared.object_containers,
             &self.shared.gate,
             &self.shared.clock,

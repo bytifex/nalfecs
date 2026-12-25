@@ -3,11 +3,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use nalfecs::{Container, ObjectIndex, component_types, components};
+use nalfecs::{Container, Guard, ObjectIndex, component_types, components};
 use rand::{RngExt, SeedableRng};
 
 #[test]
 fn field_names_used_by_generated_code() {
+    let mut guard = Guard::new();
     // Each field has a name that the generated code also uses for a local or a parameter.
     #[nalfecs::object]
     struct Named {
@@ -54,14 +55,14 @@ fn field_names_used_by_generated_code() {
     let container = Container::builder().with_container_of::<Named>().build();
     let indices = [1, 2, 3].map(|seed| {
         container
-            .try_add(named(seed))
+            .try_add(&mut guard, named(seed))
             .expect("the container stores this object type")
     });
     let descriptor =
         container.view_descriptor(component_types!(usize, u8, u16, u32, u64, i8, i16, i32));
     let stored = |index: ObjectIndex| -> Option<Components> {
         container
-            .view(&descriptor)
+            .view(&guard, &descriptor)
             .get(index)
             .map(|components!(a, b, c, d, e, f, g, h)| (*a, *b, *c, *d, *e, *f, *g, *h))
     };
@@ -72,7 +73,7 @@ fn field_names_used_by_generated_code() {
     );
 
     // Removing the first object moves the last one into its place.
-    container.remove_later(indices[0]);
+    container.remove_later(&guard, indices[0]);
     assert_eq!(
         indices.map(stored),
         [None, Some(components_of(2)), Some(components_of(3))]
@@ -135,31 +136,38 @@ async fn parallel_add_update_remove() {
             tokio::spawn(async move {
                 // Seeded per task, so that the test does not depend on the system's entropy.
                 let mut rng = rand::rngs::SmallRng::seed_from_u64(task_id as u64 + 1);
+                let mut guard = Guard::new();
 
                 for item_id in 0..ITEMS_PER_TASK {
-                    let add_box = || {
+                    let add_box = |guard: &mut Guard| {
                         container
-                            .try_add(RigidBox {
-                                label: format!("rigid_box_{task_id}_{item_id}"),
-                                rigid_body: component::RigidBody(String::new()),
-                                appearance: component::Appearance(String::new()),
-                            })
+                            .try_add(
+                                guard,
+                                RigidBox {
+                                    label: format!("rigid_box_{task_id}_{item_id}"),
+                                    rigid_body: component::RigidBody(String::new()),
+                                    appearance: component::Appearance(String::new()),
+                                },
+                            )
                             .expect("the container stores rigid boxes")
                     };
-                    let add_sphere = || {
+                    let add_sphere = |guard: &mut Guard| {
                         container
-                            .try_add(RigidSphere {
-                                appearance: component::Appearance(String::new()),
-                                rigid_body: component::RigidBody(String::new()),
-                                label: format!("rigid_sphere_{task_id}_{item_id}"),
-                            })
+                            .try_add(
+                                guard,
+                                RigidSphere {
+                                    appearance: component::Appearance(String::new()),
+                                    rigid_body: component::RigidBody(String::new()),
+                                    label: format!("rigid_sphere_{task_id}_{item_id}"),
+                                },
+                            )
                             .expect("the container stores rigid spheres")
                     };
 
                     let added = if rng.random_bool(0.5) {
-                        [add_box(), add_sphere()]
+                        [add_box(&mut guard), add_sphere(&mut guard)]
                     } else {
-                        [add_sphere(), add_box()]
+                        [add_sphere(&mut guard), add_box(&mut guard)]
                     };
                     indices.lock().expect("mutex poisoned").extend(added);
                 }
@@ -175,17 +183,18 @@ async fn parallel_add_update_remove() {
     let mark_rigid_bodies = tokio::spawn({
         let container = container.clone();
         async move {
+            let mut guard = Guard::new();
             let descriptor = container.view_descriptor(component_types!(component::RigidBody));
             let marked = Arc::new(AtomicUsize::new(0));
 
-            container.bulk_update_later(&descriptor, {
+            container.bulk_update_later(&guard, &descriptor, {
                 let marked = Arc::clone(&marked);
                 move |_index, components!(mut rigid_body)| {
                     rigid_body.0.push_str(MARKER_ONE);
                     marked.fetch_add(1, Ordering::Relaxed);
                 }
             });
-            container.apply_pending();
+            container.apply_pending(&mut guard);
 
             marked.load(Ordering::Relaxed)
         }
@@ -193,16 +202,17 @@ async fn parallel_add_update_remove() {
     let mark_appearances = tokio::spawn({
         let container = container.clone();
         async move {
+            let mut guard = Guard::new();
             let descriptor = container.view_descriptor(component_types!(component::Appearance));
 
             let mut marked = 0;
             container
-                .view(&descriptor)
+                .view(&guard, &descriptor)
                 .for_each(|_index, components!(appearance)| {
                     appearance.update_later(|appearance| appearance.0.push_str(MARKER_TWO));
                     marked += 1;
                 });
-            container.apply_pending();
+            container.apply_pending(&mut guard);
 
             marked
         }
@@ -221,8 +231,9 @@ async fn parallel_add_update_remove() {
         component::RigidBody,
         component::Appearance
     ));
+    let mut guard = Guard::new();
     {
-        let view = container.view(&descriptor);
+        let view = container.view(&guard, &descriptor);
         assert_eq!(view.len(), TOTAL_ITEMS);
         view.for_each(|_index, components!(label, rigid_body, appearance)| {
             assert!(label.starts_with("rigid_"));
@@ -237,12 +248,13 @@ async fn parallel_add_update_remove() {
             let indices = Arc::clone(&indices);
 
             tokio::spawn(async move {
+                let guard = Guard::new();
                 loop {
                     let index = indices.lock().expect("mutex poisoned").pop();
                     let Some(index) = index else {
                         break;
                     };
-                    container.remove_later(index);
+                    container.remove_later(&guard, index);
                 }
             })
         })
@@ -250,7 +262,7 @@ async fn parallel_add_update_remove() {
     for remove_task in remove_tasks {
         remove_task.await.expect("a remove task panicked");
     }
-    container.apply_pending();
+    container.apply_pending(&mut guard);
 
-    assert!(container.view(&descriptor).is_empty());
+    assert!(container.view(&guard, &descriptor).is_empty());
 }

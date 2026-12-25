@@ -2,10 +2,10 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockWriteGuard, RwLock, RwLockWrit
 
 use crate::{WouldBlock, view::WhenLocked};
 
-/// What threads pass before they take their first lock, and what a thread closes while it waits
-/// for the others to release theirs.
+/// What a guard passes before it takes its first view, and what a thread closes while it waits
+/// for the views to end.
 ///
-/// A thread that holds locks already doesn't pass the gate again. So while the gate is closed,
+/// A guard that has a view already doesn't pass the gate again. So while the gate is closed,
 /// the lock holders can go on and finish, and no new ones start.
 #[derive(Default)]
 pub(crate) struct Gate {

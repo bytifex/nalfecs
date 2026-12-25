@@ -1,7 +1,7 @@
 error[E0277]: `Rock` has no component of type `Health`
-  --> tests/ui/view_on_lacks_component.rs:16:42
+  --> tests/ui/view_on_lacks_component.rs:17:42
    |
-16 |     let view = container.view_on::<Rock, _>(&descriptor).unwrap();
+17 |     let view = container.view_on::<Rock, _>(&guard, &descriptor).unwrap();
    |                          -------         ^ a view on `Rock` needs a `Health` component
    |                          |
    |                          required by a bound introduced by this call

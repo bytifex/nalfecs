@@ -7,7 +7,7 @@ use std::{
     hint::black_box,
 };
 
-use nalfecs::{Container, ObjectIndex, component_types, components};
+use nalfecs::{Container, Guard, ObjectIndex, component_types, components};
 
 struct CountingAllocator;
 
@@ -57,6 +57,7 @@ pub struct Rock {
 
 /// A container with 100 enemies and 100 rocks, and the indices of the enemies.
 fn container() -> (Container, Vec<ObjectIndex>) {
+    let mut guard = Guard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
@@ -65,15 +66,21 @@ fn container() -> (Container, Vec<ObjectIndex>) {
     let enemies = (0..100)
         .map(|seed| {
             container
-                .try_add(Rock {
-                    position: Position(seed),
-                })
+                .try_add(
+                    &mut guard,
+                    Rock {
+                        position: Position(seed),
+                    },
+                )
                 .expect("the container stores rocks");
             container
-                .try_add(Enemy {
-                    position: Position(seed),
-                    health: Health(seed),
-                })
+                .try_add(
+                    &mut guard,
+                    Enemy {
+                        position: Position(seed),
+                        health: Health(seed),
+                    },
+                )
                 .expect("the container stores enemies")
         })
         .collect();
@@ -83,16 +90,17 @@ fn container() -> (Container, Vec<ObjectIndex>) {
 
 #[test]
 fn views_allocate_nothing() {
+    let guard = Guard::new();
     let (container, enemies) = container();
     let positions = container.view_descriptor(component_types!(Position));
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let allocations = allocations(|| {
-        let view = container.view(&positions);
+        let view = container.view(&guard, &positions);
         let mut sum = 0;
         view.for_each(|_index, components!(position)| {
             // A view inside a view.
-            let nested = container.view(&healths);
+            let nested = container.view(&guard, &healths);
             nested.for_each(|_index, components!(health, _position)| sum += health.0);
             sum += position.0;
         });
@@ -109,6 +117,7 @@ fn views_allocate_nothing() {
 
 #[test]
 fn queued_operations_allocate_at_most_once_each() {
+    let mut guard = Guard::new();
     let (container, mut enemies) = container();
     let healths = container.view_descriptor(component_types!(Health));
 
@@ -116,22 +125,27 @@ fn queued_operations_allocate_at_most_once_each() {
     // removed ones.
     let mut queue_and_apply = || {
         container
-            .view(&healths)
+            .view(&guard, &healths)
             .for_each(|_index, components!(health)| {
                 health.update_later(|health| health.0 += 1);
             });
         for enemy in enemies.drain(..) {
-            container.remove_later(enemy);
+            container.remove_later(&guard, enemy);
         }
-        container.bulk_update_later(&healths, |_index, components!(mut health)| health.0 += 1);
-        container.apply_pending();
+        container.bulk_update_later(&guard, &healths, |_index, components!(mut health)| {
+            health.0 += 1
+        });
+        container.apply_pending(&mut guard);
 
         for seed in 0..100 {
             let enemy = container
-                .try_add(Enemy {
-                    position: Position(seed),
-                    health: Health(seed),
-                })
+                .try_add(
+                    &mut guard,
+                    Enemy {
+                        position: Position(seed),
+                        health: Health(seed),
+                    },
+                )
                 .expect("the container stores enemies");
             enemies.push(enemy);
         }

@@ -1,4 +1,4 @@
-use nalfecs::{Container, Object, ObjectIndex, TryViewOnError, component_types, components};
+use nalfecs::{Container, Guard, Object, ObjectIndex, TryViewOnError, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -37,8 +37,9 @@ fn container() -> Container {
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
+    let mut guard = Guard::new();
     container
-        .try_add(object)
+        .try_add(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -59,13 +60,14 @@ fn dog(seed: i32) -> Dog {
 
 #[test]
 fn a_view_on_an_object_type_covers_only_its_objects() {
+    let guard = Guard::new();
     let container = container();
     let enemies = [1, 2].map(|seed| add(&container, enemy(seed)));
     let dog = add(&container, dog(3));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
     let view = container
-        .view_on::<Enemy, _>(&descriptor)
+        .view_on::<Enemy, _>(&guard, &descriptor)
         .expect("the container stores enemies");
     let mut objects = Vec::new();
     view.for_each(|index, components!(position, health)| {
@@ -83,7 +85,7 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     assert!(view.get(dog).is_none());
 
     let view = container
-        .view_on::<Dog, _>(&descriptor)
+        .view_on::<Dog, _>(&guard, &descriptor)
         .expect("the container stores dogs");
     let components!(position, health) = view.get(dog).expect("the dog exists");
     assert_eq!((*position, *health), (Position(3), Health(30)));
@@ -92,11 +94,12 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
 
 #[test]
 fn a_view_on_an_object_type_the_container_does_not_store_fails() {
+    let guard = Guard::new();
     let container = container();
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let Err(error) = container.view_on::<Ghost, _>(&descriptor) else {
+    let Err(error) = container.view_on::<Ghost, _>(&guard, &descriptor) else {
         panic!("the container stores no ghosts");
     };
     assert!(error.object_type().ends_with("Ghost"));
@@ -109,7 +112,7 @@ fn a_view_on_an_object_type_the_container_does_not_store_fails() {
     );
 
     // Without waiting too, and before any lock is asked for.
-    let Err(try_error) = container.try_view_on::<Ghost, _>(&descriptor) else {
+    let Err(try_error) = container.try_view_on::<Ghost, _>(&guard, &descriptor) else {
         panic!("the container stores no ghosts");
     };
     assert_eq!(try_error, TryViewOnError::ObjectTypeNotStored(error));
@@ -118,19 +121,20 @@ fn a_view_on_an_object_type_the_container_does_not_store_fails() {
 
 #[test]
 fn updates_can_be_queued_through_a_view_on_an_object_type() {
+    let guard = Guard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let dog = add(&container, dog(2));
     let descriptor = container.view_descriptor(component_types!(Health));
 
     container
-        .view_on::<Dog, _>(&descriptor)
+        .view_on::<Dog, _>(&guard, &descriptor)
         .expect("the container stores dogs")
         .for_each(|_index, components!(health)| {
             health.update_later(|health| health.0 += 1);
         });
 
-    let view = container.view(&descriptor);
+    let view = container.view(&guard, &descriptor);
     let health_of = |index| view.get(index).map(|components!(health)| *health);
     assert_eq!(health_of(enemy), Some(Health(10)));
     assert_eq!(health_of(dog), Some(Health(21)));
@@ -138,6 +142,7 @@ fn updates_can_be_queued_through_a_view_on_an_object_type() {
 
 #[test]
 fn a_view_on_one_object_type_does_not_wait_for_another_one() {
+    let guard = Guard::new();
     let container = container();
     add(&container, enemy(1));
     add(&container, dog(2));
@@ -152,11 +157,16 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
         scope.spawn({
             let (container, enemies_only) = (&container, &enemies_only);
             move || {
-                container.bulk_update_later(enemies_only, move |_index, components!(_color)| {
-                    writing_sender.send(()).expect("the main thread waits");
-                    release_receiver.recv().expect("the main thread releases");
-                });
-                container.apply_pending();
+                let mut guard = Guard::new();
+                container.bulk_update_later(
+                    &guard,
+                    enemies_only,
+                    move |_index, components!(_color)| {
+                        writing_sender.send(()).expect("the main thread waits");
+                        release_receiver.recv().expect("the main thread releases");
+                    },
+                );
+                container.apply_pending(&mut guard);
             }
         });
         writing
@@ -164,11 +174,11 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
             .expect("the other thread applies its bulk update");
 
         assert!(matches!(
-            container.try_view_on::<Enemy, _>(&descriptor),
+            container.try_view_on::<Enemy, _>(&guard, &descriptor),
             Err(TryViewOnError::WouldBlock)
         ));
         let dogs = container
-            .try_view_on::<Dog, _>(&descriptor)
+            .try_view_on::<Dog, _>(&guard, &descriptor)
             .expect("the dogs are not locked");
         assert_eq!(dogs.len(), 1);
         drop(dogs);
@@ -180,10 +190,11 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
 #[test]
 #[should_panic(expected = "the view descriptor was created by another container")]
 fn a_view_on_an_object_type_rejects_a_descriptor_of_another_container() {
+    let guard = Guard::new();
     let descriptor = container().view_descriptor(component_types!(Position));
 
     let other_container = container();
-    let _view = other_container.view_on::<Enemy, _>(&descriptor);
+    let _view = other_container.view_on::<Enemy, _>(&guard, &descriptor);
 }
 
 #[test]

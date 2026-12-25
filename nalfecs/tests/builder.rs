@@ -1,4 +1,4 @@
-use nalfecs::{Container, component_types, components};
+use nalfecs::{Container, Guard, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -21,57 +21,72 @@ pub struct Rock {
 
 #[test]
 fn a_built_container_stores_the_object_types_it_was_given() {
+    let mut guard = Guard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
         .build();
 
     let enemy = container
-        .try_add(Enemy {
-            position: Position(1),
-            health: Health(10),
-        })
+        .try_add(
+            &mut guard,
+            Enemy {
+                position: Position(1),
+                health: Health(10),
+            },
+        )
         .expect("the container stores enemies");
     let rock = container
-        .try_add(Rock {
-            position: Position(2),
-        })
+        .try_add(
+            &mut guard,
+            Rock {
+                position: Position(2),
+            },
+        )
         .expect("the container stores rocks");
 
     let descriptor = container.view_descriptor(component_types!(Position));
     let mut positions = Vec::new();
     container
-        .view(&descriptor)
+        .view(&guard, &descriptor)
         .for_each(|index, components!(position)| positions.push((index, *position)));
     assert_eq!(positions, [(enemy, Position(1)), (rock, Position(2))]);
 }
 
 #[test]
 fn a_built_container_stores_no_other_object_type() {
+    let mut guard = Guard::new();
     let container = Container::builder().with_container_of::<Rock>().build();
 
     let not_added = container
-        .try_add(Enemy {
-            position: Position(1),
-            health: Health(10),
-        })
+        .try_add(
+            &mut guard,
+            Enemy {
+                position: Position(1),
+                health: Health(10),
+            },
+        )
         .expect_err("the container stores no enemies");
     assert_eq!(not_added.object.health, Health(10));
 }
 
 #[test]
 fn a_container_can_be_built_without_object_types() {
+    let mut guard = Guard::new();
     let container = Container::builder().build();
 
     assert!(
         container
-            .try_add(Rock {
-                position: Position(1)
-            })
+            .try_add(
+                &mut guard,
+                Rock {
+                    position: Position(1)
+                }
+            )
             .is_err()
     );
     let descriptor = container.view_descriptor(component_types!());
-    assert!(container.view(&descriptor).is_empty());
+    assert!(container.view(&guard, &descriptor).is_empty());
 }
 
 #[test]

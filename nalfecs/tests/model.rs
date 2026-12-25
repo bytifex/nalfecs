@@ -1,12 +1,14 @@
 //! Random sequences of operations, checked against a simple model of what a container holds.
 //!
-//! Everything runs on one thread, where queued operations are applied at known moments: when
-//! a view starts or ends while the thread holds no other view, and in `apply_pending`.
+//! Everything runs on one thread with one guard, where queued operations are applied at known
+//! moments: when a view starts or ends while the guard has no other view, and in
+//! `apply_pending`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use nalfecs::{
-    Change, ComponentList, Container, ObjectIndex, ViewDescriptor, component_types, components,
+    Change, ComponentList, Container, Guard, ObjectIndex, ViewDescriptor, component_types,
+    components,
 };
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
@@ -194,6 +196,8 @@ type TrackedHealths = ComponentList![Id, Health];
 
 struct World {
     container: Container,
+    /// The world works like one task: all its calls go through this guard.
+    guard: Guard,
     model: Model,
     rng: SmallRng,
     next_id: u64,
@@ -213,6 +217,7 @@ impl World {
         Self {
             tracked_healths: container.view_descriptor(component_types!(Id, Health)),
             container,
+            guard: Guard::new(),
             model: Model::default(),
             rng: SmallRng::seed_from_u64(seed),
             next_id: 0,
@@ -237,27 +242,29 @@ impl World {
     }
 
     /// Stores what `object` describes with `add`, which gets the object for the container.
-    fn add_with<R>(&self, id: u64, object: &ModelObject, add: &impl AddToContainer<R>) -> R {
+    fn add_with<R>(&mut self, id: u64, object: &ModelObject, add: &impl AddToContainer<R>) -> R {
         let health = Health(object.health.unwrap_or(0));
         match (object.kind, object.color) {
             (Kind::Enemy, ModelColor::Present(color)) => add.add(
                 &self.container,
+                &mut self.guard,
                 Enemy {
                     id: Id(id),
                     health,
                     color: Color(color),
                 },
             ),
-            (Kind::Dog, _) => add.add(&self.container, Dog { health, id: Id(id) }),
+            (Kind::Dog, _) => add.add(&self.container, &mut self.guard, Dog { health, id: Id(id) }),
             (Kind::Player, ModelColor::Optional(color)) => add.add(
                 &self.container,
+                &mut self.guard,
                 Player {
                     id: Id(id),
                     color: color.map(Color),
                     health,
                 },
             ),
-            (Kind::Rock, _) => add.add(&self.container, Rock { id: Id(id) }),
+            (Kind::Rock, _) => add.add(&self.container, &mut self.guard, Rock { id: Id(id) }),
             (kind, color) => unreachable!("a {kind:?} has no colour like {color:?}"),
         }
     }
@@ -291,10 +298,10 @@ impl World {
         let stale = &self.model.stale_indices;
         if !stale.is_empty() && self.rng.random_bool(0.2) {
             let index = stale[self.rng.random_range(0..stale.len())];
-            self.container.remove_later(index);
+            self.container.remove_later(&self.guard, index);
             self.model.queued.push(ModelOperation::Remove(None));
         } else if let Some((id, index)) = self.random_indexed_object() {
-            self.container.remove_later(index);
+            self.container.remove_later(&self.guard, index);
             self.model.queued.push(ModelOperation::Remove(Some(id)));
         }
     }
@@ -305,7 +312,7 @@ impl World {
         let descriptor = self.container.view_descriptor(component_types!(Id, Health));
 
         self.container
-            .view(&descriptor)
+            .view(&self.guard, &descriptor)
             .for_each(|index, components!(id, health)| {
                 if self.rng.random_bool(0.3) {
                     let delta = self.rng.random_range(-5..=5);
@@ -315,7 +322,7 @@ impl World {
                         .push(ModelOperation::UpdateHealth { id: id.0, delta });
                 }
                 if self.rng.random_bool(0.05) {
-                    self.container.remove_later(index);
+                    self.container.remove_later(&self.guard, index);
                     self.model.queued.push(ModelOperation::Remove(Some(id.0)));
                 }
             });
@@ -337,16 +344,20 @@ impl World {
         let colors = self
             .container
             .view_descriptor(component_types!(Health, Color));
-        self.container
-            .bulk_update_later(&colors, move |_index, components!(health, mut color)| {
+        self.container.bulk_update_later(
+            &self.guard,
+            &colors,
+            move |_index, components!(health, mut color)| {
                 if rule.applies_to(health.0) {
                     color.set(Color(rule.color));
                 }
-            });
+            },
+        );
         let optional_colors = self
             .container
             .view_descriptor(component_types!(Health, Option<Color>));
         self.container.bulk_update_later(
+            &self.guard,
             &optional_colors,
             move |_index, components!(health, mut color)| {
                 if rule.applies_to(health.0) {
@@ -355,17 +366,20 @@ impl World {
             },
         );
         let healths = self.container.view_descriptor(component_types!(Health));
-        self.container
-            .bulk_update_later(&healths, move |_index, components!(mut health)| {
+        self.container.bulk_update_later(
+            &self.guard,
+            &healths,
+            move |_index, components!(mut health)| {
                 if rule.applies_to(health.0) {
                     health.0 += rule.delta;
                 }
-            });
+            },
+        );
         self.model.queued.push(ModelOperation::Bulk(rule));
     }
 
     fn apply_pending(&mut self) {
-        self.container.apply_pending();
+        self.container.apply_pending(&mut self.guard);
         self.model.apply_queued();
     }
 
@@ -385,19 +399,19 @@ impl World {
         let ids_descriptor = self.container.view_descriptor(component_types!(Id));
         let enemies = self
             .container
-            .view_on::<Enemy, _>(&enemies_descriptor)
+            .view_on::<Enemy, _>(&self.guard, &enemies_descriptor)
             .expect("the container stores enemies");
         let players = self
             .container
-            .view_on::<Player, _>(&players_descriptor)
+            .view_on::<Player, _>(&self.guard, &players_descriptor)
             .expect("the container stores players");
         let dogs = self
             .container
-            .view_on::<Dog, _>(&dogs_descriptor)
+            .view_on::<Dog, _>(&self.guard, &dogs_descriptor)
             .expect("the container stores dogs");
         let rocks = self
             .container
-            .view_on::<Rock, _>(&ids_descriptor)
+            .view_on::<Rock, _>(&self.guard, &ids_descriptor)
             .expect("the container stores rocks");
 
         let objects = &mut self.model.objects;
@@ -452,7 +466,7 @@ impl World {
         assert_eq!(seen.len(), self.model.objects.len());
 
         // Every object has an id.
-        let everything = self.container.view(&ids_descriptor);
+        let everything = self.container.view(&self.guard, &ids_descriptor);
         assert_eq!(everything.len(), self.model.objects.len());
         for stale_index in &self.model.stale_indices {
             assert!(everything.get(*stale_index).is_none());
@@ -476,7 +490,7 @@ impl World {
         self.model.apply_queued();
 
         self.container
-            .view(&self.tracked_healths)
+            .view(&self.guard, &self.tracked_healths)
             .for_each(|_index, components!(id, health)| {
                 let object = &self.model.objects[&id.0];
                 let expected = if !object.tracks_health() {
@@ -508,15 +522,25 @@ impl World {
 
 /// A way to give an object to a container.
 trait AddToContainer<R> {
-    fn add<T: nalfecs::Object + Send>(&self, container: &Container, object: T) -> R;
+    fn add<T: nalfecs::Object + Send>(
+        &self,
+        container: &Container,
+        guard: &mut Guard,
+        object: T,
+    ) -> R;
 }
 
 struct AddNow;
 
 impl AddToContainer<ObjectIndex> for AddNow {
-    fn add<T: nalfecs::Object + Send>(&self, container: &Container, object: T) -> ObjectIndex {
+    fn add<T: nalfecs::Object + Send>(
+        &self,
+        container: &Container,
+        guard: &mut Guard,
+        object: T,
+    ) -> ObjectIndex {
         container
-            .try_add(object)
+            .try_add(guard, object)
             .expect("the container stores this object type")
     }
 }
@@ -524,9 +548,9 @@ impl AddToContainer<ObjectIndex> for AddNow {
 struct AddLater;
 
 impl AddToContainer<()> for AddLater {
-    fn add<T: nalfecs::Object + Send>(&self, container: &Container, object: T) {
+    fn add<T: nalfecs::Object + Send>(&self, container: &Container, guard: &mut Guard, object: T) {
         container
-            .try_add_later(object)
+            .try_add_later(guard, object)
             .expect("the container stores this object type");
     }
 }

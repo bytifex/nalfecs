@@ -10,10 +10,10 @@ fn main() {
         .with_container_of::<Rock>()
         .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
+    let mut guard = nalfecs::Guard::new();
 
-    let view = container.view(&descriptor);
-    std::thread::scope(|scope| {
-        // A view counts for the thread that took it, so only that thread can use it.
-        scope.spawn(|| println!("{}", view.len()));
-    });
+    let view = container.view(&guard, &descriptor);
+    // It would wait for the view to end, forever.
+    container.apply_pending(&mut guard);
+    println!("{}", view.len());
 }

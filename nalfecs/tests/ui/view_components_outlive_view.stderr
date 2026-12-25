@@ -1,17 +1,17 @@
 error[E0716]: temporary value dropped while borrowed
-  --> tests/ui/view_components_outlive_view.rs:16:5
+  --> tests/ui/view_components_outlive_view.rs:17:5
    |
-16 | /     container
-17 | |         .view(&descriptor)
-   | |__________________________^ creates a temporary value which is freed while still in use
-18 |           .for_each(|_index, nalfecs::components!(position)| positions.push(position));
+17 | /     container
+18 | |         .view(&guard, &descriptor)
+   | |__________________________________^ creates a temporary value which is freed while still in use
+19 |           .for_each(|_index, nalfecs::components!(position)| positions.push(position));
    |                                                                                       - temporary value is freed at the end of this statement
-19 |       println!("{}", positions.len());
+20 |       println!("{}", positions.len());
    |                      --------- borrow later used here
    |
 help: consider using a `let` binding to create a longer lived value
    |
-16 ~     let binding = container
-17 +         .view(&descriptor);
-18 ~     binding
+17 ~     let binding = container
+18 +         .view(&guard, &descriptor);
+19 ~     binding
    |
