@@ -1,0 +1,39 @@
+error[E0277]: `*const ()` cannot be shared between threads safely
+  --> tests/ui/view_used_on_another_thread.rs:17:21
+   |
+17 |         scope.spawn(|| println!("{}", view.len()));
+   |               ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const ()` cannot be shared between threads safely
+   |               |
+   |               required by a bound introduced by this call
+   |
+   = help: within `View<'_, (Required<Position>, ())>`, the trait `Sync` is not implemented for `*const ()`
+note: required because it appears within the type `PhantomData<*const ()>`
+  --> $RUST/core/src/marker.rs
+   |
+   | pub struct PhantomData<T: PointeeSized>;
+   |            ^^^^^^^^^^^
+note: required because it appears within the type `nalfecs::lock_scope::ViewScope`
+  --> src/lock_scope.rs
+   |
+   | pub(crate) struct ViewScope {
+   |                   ^^^^^^^^^
+note: required because it appears within the type `View<'_, (Required<Position>, ())>`
+  --> src/view.rs
+   |
+   | pub struct View<'a, L> {
+   |            ^^^^
+   = note: required for `&View<'_, (Required<Position>, ())>` to implement `Send`
+note: required because `view` is used within this closure
+  --> tests/ui/view_used_on_another_thread.rs:17:39
+   |
+17 |         scope.spawn(|| println!("{}", view.len()));
+   |                                       ^^^^
+note: required by a bound in `Scope::<'scope, 'env>::spawn`
+  --> $RUST/std/src/thread/scoped.rs
+   |
+   | impl<'scope, 'env> Scope<'scope, 'env> {
+...
+   |     pub fn spawn<F, T>(&'scope self, f: F) -> ScopedJoinHandle<'scope, T>
+   |     where
+   |         F: FnOnce() -> T + Send + 'scope,
+   |                            ^^^^ required by this bound in `Scope::<'scope, 'env>::spawn`

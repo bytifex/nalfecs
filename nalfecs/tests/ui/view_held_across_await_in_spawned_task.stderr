@@ -1,0 +1,53 @@
+error: future cannot be sent between threads safely
+  --> tests/ui/view_held_across_await_in_spawned_task.rs:15:5
+   |
+15 | /     tokio::spawn(async move {
+16 | |         let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
+17 | |         let view = container.view(&descriptor);
+18 | |         tokio::task::yield_now().await;
+19 | |         println!("{}", view.len());
+20 | |     });
+   | |______^ future created by async block is not `Send`
+   |
+   = help: within `{async block@$DIR/tests/ui/view_held_across_await_in_spawned_task.rs:15:18: 15:28}`, the trait `Send` is not implemented for `*const ()`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/view_held_across_await_in_spawned_task.rs:18:34
+   |
+17 |         let view = container.view(&descriptor);
+   |             ---- has type `View<'_, (Required<Position>, ())>` which is not `Send`
+18 |         tokio::task::yield_now().await;
+   |                                  ^^^^^ await occurs here, with `view` maybe used later
+note: required by a bound in `tokio::spawn`
+  --> $CARGO/tokio-$VERSION/src/task/spawn.rs
+   |
+   |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+   |     where
+   |         F: Future + Send + 'static,
+   |                     ^^^^ required by this bound in `spawn`
+
+error: future cannot be sent between threads safely
+  --> tests/ui/view_held_across_await_in_spawned_task.rs:15:5
+   |
+15 | /     tokio::spawn(async move {
+16 | |         let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
+17 | |         let view = container.view(&descriptor);
+18 | |         tokio::task::yield_now().await;
+19 | |         println!("{}", view.len());
+20 | |     });
+   | |______^ future created by async block is not `Send`
+   |
+   = help: within `{async block@$DIR/tests/ui/view_held_across_await_in_spawned_task.rs:15:18: 15:28}`, the trait `Send` is not implemented for `*mut ()`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/view_held_across_await_in_spawned_task.rs:18:34
+   |
+17 |         let view = container.view(&descriptor);
+   |             ---- has type `View<'_, (Required<Position>, ())>` which is not `Send`
+18 |         tokio::task::yield_now().await;
+   |                                  ^^^^^ await occurs here, with `view` maybe used later
+note: required by a bound in `tokio::spawn`
+  --> $CARGO/tokio-$VERSION/src/task/spawn.rs
+   |
+   |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+   |     where
+   |         F: Future + Send + 'static,
+   |                     ^^^^ required by this bound in `spawn`

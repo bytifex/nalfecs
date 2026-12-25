@@ -714,3 +714,12 @@ fn components_cannot_outlive_their_view() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/view_components_outlive_view.rs");
 }
+
+#[test]
+fn a_view_cannot_leave_its_thread() {
+    let tests = trybuild::TestCases::new();
+    // A task that is spawned on a runtime with several threads may change its thread at an
+    // `await`, and the view with it.
+    tests.compile_fail("tests/ui/view_held_across_await_in_spawned_task.rs");
+    tests.compile_fail("tests/ui/view_used_on_another_thread.rs");
+}
