@@ -9,8 +9,8 @@ use std::{
 use bytifex_utils::containers::sbo_vec::SboVec;
 
 use crate::{
-    ComponentContainerId, ComponentList, ObjectContainerIndex, container::ContainerShared,
-    object_container::ObjectContainer, tick::Tick,
+    ComponentContainerId, ComponentList, Covers, Object, ObjectContainerIndex, ObjectTypeNotStored,
+    container::ContainerShared, object_container::ObjectContainer, tick::Tick,
 };
 
 /// The object containers of a `Container` that the list `L` covers, and where they store its
@@ -47,7 +47,74 @@ impl<L: ComponentList> ViewDescriptor<L> {
             _component_list: PhantomData,
         }
     }
+
+    /// The descriptor for a view of the objects of type `T` only, to enter a session with in
+    /// the place of the descriptor.
+    ///
+    /// It compiles only if `T` has every component that the list requires. It fails if the
+    /// container wasn't built to store objects of type `T`.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard, component_types};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ship { position: Position }
+    /// # #[nalfecs::object]
+    /// # pub struct Rock { position: Position }
+    /// # let container = Container::builder()
+    /// #     .with_container_of::<Ship>()
+    /// #     .with_container_of::<Rock>()
+    /// #     .build();
+    /// # let mut guard = TaskGuard::new();
+    /// # container.try_add(&mut guard, Ship { position: Position(1.0) }).unwrap();
+    /// # container.try_add(&mut guard, Rock { position: Position(2.0) }).unwrap();
+    /// let positions = container.view_descriptor(component_types!(Position));
+    ///
+    /// let session = container.enter(&mut guard, positions.on::<Ship>()?);
+    /// assert_eq!(session.views().len(), 1);
+    /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
+    /// ```
+    pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L>, ObjectTypeNotStored>
+    where
+        L: Covers<T>,
+    {
+        match self.container.object_container_index_of::<T>() {
+            Some(object_container_index) => Ok(ViewDescriptorOn {
+                descriptor: self,
+                object_container_index,
+            }),
+            None => Err(ObjectTypeNotStored::of::<T>()),
+        }
+    }
 }
+
+/// A [`ViewDescriptor`] for the objects of one object type only: see [`ViewDescriptor::on`].
+pub struct ViewDescriptorOn<'d, L> {
+    pub(crate) descriptor: &'d ViewDescriptor<L>,
+    object_container_index: ObjectContainerIndex,
+}
+
+impl<'d, L> ViewDescriptorOn<'d, L> {
+    /// The part of the descriptor that is about the object type.
+    pub(crate) fn parts(
+        &self,
+    ) -> impl Iterator<Item = &'d ViewDescriptorPart> + Clone + use<'d, L> {
+        let object_container_index = self.object_container_index;
+
+        self.descriptor
+            .parts
+            .iter()
+            .filter(move |part| part.object_container_index == object_container_index)
+    }
+}
+
+impl<L> Clone for ViewDescriptorOn<'_, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L> Copy for ViewDescriptorOn<'_, L> {}
 
 impl<L> Clone for ViewDescriptor<L> {
     fn clone(&self) -> Self {
@@ -60,7 +127,7 @@ impl<L> Clone for ViewDescriptor<L> {
 }
 
 /// Where one object container stores the components of a list.
-pub(crate) struct ViewDescriptorPart {
+pub struct ViewDescriptorPart {
     pub(crate) object_container_index: ObjectContainerIndex,
     /// The id of the component container of each entry of the list, in list order.
     pub(crate) component_container_ids: SboVec<ComponentContainerId, 8>,

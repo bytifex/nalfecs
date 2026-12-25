@@ -1,7 +1,7 @@
 use std::any::{Any, TypeId};
 
 use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
-use parking_lot::RecursiveRwLock;
+use parking_lot::RwLock;
 
 use crate::{
     ComponentContainerId, ComponentContainers, Object, ObjectIndexInObjectContainer, tick::Tick,
@@ -106,7 +106,11 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
 /// Stores the objects of one object type.
 pub(crate) trait ObjectContainer: Any + Send + Sync {
     /// The stored objects. The lock is the lock of the object type.
-    fn objects(&self) -> &RecursiveRwLock<dyn ErasedObjects>;
+    ///
+    /// A thread that waits to write keeps new readers out, so readers don't starve it. That
+    /// makes a second read lock of a thread that holds one a deadlock, when a writer waits in
+    /// between: a session locks each object type once.
+    fn objects(&self) -> &RwLock<dyn ErasedObjects>;
 
     /// The id of the component container that stores the components of type `component_type`,
     /// if there is one.
@@ -115,7 +119,7 @@ pub(crate) trait ObjectContainer: Any + Send + Sync {
 
 /// Stores the objects of type `T`.
 pub(crate) struct ObjectContainerOf<T: Object> {
-    pub(crate) objects: RecursiveRwLock<Objects<T::ComponentContainers>>,
+    pub(crate) objects: RwLock<Objects<T::ComponentContainers>>,
 }
 
 impl<T: Object> Default for ObjectContainerOf<T> {
@@ -126,13 +130,13 @@ impl<T: Object> Default for ObjectContainerOf<T> {
         }
 
         Self {
-            objects: RecursiveRwLock::new(objects),
+            objects: RwLock::new(objects),
         }
     }
 }
 
 impl<T: Object> ObjectContainer for ObjectContainerOf<T> {
-    fn objects(&self) -> &RecursiveRwLock<dyn ErasedObjects> {
+    fn objects(&self) -> &RwLock<dyn ErasedObjects> {
         &self.objects
     }
 

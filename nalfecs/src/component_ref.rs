@@ -1,20 +1,19 @@
 use std::{fmt, ops::Deref, sync::Arc};
 
-use parking_lot::RecursiveRwLockReadGuard;
-
 use crate::{
-    Change, ComponentContainerId, ContainerGuard, ObjectContainerIndex, ObjectIndex,
+    Change, ComponentContainerId, ObjectContainerIndex, ObjectIndex, TaskGuard,
     object_container::ErasedObjects, pending::PendingQueue, tick::Tick,
     update_component::UpdateComponent,
 };
 
-/// The object container that a view's components come from, locked for reading.
+/// The object container that a view's components come from, which the view's session has
+/// locked for reading.
 pub struct ComponentSource<'a> {
     pub(crate) object_container_index: ObjectContainerIndex,
-    pub(crate) objects: RecursiveRwLockReadGuard<'a, dyn ErasedObjects>,
+    pub(crate) objects: &'a dyn ErasedObjects,
     pub(crate) pending: &'a Arc<PendingQueue>,
     /// The guard of the view's session.
-    pub(crate) guard: &'a ContainerGuard,
+    pub(crate) guard: &'a TaskGuard,
     /// The tick of the latest round of changes that the previous view of the same view
     /// descriptor could see in this object container.
     pub(crate) last_visit: Tick,

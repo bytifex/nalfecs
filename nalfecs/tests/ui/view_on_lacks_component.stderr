@@ -1,10 +1,8 @@
 error[E0277]: `Rock` has no component of type `Health`
-  --> tests/ui/view_on_lacks_component.rs:18:40
+  --> tests/ui/view_on_lacks_component.rs:17:58
    |
-18 |     let view = session.view_on::<Rock, _>(&descriptor).unwrap();
-   |                        -------         ^ a view on `Rock` needs a `Health` component
-   |                        |
-   |                        required by a bound introduced by this call
+17 |     let session = container.enter(&mut guard, descriptor.on::<Rock>().unwrap());
+   |                                                          ^^ a view on `Rock` needs a `Health` component
    |
 help: the trait `HasComponent<Health>` is not implemented for `Rock`
       but trait `HasComponent<Position>` is implemented for it
@@ -16,11 +14,13 @@ help: the trait `HasComponent<Health>` is not implemented for `Rock`
    = note: required for `(Required<Health>, ())` to implement `Covers<Rock>`
    = note: 1 redundant requirement hidden
    = note: required for `(Required<Position>, (Required<Health>, ()))` to implement `Covers<Rock>`
-note: required by a bound in `Session::<'a>::view_on`
-  --> src/session.rs
+note: required by a bound in `ViewDescriptor::<L>::on`
+  --> src/view_descriptor.rs
    |
-   | impl<'a> Session<'a> {
+   | impl<L: ComponentList> ViewDescriptor<L> {
 ...
-   |     pub fn view_on<'s, T: Object, L: Covers<T>>(
-   |                                      ^^^^^^^^^ required by this bound in `Session::<'a>::view_on`
+   |     pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L>, ObjectTypeNotStored>
+   |     where
+   |         L: Covers<T>,
+   |            ^^^^^^^^^ required by this bound in `ViewDescriptor::<L>::on`
    = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)

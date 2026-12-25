@@ -1,13 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 
 use crate::{
     ObjectContainerIndex, ObjectIndex,
     apply_scope::ApplyScope,
     container::ObjectContainers,
     dyn_vec::DynVec,
-    gate::Gate,
     object_container::ErasedObjects,
     tick::{ChangeClock, Tick},
     would_block::WouldBlock,
@@ -74,23 +73,18 @@ impl PendingQueue {
     /// Applies the operations queued before the call to the objects in `object_containers`, in
     /// the order they were queued.
     ///
-    /// It waits for the object containers it needs, and closes `gate` while it does. Each
-    /// object container it locks gets a new tick from `clock` for its changes.
+    /// It waits for the object containers it needs. Each object container it locks gets a new
+    /// tick from `clock` for its changes.
     ///
     /// # Panics
     ///
     /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub(crate) fn apply(
-        &self,
-        object_containers: &ObjectContainers,
-        gate: &Gate,
-        clock: &ChangeClock,
-    ) {
+    pub(crate) fn apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
 
-        match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait(gate), clock) {
+        match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait, clock) {
             Ok(()) => {}
             Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
         }
@@ -121,7 +115,7 @@ impl PendingQueue {
         &self,
         batch: &mut Batch,
         object_containers: &ObjectContainers,
-        when_busy: WhenBusy<'_>,
+        when_busy: WhenBusy,
         clock: &ChangeClock,
     ) -> Result<(), WouldBlock> {
         // Operations stay behind if this function fails or an operation panics.
@@ -159,9 +153,9 @@ impl Drop for MarkPendingOnDrop<'_> {
 
 /// What applying does when an object container is locked by other threads.
 #[derive(Clone, Copy)]
-enum WhenBusy<'a> {
-    /// Waits for the object container, with the gate closed meanwhile.
-    Wait(&'a Gate),
+enum WhenBusy {
+    /// Waits for the object container.
+    Wait,
     /// Leaves the operation and the ones behind it for a later call.
     GiveUp,
 }
@@ -183,7 +177,7 @@ impl Batch {
     fn apply(
         &mut self,
         object_containers: &ObjectContainers,
-        when_busy: WhenBusy<'_>,
+        when_busy: WhenBusy,
         clock: &ChangeClock,
     ) -> Result<(), WouldBlock> {
         let Self {
@@ -238,7 +232,7 @@ impl Batch {
 /// An object container whose objects can be changed.
 struct LockedObjectContainer<'a> {
     index: ObjectContainerIndex,
-    objects: RecursiveRwLockWriteGuard<'a, dyn ErasedObjects>,
+    objects: RwLockWriteGuard<'a, dyn ErasedObjects>,
     /// The tick of the changes that are made while it is locked.
     tick: Tick,
 }
@@ -247,17 +241,17 @@ impl LockedObjectContainer<'_> {
     /// Releases the object container to the threads that wait for it, before any thread that
     /// arrives later can lock it.
     fn release(self) {
-        RecursiveRwLockWriteGuard::unlock_fair(self.objects);
+        RwLockWriteGuard::unlock_fair(self.objects);
     }
 }
 
 /// Locks `lock` for writing, or fails if `when_busy` says not to wait for it.
-fn write<'a, T: ?Sized>(
-    lock: &'a RecursiveRwLock<T>,
-    when_busy: WhenBusy<'_>,
-) -> Result<RecursiveRwLockWriteGuard<'a, T>, WouldBlock> {
+fn write<T: ?Sized>(
+    lock: &RwLock<T>,
+    when_busy: WhenBusy,
+) -> Result<RwLockWriteGuard<'_, T>, WouldBlock> {
     match when_busy {
-        WhenBusy::Wait(gate) => Ok(gate.write(lock)),
+        WhenBusy::Wait => Ok(lock.write()),
         WhenBusy::GiveUp => lock.try_write().ok_or(WouldBlock),
     }
 }

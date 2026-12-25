@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use nalfecs::{Container, ContainerGuard, Object, ObjectIndex, component_types, components};
+use nalfecs::{Container, Object, ObjectIndex, TaskGuard, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -30,7 +30,7 @@ fn container() -> Container {
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     container
         .try_add(&mut guard, object)
         .expect("the container stores this object type")
@@ -45,10 +45,10 @@ fn enemy(seed: i32) -> Enemy {
 
 /// The healths of the objects in `indices` that exist.
 fn healths(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Health>> {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
 
     indices
         .iter()
@@ -58,12 +58,12 @@ fn healths(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Health>
 
 #[test]
 fn an_update_is_applied_after_the_view() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    container.enter(&mut guard).view(&descriptor).for_each(
+    container.enter(&mut guard, &descriptor).views().for_each(
         |_index, components!(position, health)| {
             let amount = position.0;
             health.update_later(move |health| health.0 += amount);
@@ -81,14 +81,14 @@ fn an_update_is_applied_after_the_view() {
 
 #[test]
 fn updates_see_the_changes_of_the_updates_before_them() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health, Health));
 
     {
-        let session = container.enter(&mut guard);
-        let view = session.view(&descriptor);
+        let session = container.enter(&mut guard, &descriptor);
+        let view = session.views();
         let components!(health, same_health) = view.get(enemy).expect("the enemy exists");
 
         health.update_later(|health| health.0 *= 2);
@@ -102,14 +102,14 @@ fn updates_see_the_changes_of_the_updates_before_them() {
 
 #[test]
 fn an_update_follows_its_object_when_the_object_moves() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let descriptor = container.view_descriptor(component_types!(Health));
 
     {
-        let session = container.enter(&mut guard);
-        let view = session.view(&descriptor);
+        let session = container.enter(&mut guard, &descriptor);
+        let view = session.views();
         // Removing the first enemy moves the last one into its place.
         session.remove_later(enemies[0]);
 
@@ -146,7 +146,7 @@ fn observed_update(
 
 #[test]
 fn an_update_of_an_object_removed_before_it_is_dropped_uncalled() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
@@ -154,8 +154,8 @@ fn an_update_of_an_object_removed_before_it_is_dropped_uncalled() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     {
-        let session = container.enter(&mut guard);
-        let view = session.view(&descriptor);
+        let session = container.enter(&mut guard, &descriptor);
+        let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
 
         session.remove_later(enemy);
@@ -169,7 +169,7 @@ fn an_update_of_an_object_removed_before_it_is_dropped_uncalled() {
 
 #[test]
 fn an_update_queued_before_the_removal_of_its_object_is_called() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
@@ -177,8 +177,8 @@ fn an_update_queued_before_the_removal_of_its_object_is_called() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     {
-        let session = container.enter(&mut guard);
-        let view = session.view(&descriptor);
+        let session = container.enter(&mut guard, &descriptor);
+        let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
 
         health.update_later(observed_update(&called, &dropped));
@@ -192,7 +192,7 @@ fn an_update_queued_before_the_removal_of_its_object_is_called() {
 
 #[test]
 fn updates_reach_every_object_type_of_the_view() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let rock = add(
@@ -204,14 +204,14 @@ fn updates_reach_every_object_type_of_the_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     container
-        .enter(&mut guard)
-        .view(&descriptor)
+        .enter(&mut guard, &descriptor)
+        .views()
         .for_each(|_index, components!(position)| {
             position.update_later(|position| position.0 = -position.0);
         });
 
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
     let positions =
         [enemy, rock].map(|index| view.get(index).map(|components!(position)| *position));
     assert_eq!(positions, [Some(Position(-1)), Some(Position(-5))]);
@@ -219,7 +219,7 @@ fn updates_reach_every_object_type_of_the_view() {
 
 #[test]
 fn updates_queued_by_several_threads_are_all_applied() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemies: Vec<ObjectIndex> = (0..100).map(|seed| add(&container, enemy(seed))).collect();
     let descriptor = container.view_descriptor(component_types!(Health));
@@ -227,8 +227,8 @@ fn updates_queued_by_several_threads_are_all_applied() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                let mut guard = ContainerGuard::new();
-                container.enter(&mut guard).view(&descriptor).for_each(
+                let mut guard = TaskGuard::new();
+                container.enter(&mut guard, &descriptor).views().for_each(
                     |_index, components!(health)| {
                         health.update_later(|health| health.0 += 1);
                     },
@@ -245,19 +245,19 @@ fn updates_queued_by_several_threads_are_all_applied() {
 #[test]
 #[should_panic(expected = "a session can't be entered while this thread applies queued operations")]
 fn entering_a_session_in_an_update_panics() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
     let components!(health) = view.get(enemy).expect("the enemy exists");
     health.update_later({
         let container = container.clone();
         move |_health| {
-            let mut guard = ContainerGuard::new();
-            let _session = container.enter(&mut guard);
+            let mut guard = TaskGuard::new();
+            let _session = container.enter(&mut guard, ());
         }
     });
     drop(view);

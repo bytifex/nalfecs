@@ -1,5 +1,6 @@
 use nalfecs::{
-    Container, ContainerGuard, Object, ObjectIndex, TryViewOnError, component_types, components,
+    Container, Object, ObjectIndex, TaskGuard, WouldBlock, component_types, components,
+    view_descriptors, views,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,7 +40,7 @@ fn container() -> Container {
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     container
         .try_add(&mut guard, object)
         .expect("the container stores this object type")
@@ -62,16 +63,22 @@ fn dog(seed: i32) -> Dog {
 
 #[test]
 fn a_view_on_an_object_type_covers_only_its_objects() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemies = [1, 2].map(|seed| add(&container, enemy(seed)));
     let dog = add(&container, dog(3));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let session = container.enter(&mut guard);
-    let view = session
-        .view_on::<Enemy, _>(&descriptor)
-        .expect("the container stores enemies");
+    let session = container.enter(
+        &mut guard,
+        view_descriptors!(
+            descriptor
+                .on::<Enemy>()
+                .expect("the container stores enemies"),
+            descriptor.on::<Dog>().expect("the container stores dogs"),
+        ),
+    );
+    let views!(view, dogs) = session.views();
     let mut objects = Vec::new();
     view.for_each(|index, components!(position, health)| {
         objects.push((index, *position, *health));
@@ -87,22 +94,18 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     assert_eq!(view.len(), 2);
     assert!(view.get(dog).is_none());
 
-    let view = session
-        .view_on::<Dog, _>(&descriptor)
-        .expect("the container stores dogs");
-    let components!(position, health) = view.get(dog).expect("the dog exists");
+    let components!(position, health) = dogs.get(dog).expect("the dog exists");
     assert_eq!((*position, *health), (Position(3), Health(30)));
-    assert_eq!(view.len(), 1);
+    assert_eq!(dogs.len(), 1);
 }
 
 #[test]
 fn a_view_on_an_object_type_the_container_does_not_store_fails() {
-    let mut guard = ContainerGuard::new();
     let container = container();
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let Err(error) = container.enter(&mut guard).view_on::<Ghost, _>(&descriptor) else {
+    let Err(error) = descriptor.on::<Ghost>() else {
         panic!("the container stores no ghosts");
     };
     assert!(error.object_type().ends_with("Ghost"));
@@ -113,36 +116,26 @@ fn a_view_on_an_object_type_the_container_does_not_store_fails() {
             std::any::type_name::<Ghost>()
         )
     );
-
-    // Without waiting too, and before any lock is asked for.
-    let Err(try_error) = container
-        .enter(&mut guard)
-        .try_view_on::<Ghost, _>(&descriptor)
-    else {
-        panic!("the container stores no ghosts");
-    };
-    assert_eq!(try_error, TryViewOnError::ObjectTypeNotStored(error));
-    assert_eq!(try_error.to_string(), error.to_string());
 }
 
 #[test]
 fn updates_can_be_queued_through_a_view_on_an_object_type() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
     let dog = add(&container, dog(2));
     let descriptor = container.view_descriptor(component_types!(Health));
 
+    let dogs = descriptor.on::<Dog>().expect("the container stores dogs");
     container
-        .enter(&mut guard)
-        .view_on::<Dog, _>(&descriptor)
-        .expect("the container stores dogs")
+        .enter(&mut guard, dogs)
+        .views()
         .for_each(|_index, components!(health)| {
             health.update_later(|health| health.0 += 1);
         });
 
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
     let health_of = |index| view.get(index).map(|components!(health)| *health);
     assert_eq!(health_of(enemy), Some(Health(10)));
     assert_eq!(health_of(dog), Some(Health(21)));
@@ -150,7 +143,7 @@ fn updates_can_be_queued_through_a_view_on_an_object_type() {
 
 #[test]
 fn a_view_on_one_object_type_does_not_wait_for_another_one() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     add(&container, enemy(1));
     add(&container, dog(2));
@@ -165,7 +158,7 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
         scope.spawn({
             let (container, enemies_only) = (&container, &enemies_only);
             move || {
-                let mut guard = ContainerGuard::new();
+                let mut guard = TaskGuard::new();
                 container.bulk_update_later(
                     &guard,
                     enemies_only,
@@ -181,16 +174,18 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
             .recv()
             .expect("the other thread applies its bulk update");
 
-        let session = container.enter(&mut guard);
+        let enemies = descriptor
+            .on::<Enemy>()
+            .expect("the container stores enemies");
         assert!(matches!(
-            session.try_view_on::<Enemy, _>(&descriptor),
-            Err(TryViewOnError::WouldBlock)
+            container.try_enter(&mut guard, enemies),
+            Err(WouldBlock)
         ));
-        let dogs = session
-            .try_view_on::<Dog, _>(&descriptor)
+        let dogs = descriptor.on::<Dog>().expect("the container stores dogs");
+        let session = container
+            .try_enter(&mut guard, dogs)
             .expect("the dogs are not locked");
-        assert_eq!(dogs.len(), 1);
-        drop(dogs);
+        assert_eq!(session.views().len(), 1);
         drop(session);
 
         release.send(()).expect("the other thread waits");
@@ -200,12 +195,14 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
 #[test]
 #[should_panic(expected = "the view descriptor was created by another container")]
 fn a_view_on_an_object_type_rejects_a_descriptor_of_another_container() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let descriptor = container().view_descriptor(component_types!(Position));
 
     let other_container = container();
-    let session = other_container.enter(&mut guard);
-    let _view = session.view_on::<Enemy, _>(&descriptor);
+    let enemies = descriptor
+        .on::<Enemy>()
+        .expect("the container stores enemies");
+    let _session = other_container.enter(&mut guard, enemies);
 }
 
 #[test]

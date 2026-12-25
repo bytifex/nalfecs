@@ -1,8 +1,8 @@
 error[E0716]: temporary value dropped while borrowed
   --> tests/ui/view_outlives_its_session.rs:16:16
    |
-16 |     let view = container.enter(&mut guard).view(&descriptor);
-   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^                  - temporary value is freed at the end of this statement
+16 |     let view = container.enter(&mut guard, &descriptor).views();
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^        - temporary value is freed at the end of this statement
    |                |
    |                creates a temporary value which is freed while still in use
 17 |     println!("{}", view.len());
@@ -10,6 +10,6 @@ error[E0716]: temporary value dropped while borrowed
    |
 help: consider using a `let` binding to create a longer lived value
    |
-16 ~     let binding = container.enter(&mut guard);
-17 ~     let view = binding.view(&descriptor);
+16 ~     let binding = container.enter(&mut guard, &descriptor);
+17 ~     let view = binding.views();
    |

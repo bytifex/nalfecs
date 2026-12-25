@@ -5,13 +5,11 @@ use std::{
 };
 
 use crate::{
-    ComponentList, ComponentTypes, ContainerBuilder, ContainerGuard, Object, ObjectContainerIndex,
-    ObjectIndex, ObjectTypeNotStored, Session, TryViewOnError, UnknownObjectType, View,
-    ViewDescriptor, WouldBlock,
+    ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainerIndex, ObjectIndex,
+    Session, TaskGuard, UnknownObjectType, ViewDescriptor, ViewDescriptors, WouldBlock,
     add_object::AddObject,
     apply_scope,
     bulk_update::BulkUpdate,
-    gate::Gate,
     object_container::{ObjectContainer, ObjectContainerOf},
     pending::{PendingQueue, RemoveObject},
     tick::ChangeClock,
@@ -28,8 +26,16 @@ pub(crate) struct ContainerShared {
     object_container_indices_by_type: HashMap<TypeId, ObjectContainerIndex>,
     /// Shared with the guards that keep operations for it during a session.
     pub(crate) pending: Arc<PendingQueue>,
-    pub(crate) gate: Gate,
     pub(crate) clock: ChangeClock,
+}
+
+impl ContainerShared {
+    /// The index of the object container that stores objects of type `T`, if there is one.
+    pub(crate) fn object_container_index_of<T: Object>(&self) -> Option<ObjectContainerIndex> {
+        self.object_container_indices_by_type
+            .get(&TypeId::of::<ObjectContainerOf<T>>())
+            .copied()
+    }
 }
 
 /// Stores objects of the object types it was built with. A clone is another handle to the same
@@ -66,7 +72,6 @@ impl Container {
                 object_containers,
                 object_container_indices_by_type,
                 pending: Arc::default(),
-                gate: Gate::default(),
                 clock: ChangeClock::default(),
             }),
         }
@@ -86,72 +91,41 @@ impl Container {
         &self.shared
     }
 
-    /// Starts a [`Session`] of `guard`, which the views of the container are taken from. It
-    /// waits while a thread is waiting in [`try_add`](Self::try_add) or
-    /// [`apply_pending`](Self::apply_pending).
+    /// Starts a [`Session`] of `guard` that reads what `descriptors` name: one view
+    /// descriptor, or a list of them as [`view_descriptors!`](macro@crate::view_descriptors) builds
+    /// it. The session's views are read from [`Session::views`].
+    ///
+    /// It locks every object type that a descriptor covers for reading, each of them once. It
+    /// waits for an object type that a thread is writing, or is waiting to write in
+    /// [`try_add`](Self::try_add) or [`apply_pending`](Self::apply_pending): sessions don't
+    /// keep writers out forever.
     ///
     /// # Panics
     ///
-    /// If the current thread is applying queued operations.
+    /// If the current thread is applying queued operations, or if a descriptor was created by
+    /// another container.
+    #[inline]
     #[track_caller]
-    pub fn enter<'a>(&'a self, guard: &'a mut ContainerGuard) -> Session<'a> {
-        match Session::enter(self, guard, WhenLocked::Wait) {
+    pub fn enter<'a, D: ViewDescriptors>(
+        &'a self,
+        guard: &'a mut TaskGuard,
+        descriptors: D,
+    ) -> Session<'a, D> {
+        match Session::enter(self, guard, descriptors, WhenLocked::Wait) {
             Ok(session) => session,
-            Err(WouldBlock) => unreachable!("waiting for the gate doesn't fail"),
+            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
         }
     }
 
-    /// Like [`enter`](Self::enter), but fails instead of waiting.
+    /// Like [`enter`](Self::enter), but fails instead of waiting, and then holds no lock.
+    #[inline]
     #[track_caller]
-    pub fn try_enter<'a>(
+    pub fn try_enter<'a, D: ViewDescriptors>(
         &'a self,
-        guard: &'a mut ContainerGuard,
-    ) -> Result<Session<'a>, WouldBlock> {
-        Session::enter(self, guard, WhenLocked::GiveUp)
-    }
-
-    /// Locks the components of `descriptor` for reading, for a view of a session of `guard`.
-    ///
-    /// Fails only with [`WhenLocked::GiveUp`].
-    ///
-    /// # Panics
-    ///
-    /// If `descriptor` was created by another container.
-    #[track_caller]
-    pub(crate) fn lock_view<'a, L: ComponentList>(
-        &'a self,
-        guard: &'a ContainerGuard,
-        descriptor: &'a ViewDescriptor<L>,
-        when_locked: WhenLocked,
-    ) -> Result<View<'a, L>, WouldBlock> {
-        self.assert_created(descriptor);
-
-        View::lock(&self.shared, guard, descriptor.parts.iter(), when_locked)
-    }
-
-    /// Like [`lock_view`](Self::lock_view), but only of the objects of type `T`.
-    #[track_caller]
-    pub(crate) fn lock_view_on<'a, T: Object, L: ComponentList>(
-        &'a self,
-        guard: &'a ContainerGuard,
-        descriptor: &'a ViewDescriptor<L>,
-        when_locked: WhenLocked,
-    ) -> Result<View<'a, L>, TryViewOnError> {
-        // Checked first, so that a descriptor of another container panics for every `T`.
-        self.assert_created(descriptor);
-        let Some((object_container_index, _object_container)) = self.object_container_of::<T>()
-        else {
-            return Err(TryViewOnError::ObjectTypeNotStored(
-                ObjectTypeNotStored::of::<T>(),
-            ));
-        };
-        let parts = descriptor
-            .parts
-            .iter()
-            .filter(|part| part.object_container_index == object_container_index);
-
-        View::lock(&self.shared, guard, parts, when_locked)
-            .map_err(|WouldBlock| TryViewOnError::WouldBlock)
+        guard: &'a mut TaskGuard,
+        descriptors: D,
+    ) -> Result<Session<'a, D>, WouldBlock> {
+        Session::enter(self, guard, descriptors, WhenLocked::GiveUp)
     }
 
     /// # Panics
@@ -165,11 +139,12 @@ impl Container {
         );
     }
 
-    /// Stores `object` and returns its index. It waits until no view of the object's type is
-    /// left.
+    /// Stores `object` and returns its index. It waits until no session reads the object's
+    /// type; the sessions that would start meanwhile wait behind it.
     ///
-    /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait for
-    /// that session's views forever. In a session, use [`Session::try_add_later`].
+    /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait
+    /// forever for a session that reads the object's type. In a session, use
+    /// [`Session::try_add_later`].
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
     ///
@@ -180,7 +155,7 @@ impl Container {
     #[track_caller]
     pub fn try_add<T: Object>(
         &self,
-        _guard: &mut ContainerGuard,
+        _guard: &mut TaskGuard,
         object: T,
     ) -> Result<ObjectIndex, UnknownObjectType<T>> {
         apply_scope::assert_not_applying("`try_add` can't be called", "use `try_add_later` there");
@@ -190,7 +165,7 @@ impl Container {
             return Err(UnknownObjectType { object });
         };
 
-        let mut objects = self.shared.gate.write(&object_container.objects);
+        let mut objects = object_container.objects.write();
         // Without tracked components, nothing records the tick.
         let tick = if T::TRACKED_COMPONENT_CONTAINERS.is_empty() {
             0
@@ -199,7 +174,7 @@ impl Container {
         };
         let index = objects.add(object.into_components(), tick);
         // The threads that waited meanwhile come before any thread that arrives later.
-        parking_lot::RecursiveRwLockWriteGuard::unlock_fair(objects);
+        parking_lot::RwLockWriteGuard::unlock_fair(objects);
 
         Ok(ObjectIndex::new(object_container_index, index))
     }
@@ -211,7 +186,7 @@ impl Container {
     /// It fails if the container wasn't built to store objects of type `T`.
     pub fn try_add_later<T: Object + Send>(
         &self,
-        _guard: &ContainerGuard,
+        _guard: &TaskGuard,
         object: T,
     ) -> Result<(), UnknownObjectType<T>> {
         let operation = self.add_object(object)?;
@@ -238,10 +213,7 @@ impl Container {
     fn object_container_of<T: Object>(
         &self,
     ) -> Option<(ObjectContainerIndex, &ObjectContainerOf<T>)> {
-        let object_container_index = *self
-            .shared
-            .object_container_indices_by_type
-            .get(&TypeId::of::<ObjectContainerOf<T>>())?;
+        let object_container_index = self.shared.object_container_index_of::<T>()?;
         let object_container: &dyn Any = self
             .shared
             .object_containers
@@ -262,7 +234,7 @@ impl Container {
     ///
     /// When queued operations are applied is not specified, except that
     /// [`apply_pending`](Self::apply_pending) applies those that have reached the queue.
-    pub fn remove_later(&self, _guard: &ContainerGuard, index: ObjectIndex) {
+    pub fn remove_later(&self, _guard: &TaskGuard, index: ObjectIndex) {
         self.shared.pending.push(RemoveObject { index });
     }
 
@@ -281,7 +253,7 @@ impl Container {
     #[track_caller]
     pub fn bulk_update_later<L, F>(
         &self,
-        _guard: &ContainerGuard,
+        _guard: &TaskGuard,
         descriptor: &ViewDescriptor<L>,
         update: F,
     ) where
@@ -322,18 +294,16 @@ impl Container {
     /// What was queued in a session of another guard is not among them before that session
     /// ends: it is applied then, or by the next call.
     ///
-    /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait for
-    /// that session's views forever.
+    /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait
+    /// forever for a session that reads what it changes.
     ///
     /// # Panics
     ///
     /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub fn apply_pending(&self, _guard: &mut ContainerGuard) {
-        self.shared.pending.apply(
-            &self.shared.object_containers,
-            &self.shared.gate,
-            &self.shared.clock,
-        );
+    pub fn apply_pending(&self, _guard: &mut TaskGuard) {
+        self.shared
+            .pending
+            .apply(&self.shared.object_containers, &self.shared.clock);
     }
 }

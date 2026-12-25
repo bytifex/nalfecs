@@ -1,67 +1,84 @@
 use crate::{
-    ComponentList, Container, ContainerGuard, Covers, Object, ObjectIndex, ObjectTypeNotStored,
-    TryViewOnError, UnknownObjectType, View, ViewDescriptor, WouldBlock, apply_scope,
-    pending::RemoveObject, view::WhenLocked,
+    ComponentList, Container, Object, ObjectIndex, TaskGuard, UnknownObjectType, ViewDescriptor,
+    ViewDescriptors, WouldBlock, apply_scope,
+    pending::RemoveObject,
+    view::WhenLocked,
+    view_descriptors::{Locked, LockedParts, Locking},
 };
 
-/// One period in which a task reads a [`Container`]: every [`View`] is taken from a session.
+/// One period in which a task reads a [`Container`], through the views of the view descriptors
+/// it was entered with.
 ///
-/// [`Container::enter`] starts it. It borrows its [`ContainerGuard`] until it is dropped, and
-/// its views borrow it, so they end first.
+/// [`Container::enter`] starts it, and is given everything that the session reads: one view
+/// descriptor, or a list of them. The session borrows its [`TaskGuard`] until it is dropped.
 ///
-/// - **Views** take their read locks and nothing else. Any number of them can exist at once.
+/// - **Locks:** the session locks every object type that its descriptors cover for reading
+///   when it starts, each of them once, and keeps the locks until it ends. A view cannot be
+///   added to it later.
+/// - **Views** come from [`views`](Self::views). They borrow the session, so they end first.
 /// - **Queued operations** wait in the guard. When the session ends they go to the queue of
 ///   the container, in the order they were queued, and the queue is applied as far as that
 ///   needs no waiting.
 ///
-/// A session that goes on taking views keeps a waiting [`Container::try_add`] or
-/// [`Container::apply_pending`] of other tasks out, so it should end when its views do.
+/// A [`Container::try_add`] or [`Container::apply_pending`] of another task waits for the
+/// sessions that read the object types it writes, so a session should end when its reading
+/// does.
 ///
 /// A session can be shared by threads and sent to another one, and so can its views. The
 /// threads that queue through one session wait for each other while they queue; a session per
 /// thread avoids that.
 ///
 /// ```
-/// # use nalfecs::{Container, ContainerGuard, component_types, components};
+/// # use nalfecs::{Container, TaskGuard, component_types, components, view_descriptors, views};
 /// # pub struct Position(pub f32);
 /// # pub struct Health(pub u32);
 /// # #[nalfecs::object]
 /// # pub struct Ship { position: Position, health: Health }
 /// # let container = Container::builder().with_container_of::<Ship>().build();
-/// # let mut guard = ContainerGuard::new();
+/// # let mut guard = TaskGuard::new();
 /// # container.try_add(&mut guard, Ship { position: Position(1.0), health: Health(0) }).unwrap();
-/// # let positions = container.view_descriptor(component_types!(Position));
-/// # let healths = container.view_descriptor(component_types!(Health));
-/// let session = container.enter(&mut guard);
-/// let positions = session.view(&positions);
-/// let healths = session.view(&healths);
-/// healths.for_each(|index, components!(health)| {
-///     if health.0 == 0 && positions.get(index).is_some() {
-///         session.remove_later(index);
-///     }
-/// });
-/// # drop((positions, healths));
-/// # drop(session);
-/// # assert!(container.enter(&mut guard).view(&container.view_descriptor(component_types!(Health))).is_empty());
+/// let position_descriptor = container.view_descriptor(component_types!(Position));
+/// let health_descriptor = container.view_descriptor(component_types!(Health));
+///
+/// {
+///     let session = container.enter(
+///         &mut guard,
+///         view_descriptors!(&position_descriptor, &health_descriptor),
+///     );
+///     let views!(positions, healths) = session.views();
+///     healths.for_each(|index, components!(health)| {
+///         if health.0 == 0 && positions.get(index).is_some() {
+///             session.remove_later(index);
+///         }
+///     });
+/// }
+/// // The session has ended, and the ship is gone.
+/// assert!(container.enter(&mut guard, &health_descriptor).views().is_empty());
 /// ```
-pub struct Session<'a> {
+pub struct Session<'a, D> {
     container: &'a Container,
-    guard: &'a mut ContainerGuard,
+    guard: &'a mut TaskGuard,
+    descriptors: D,
+    locked: Locked<'a>,
 }
 
-impl<'a> Session<'a> {
+impl<'a, D: ViewDescriptors> Session<'a, D> {
     /// Starts a session of `guard` in `container`: applies the container's queued operations
-    /// as far as that needs no waiting, and passes its gate.
+    /// as far as that needs no waiting, and locks the object types that `descriptors` cover
+    /// for reading. Each is locked once, in the order of their indices.
     ///
-    /// Fails only with [`WhenLocked::GiveUp`].
+    /// Fails only with [`WhenLocked::GiveUp`], and then no lock is left.
     ///
     /// # Panics
     ///
-    /// If the current thread is applying queued operations.
+    /// If the current thread is applying queued operations, or if a descriptor was created by
+    /// another container.
+    #[inline]
     #[track_caller]
     pub(crate) fn enter(
         container: &'a Container,
-        guard: &'a mut ContainerGuard,
+        guard: &'a mut TaskGuard,
+        descriptors: D,
         when_locked: WhenLocked,
     ) -> Result<Self, WouldBlock> {
         apply_scope::assert_not_applying(
@@ -70,73 +87,45 @@ impl<'a> Session<'a> {
         );
 
         let shared = container.shared();
+        let locking = Locking {
+            container: shared,
+            when_locked,
+        };
+        assert!(
+            descriptors.are_created_by(&locking),
+            "the view descriptor was created by another container"
+        );
+
         shared
             .pending
             .try_apply(&shared.object_containers, &shared.clock);
-        shared.gate.pass(when_locked)?;
+        let locked = descriptors.lock(&locking)?;
 
-        Ok(Self { container, guard })
+        Ok(Self {
+            container,
+            guard,
+            descriptors,
+            locked,
+        })
     }
 
-    /// Locks the components of `descriptor` for reading, and waits for the locks if it has to.
+    /// The view of the session's descriptor, or the views of its list of descriptors as a
+    /// list in the same order, which the pattern [`views!`](crate::views) takes apart.
     ///
-    /// # Panics
-    ///
-    /// If `descriptor` was created by another container.
-    #[track_caller]
-    pub fn view<'s, L: ComponentList>(&'s self, descriptor: &'s ViewDescriptor<L>) -> View<'s, L> {
-        match self
-            .container
-            .lock_view(self.guard, descriptor, WhenLocked::Wait)
-        {
-            Ok(view) => view,
-            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
-        }
+    /// The views borrow the session. Putting them together takes no lock, but it is work per
+    /// object type, so call it once and keep what it returns.
+    #[inline]
+    pub fn views(&self) -> D::Views<'_> {
+        self.descriptors.views(&mut LockedParts {
+            container: self.container.shared(),
+            guard: self.guard,
+            object_containers: &self.locked.object_containers,
+            last_visits: &mut self.locked.last_visits.iter(),
+        })
     }
+}
 
-    /// Like [`view`](Self::view), but fails instead of waiting for a lock.
-    #[track_caller]
-    pub fn try_view<'s, L: ComponentList>(
-        &'s self,
-        descriptor: &'s ViewDescriptor<L>,
-    ) -> Result<View<'s, L>, WouldBlock> {
-        self.container
-            .lock_view(self.guard, descriptor, WhenLocked::GiveUp)
-    }
-
-    /// Like [`view`](Self::view), but only of the objects of type `T`.
-    ///
-    /// It compiles only if `T` has every component that the list requires. It fails if the
-    /// container wasn't built to store objects of type `T`.
-    ///
-    /// # Panics
-    ///
-    /// If `descriptor` was created by another container.
-    #[track_caller]
-    pub fn view_on<'s, T: Object, L: Covers<T>>(
-        &'s self,
-        descriptor: &'s ViewDescriptor<L>,
-    ) -> Result<View<'s, L>, ObjectTypeNotStored> {
-        match self
-            .container
-            .lock_view_on::<T, L>(self.guard, descriptor, WhenLocked::Wait)
-        {
-            Ok(view) => Ok(view),
-            Err(TryViewOnError::ObjectTypeNotStored(error)) => Err(error),
-            Err(TryViewOnError::WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
-        }
-    }
-
-    /// Like [`view_on`](Self::view_on), but also fails instead of waiting for a lock.
-    #[track_caller]
-    pub fn try_view_on<'s, T: Object, L: Covers<T>>(
-        &'s self,
-        descriptor: &'s ViewDescriptor<L>,
-    ) -> Result<View<'s, L>, TryViewOnError> {
-        self.container
-            .lock_view_on::<T, L>(self.guard, descriptor, WhenLocked::GiveUp)
-    }
-
+impl<D> Session<'_, D> {
     /// Queues `object` to be stored, like [`Container::try_add_later`].
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
@@ -173,8 +162,11 @@ impl<'a> Session<'a> {
     }
 }
 
-impl Drop for Session<'_> {
+impl<D> Drop for Session<'_, D> {
     fn drop(&mut self) {
+        // Released first, so that what was queued can be applied to what the session read.
+        self.locked.object_containers.clear();
+
         let shared = self.container.shared();
         self.guard.end_session(&shared.pending);
 

@@ -10,14 +10,14 @@ fn main() {
         .with_container_of::<Rock>()
         .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
-    let mut guard = nalfecs::ContainerGuard::new();
+    let mut guard = nalfecs::TaskGuard::new();
 
-    let session = container.enter(&mut guard);
+    let session = container.enter(&mut guard, &descriptor);
     // Every view of a task comes from its one session.
-    let other_session = container.enter(&mut guard);
+    let other_session = container.enter(&mut guard, &descriptor);
     println!(
         "{} {}",
-        session.view(&descriptor).len(),
-        other_session.view(&descriptor).len()
+        session.views().len(),
+        other_session.views().len()
     );
 }

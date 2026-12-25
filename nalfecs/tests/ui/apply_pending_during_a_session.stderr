@@ -1,11 +1,10 @@
 error[E0499]: cannot borrow `guard` as mutable more than once at a time
-  --> tests/ui/apply_pending_during_a_session.rs:18:29
+  --> tests/ui/apply_pending_during_a_session.rs:17:29
    |
-15 |     let session = container.enter(&mut guard);
+15 |     let session = container.enter(&mut guard, &descriptor);
    |                                   ---------- first mutable borrow occurs here
-...
-18 |     container.apply_pending(&mut guard);
+16 |     // It would wait for the session to end, forever.
+17 |     container.apply_pending(&mut guard);
    |                             ^^^^^^^^^^ second mutable borrow occurs here
-19 |     println!("{}", view.len());
-20 | }
-   | - first borrow might be used here, when `session` is dropped and runs the `Drop` code for type `Session`
+18 |     println!("{}", session.views().len());
+   |                    ------- first borrow later used here

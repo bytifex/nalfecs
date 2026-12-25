@@ -13,10 +13,12 @@ use crate::{
 /// Create one per task or thread, and pass it to everything that the task calls:
 ///
 /// - **Reading needs a [`Session`](crate::Session),** which
-///   [`Container::enter`](crate::Container::enter) starts. The session borrows the guard by
-///   `&mut` until it ends, so a guard has one session at a time.
+///   [`Container::enter`](crate::Container::enter) starts with everything that the task reads
+///   in it. The session borrows the guard by `&mut` until it ends, so a guard has one session
+///   at a time.
 /// - **`try_add` and `apply_pending` take the guard by `&mut`** as well, since they wait for
-///   the views to end: they can't be called during a session of the guard.
+///   the sessions that read what they write: they can't be called during a session of the
+///   guard.
 /// - **Queued operations keep their order.** What is queued through a guard and its sessions
 ///   is applied in the order it was queued. What is queued in a session waits in the guard,
 ///   and reaches the queue of the container when the session ends. Other guards queue
@@ -26,44 +28,49 @@ use crate::{
 /// A guard is not bound to a container.
 ///
 /// ```
-/// # use nalfecs::{Container, ContainerGuard, component_types};
+/// # use nalfecs::{Container, TaskGuard, component_types};
 /// # pub struct Position(pub f32);
 /// # #[nalfecs::object]
 /// # pub struct Ball { position: Position }
 /// # let container = Container::builder().with_container_of::<Ball>().build();
-/// let mut guard = ContainerGuard::new();
+/// let mut guard = TaskGuard::new();
 /// let ball = container.try_add(&mut guard, Ball { position: Position(0.0) }).unwrap();
 ///
 /// let descriptor = container.view_descriptor(component_types!(Position));
 /// {
-///     let session = container.enter(&mut guard);
-///     let view = session.view(&descriptor);
+///     let session = container.enter(&mut guard, &descriptor);
 ///     // Waits in the guard until the session ends.
 ///     session.remove_later(ball);
-///     assert_eq!(view.len(), 1);
+///     assert_eq!(session.views().len(), 1);
 /// }
-/// assert!(container.enter(&mut guard).view(&descriptor).is_empty());
+/// assert!(container.enter(&mut guard, &descriptor).views().is_empty());
 /// ```
 ///
 /// # One guard per task
 ///
-/// A task that has a session through one guard and calls `try_add` or `apply_pending` through
-/// another one waits for itself forever. Nothing can check this.
+/// Nothing can check that a task has one guard, and a task with two can wait for itself
+/// forever:
+///
+/// - It has a session through one guard, and calls `try_add` or `apply_pending` through the
+///   other one.
+/// - It has a session through one guard, and enters a second session of the same container
+///   through the other one, while a `try_add` or `apply_pending` of another task waits for
+///   the first session. A session waits behind a waiting writer, so that writers are not
+///   kept out forever.
 ///
 /// A session belongs to one container, so a task that reads two containers at the same time
-/// needs a guard for each. Such tasks must enter the containers in the same order everywhere:
-/// two tasks that enter them in opposite orders can wait for each other forever, while
-/// `try_add` or `apply_pending` wait on both containers.
+/// needs a guard and a session for each. Such tasks must enter the containers in the same
+/// order everywhere: two tasks that enter them in opposite orders can wait for each other
+/// forever, while `try_add` or `apply_pending` wait on both containers.
 ///
 /// # Sessions across an `.await`
 ///
 /// A session and its views can be held across an `.await`, also in a task that changes its
-/// thread. `enter`, the calls that take a view, `try_add` and `apply_pending` block the thread
-/// while they wait, though. So while a view may be held across an `.await`, no task or thread
-/// may call `try_add` or `apply_pending`: with every thread of the runtime blocked, the task
-/// that holds the view could not go on. `try_add_later` and the other queueing calls never
-/// wait.
-pub struct ContainerGuard {
+/// thread. `enter`, `try_add` and `apply_pending` block the thread while they wait, though.
+/// So while a session may be held across an `.await`, no task or thread may call `try_add`
+/// or `apply_pending`: with every thread of the runtime blocked, the task that holds the
+/// session could not go on. `try_add_later` and the other queueing calls never wait.
+pub struct TaskGuard {
     /// What was queued in a session, per queue. A buffer stays here, empty, after its
     /// operations are handed over, so that it keeps its memory.
     ///
@@ -81,7 +88,7 @@ struct Buffer {
     operations: DynVec<dyn PendingOperation>,
 }
 
-impl ContainerGuard {
+impl TaskGuard {
     /// Creates a guard without a session. It allocates nothing.
     pub const fn new() -> Self {
         Self {
@@ -148,13 +155,13 @@ impl ContainerGuard {
     }
 }
 
-impl Default for ContainerGuard {
+impl Default for TaskGuard {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Drop for ContainerGuard {
+impl Drop for TaskGuard {
     fn drop(&mut self) {
         // Only what was queued in a session that was leaked is still here.
         self.hand_over(None);

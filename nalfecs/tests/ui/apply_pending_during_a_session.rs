@@ -10,11 +10,10 @@ fn main() {
         .with_container_of::<Rock>()
         .build();
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
-    let mut guard = nalfecs::ContainerGuard::new();
+    let mut guard = nalfecs::TaskGuard::new();
 
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
-    // It would wait for the view to end, forever.
+    let session = container.enter(&mut guard, &descriptor);
+    // It would wait for the session to end, forever.
     container.apply_pending(&mut guard);
-    println!("{}", view.len());
+    println!("{}", session.views().len());
 }

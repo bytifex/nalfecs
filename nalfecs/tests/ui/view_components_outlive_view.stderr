@@ -2,8 +2,8 @@ error[E0716]: temporary value dropped while borrowed
   --> tests/ui/view_components_outlive_view.rs:18:5
    |
 18 | /     session
-19 | |         .view(&descriptor)
-   | |__________________________^ creates a temporary value which is freed while still in use
+19 | |         .views()
+   | |________________^ creates a temporary value which is freed while still in use
 20 |           .for_each(|_index, nalfecs::components!(position)| positions.push(position));
    |                                                                                       - temporary value is freed at the end of this statement
 21 |       println!("{}", positions.len());
@@ -12,6 +12,6 @@ error[E0716]: temporary value dropped while borrowed
 help: consider using a `let` binding to create a longer lived value
    |
 18 ~     let binding = session
-19 +         .view(&descriptor);
+19 +         .views();
 20 ~     binding
    |

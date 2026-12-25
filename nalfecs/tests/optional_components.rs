@@ -1,4 +1,4 @@
-use nalfecs::{Container, ContainerGuard, Object, ObjectIndex, component_types, components};
+use nalfecs::{Container, Object, ObjectIndex, TaskGuard, component_types, components};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
@@ -45,7 +45,7 @@ struct Objects {
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     container
         .try_add(&mut guard, object)
         .expect("the container stores this object type")
@@ -93,10 +93,10 @@ fn objects() -> Objects {
 /// The optional colour of each object in `indices`, or `None` for an object whose type has
 /// no optional colour.
 fn optional_colors(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Option<Color>>> {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Option<Color>));
-    let session = container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
 
     indices
         .iter()
@@ -106,13 +106,13 @@ fn optional_colors(container: &Container, indices: &[ObjectIndex]) -> Vec<Option
 
 #[test]
 fn an_option_in_a_list_is_a_component_type_of_its_own() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let objects = objects();
     let descriptor = objects
         .container
         .view_descriptor(component_types!(Position, Option<Color>));
-    let session = objects.container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = objects.container.enter(&mut guard, &descriptor);
+    let view = session.views();
 
     // Only players have a component of the type `Option<Color>`.
     let mut seen = Vec::new();
@@ -134,11 +134,11 @@ fn an_option_in_a_list_is_a_component_type_of_its_own() {
 
 #[test]
 fn a_component_type_does_not_cover_its_option() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let objects = objects();
     let descriptor = objects.container.view_descriptor(component_types!(Color));
-    let session = objects.container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = objects.container.enter(&mut guard, &descriptor);
+    let view = session.views();
 
     assert_eq!(view.len(), 1);
     assert!(view.get(objects.enemy).is_some());
@@ -147,7 +147,7 @@ fn a_component_type_does_not_cover_its_option() {
 
 #[test]
 fn an_option_written_with_its_path_is_the_same_component_type() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     use nalfecs::{ComponentList, ViewDescriptor};
 
     let objects = objects();
@@ -155,8 +155,8 @@ fn an_option_written_with_its_path_is_the_same_component_type() {
     let descriptor: ViewDescriptor<ComponentList![Option<Color>]> = objects
         .container
         .view_descriptor(component_types!(core::option::Option<Color>));
-    let session = objects.container.enter(&mut guard);
-    let view = session.view(&descriptor);
+    let session = objects.container.enter(&mut guard, &descriptor);
+    let view = session.views();
 
     assert_eq!(view.len(), 2);
     let components!(color) = view
@@ -167,7 +167,7 @@ fn an_option_written_with_its_path_is_the_same_component_type() {
 
 #[test]
 fn an_optional_component_can_be_updated_later() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let objects = objects();
     let descriptor = objects
         .container
@@ -176,8 +176,8 @@ fn an_optional_component_can_be_updated_later() {
     // A colour is given and taken away.
     objects
         .container
-        .enter(&mut guard)
-        .view(&descriptor)
+        .enter(&mut guard, &descriptor)
+        .views()
         .for_each(|_index, components!(color)| {
             color.update_later(|color| {
                 *color = match color {
@@ -203,7 +203,7 @@ fn an_optional_component_can_be_updated_later() {
 
 #[test]
 fn a_bulk_update_writes_optional_components() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let objects = objects();
     let descriptor = objects
         .container
@@ -232,8 +232,8 @@ fn a_bulk_update_writes_optional_components() {
     let positions = objects
         .container
         .view_descriptor(component_types!(Position));
-    let session = objects.container.enter(&mut guard);
-    let view = session.view(&positions);
+    let session = objects.container.enter(&mut guard, &positions);
+    let view = session.views();
     let position_of = |index| view.get(index).map(|components!(position)| *position);
     assert_eq!(position_of(objects.dog), Some(Position(2)));
     assert_eq!(position_of(objects.colorless_player), Some(Position(13)));
@@ -242,7 +242,7 @@ fn a_bulk_update_writes_optional_components() {
 
 #[test]
 fn an_object_can_have_a_component_and_its_option() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = Container::builder().with_container_of::<Banner>().build();
     let plain = add(
         &container,
@@ -259,9 +259,9 @@ fn an_object_can_have_a_component_and_its_option() {
         },
     );
     let descriptor = container.view_descriptor(component_types!(Color, Option<Color>));
-    let colors_of = |guard: &mut ContainerGuard, index| {
-        let session = container.enter(guard);
-        let view = session.view(&descriptor);
+    let colors_of = |guard: &mut TaskGuard, index| {
+        let session = container.enter(guard, &descriptor);
+        let view = session.views();
         view.get(index)
             .map(|components!(color, trim)| (*color, *trim))
     };

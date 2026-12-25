@@ -7,7 +7,9 @@ use std::{
     hint::black_box,
 };
 
-use nalfecs::{Container, ContainerGuard, ObjectIndex, component_types, components};
+use nalfecs::{
+    Container, ObjectIndex, TaskGuard, component_types, components, view_descriptors, views,
+};
 
 struct CountingAllocator;
 
@@ -57,7 +59,7 @@ pub struct Rock {
 
 /// A container with 100 enemies and 100 rocks, and the indices of the enemies.
 fn container() -> (Container, Vec<ObjectIndex>) {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
@@ -90,18 +92,17 @@ fn container() -> (Container, Vec<ObjectIndex>) {
 
 #[test]
 fn views_allocate_nothing() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let (container, enemies) = container();
     let positions = container.view_descriptor(component_types!(Position));
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let allocations = allocations(|| {
-        let session = container.enter(&mut guard);
-        let view = session.view(&positions);
+        let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+        let views!(view, nested) = session.views();
         let mut sum = 0;
         view.for_each(|_index, components!(position)| {
-            // A view inside a view.
-            let nested = session.view(&healths);
+            // A view inside a view, of the same object type.
             nested.for_each(|_index, components!(health, _position)| sum += health.0);
             sum += position.0;
         });
@@ -118,7 +119,7 @@ fn views_allocate_nothing() {
 
 #[test]
 fn queued_operations_allocate_at_most_once_each() {
-    let mut guard = ContainerGuard::new();
+    let mut guard = TaskGuard::new();
     let (container, mut enemies) = container();
     let healths = container.view_descriptor(component_types!(Health));
 
@@ -126,8 +127,8 @@ fn queued_operations_allocate_at_most_once_each() {
     // removed ones.
     let mut queue_and_apply = || {
         container
-            .enter(&mut guard)
-            .view(&healths)
+            .enter(&mut guard, &healths)
+            .views()
             .for_each(|_index, components!(health)| {
                 health.update_later(|health| health.0 += 1);
             });

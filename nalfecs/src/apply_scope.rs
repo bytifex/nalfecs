@@ -1,7 +1,7 @@
 //! Whether the current thread is applying queued operations. A thread that would then wait for
 //! a lock it holds itself panics instead.
 //!
-//! This is kept per thread, and not in a [`ContainerGuard`](crate::ContainerGuard): applying
+//! This is kept per thread, and not in a [`TaskGuard`](crate::TaskGuard): applying
 //! runs from start to end on one thread, and the code that runs meanwhile (queued closures,
 //! the `Drop` of removed components) has no guard of the caller at hand.
 

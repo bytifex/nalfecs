@@ -1,7 +1,5 @@
 use std::{any::type_name, fmt};
 
-use crate::WouldBlock;
-
 /// A container was asked for a view on an object type that it wasn't built to store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectTypeNotStored {
@@ -32,23 +30,3 @@ impl fmt::Display for ObjectTypeNotStored {
 }
 
 impl std::error::Error for ObjectTypeNotStored {}
-
-/// Why a view on an object type could not be taken without waiting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TryViewOnError {
-    /// The container wasn't built to store objects of the type.
-    ObjectTypeNotStored(ObjectTypeNotStored),
-    /// A lock could not be taken without waiting.
-    WouldBlock,
-}
-
-impl fmt::Display for TryViewOnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ObjectTypeNotStored(error) => error.fmt(f),
-            Self::WouldBlock => WouldBlock.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for TryViewOnError {}
