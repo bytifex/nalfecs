@@ -1,4 +1,4 @@
-use std::{fmt, ops::Deref};
+use std::{fmt, ops::Deref, sync::Arc};
 
 use parking_lot::RecursiveRwLockReadGuard;
 
@@ -12,7 +12,7 @@ use crate::{
 pub struct ComponentSource<'a> {
     pub(crate) object_container_index: ObjectContainerIndex,
     pub(crate) objects: RecursiveRwLockReadGuard<'a, dyn ErasedObjects>,
-    pub(crate) pending: &'a PendingQueue,
+    pub(crate) pending: &'a Arc<PendingQueue>,
     /// The tick of the latest round of changes that the previous view of the same view
     /// descriptor could see in this object container.
     pub(crate) last_visit: Tick,

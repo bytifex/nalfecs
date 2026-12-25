@@ -1,5 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
+use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{Mutex, RecursiveRwLock, RecursiveRwLockWriteGuard};
 
 use crate::{
@@ -7,7 +11,7 @@ use crate::{
     container::ObjectContainers,
     dyn_vec::DynVec,
     gate::Gate,
-    lock_scope::ApplyScope,
+    lock_scope::{self, ApplyScope},
     object_container::ErasedObjects,
     tick::{ChangeClock, Tick},
     would_block::WouldBlock,
@@ -58,9 +62,121 @@ pub(crate) struct PendingQueue {
     maybe_pending: AtomicBool,
 }
 
+// For Android, clippy 1.100 asks for `const` initializers although these are `const` already.
+#[allow(clippy::missing_const_for_thread_local)]
+mod thread_locals {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Whether a buffer of the current thread holds an operation. It spares a view that
+        /// queued nothing the walk over the buffers when it ends.
+        pub(super) static HAS_BUFFERED: Cell<bool> = const { Cell::new(false) };
+        /// What the current thread queued while it held a view, per queue. A buffer stays
+        /// here, empty, after its operations are handed over, so that it keeps its memory.
+        pub(super) static BUFFERS: RefCell<Vec<super::Buffer>> = const { RefCell::new(Vec::new()) };
+    }
+}
+
+use thread_locals::{BUFFERS, HAS_BUFFERED};
+
+/// The operations that one thread queued for one queue while it held a view, in the order
+/// they were queued.
+///
+/// They wait here for the thread's last view to end. Queuing them needs no lock then, which
+/// is what keeps threads that queue at the same time from waiting for each other: with the
+/// queue's mutex per operation, 4 threads took 10 to 20 times as long per operation as 1
+/// (rustc 1.100.1).
+struct Buffer {
+    /// Weak, so that a thread that once queued for a container doesn't keep its queue alive.
+    queue: Weak<PendingQueue>,
+    operations: DynVec<dyn PendingOperation>,
+}
+
+/// Moves what the current thread queued while it held views into the queues it is for.
+///
+/// To be called when the thread's last view ends. `viewed` is the queue of that view's
+/// container.
+pub(crate) fn hand_over_buffered(viewed: &Arc<PendingQueue>) {
+    if !HAS_BUFFERED.replace(false) {
+        return;
+    }
+
+    // What may run code of the user when it is dropped: a queue whose container is gone
+    // drops its operations. Dropped below, where the buffers are no longer borrowed, so that
+    // such code can queue operations.
+    let mut queues = SboVec::<Arc<PendingQueue>, 2>::new();
+    let mut orphaned = SboVec::<DynVec<dyn PendingOperation>, 1>::new();
+
+    // The buffers are gone only while the thread ends, and their operations with them.
+    let _ = BUFFERS.try_with(|buffers| {
+        buffers.borrow_mut().retain_mut(|buffer| {
+            if buffer.operations.is_empty() {
+                return buffer.queue.strong_count() > 0;
+            }
+
+            // The usual case: the view's container is alive, so there is nothing to ask.
+            if std::ptr::eq(buffer.queue.as_ptr(), Arc::as_ptr(viewed)) {
+                viewed.take_over(&mut buffer.operations);
+                return true;
+            }
+
+            match buffer.queue.upgrade() {
+                Some(queue) => {
+                    queue.take_over(&mut buffer.operations);
+                    queues.push(queue);
+                    true
+                }
+                None => {
+                    orphaned.push(std::mem::take(&mut buffer.operations));
+                    false
+                }
+            }
+        });
+    });
+}
+
 impl PendingQueue {
-    pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
-        self.queued.lock().push(operation, |operation| operation);
+    /// Queues `operation` behind the operations that the current thread queued before.
+    ///
+    /// While the thread holds a view, the operation waits in the thread's buffer and reaches
+    /// the queue when the thread's last view ends. Other threads don't see it until then.
+    pub(crate) fn push<O: PendingOperation + 'static>(self: &Arc<Self>, operation: O) {
+        let mut operation = Some(operation);
+
+        if lock_scope::held_views() > 0 {
+            // The buffers are gone only while the thread ends: the queue takes it then.
+            let _ = BUFFERS.try_with(|buffers| {
+                let mut buffers = buffers.borrow_mut();
+                let position = buffers
+                    .iter()
+                    .position(|buffer| std::ptr::eq(buffer.queue.as_ptr(), Arc::as_ptr(self)));
+                let buffer = match position {
+                    Some(position) => &mut buffers[position],
+                    None => {
+                        buffers.push(Buffer {
+                            queue: Arc::downgrade(self),
+                            operations: DynVec::new(),
+                        });
+                        buffers.last_mut().expect("a buffer was pushed")
+                    }
+                };
+
+                if let Some(operation) = operation.take() {
+                    buffer.operations.push(operation, |operation| operation);
+                    HAS_BUFFERED.set(true);
+                }
+            });
+        }
+
+        if let Some(operation) = operation {
+            self.queued.lock().push(operation, |operation| operation);
+            self.maybe_pending.store(true, Ordering::Release);
+        }
+    }
+
+    /// Moves `operations` behind the queued ones, in their order.
+    fn take_over(&self, operations: &mut DynVec<dyn PendingOperation>) {
+        self.queued.lock().append(operations);
         self.maybe_pending.store(true, Ordering::Release);
     }
 

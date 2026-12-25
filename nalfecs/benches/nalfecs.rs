@@ -7,6 +7,7 @@
 
 use std::{
     hint::black_box,
+    sync::Barrier,
     time::{Duration, Instant},
 };
 
@@ -487,6 +488,61 @@ fn add_and_remove(benchmarks: &Benchmarks) {
     });
 }
 
+/// Threads that queue removals at the same time. The time is that of all threads together.
+fn queue_from_threads(benchmarks: &Benchmarks) {
+    const THREADS: usize = 4;
+
+    let (container, indices) = bodies();
+    let descriptor = container.view_descriptor(component_types!(C0));
+    // The removal of an object that is gone costs its queueing, and little when it is applied.
+    for index in &indices {
+        container.remove_later(*index);
+    }
+    container.apply_pending();
+
+    for (in_a_view, name) in [
+        (false, "queue: remove_later, 4 threads at once"),
+        (
+            true,
+            "queue: remove_later, 4 threads at once, each in a view",
+        ),
+    ] {
+        benchmarks.bench(name, OBJECTS, || {
+            let barrier = Barrier::new(THREADS);
+            let queueing = {
+                // Held so that no thread applies the queue within its time when its view ends.
+                let _view = container.view(&descriptor);
+                std::thread::scope(|scope| {
+                    let threads: Vec<_> = indices
+                        .chunks(OBJECTS / THREADS)
+                        .map(|indices| {
+                            let (container, descriptor, barrier) =
+                                (&container, &descriptor, &barrier);
+                            scope.spawn(move || {
+                                barrier.wait();
+                                timed(|| {
+                                    let _view = in_a_view.then(|| container.view(descriptor));
+                                    for index in indices {
+                                        container.remove_later(*index);
+                                    }
+                                })
+                            })
+                        })
+                        .collect();
+
+                    threads
+                        .into_iter()
+                        .map(|thread| thread.join().expect("a queueing thread panicked"))
+                        .sum::<Duration>()
+                })
+            };
+            container.apply_pending();
+
+            queueing
+        });
+    }
+}
+
 fn main() {
     let benchmarks = Benchmarks {
         filter: std::env::args()
@@ -502,4 +558,5 @@ fn main() {
     look_up(&benchmarks);
     write(&benchmarks);
     add_and_remove(&benchmarks);
+    queue_from_threads(&benchmarks);
 }

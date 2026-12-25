@@ -5,8 +5,12 @@ use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard};
 
 use crate::{
     ComponentList, ObjectIndex, ObjectIndexInObjectContainer, WouldBlock,
-    component_ref::ComponentSource, container::ContainerShared, lock_scope::ViewScope,
-    object_container::ObjectContainer, view_descriptor::ViewDescriptorPart,
+    component_ref::ComponentSource,
+    container::ContainerShared,
+    lock_scope::{self, ViewScope},
+    object_container::ObjectContainer,
+    pending,
+    view_descriptor::ViewDescriptorPart,
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -19,6 +23,16 @@ pub struct View<'a, L> {
     _scope: ViewScope,
     _try_apply_pending: TryApplyPendingOnDrop<'a>,
     _component_list: PhantomData<fn() -> L>,
+}
+
+impl<L> Drop for View<'_, L> {
+    fn drop(&mut self) {
+        // This is the thread's last view: what the thread queued while it held views goes to
+        // the queues now, before `_try_apply_pending` applies this container's.
+        if lock_scope::held_views() == 1 {
+            pending::hand_over_buffered(&self._try_apply_pending.container.pending);
+        }
+    }
 }
 
 /// Applies queued operations when it is dropped, as far as that needs no waiting.

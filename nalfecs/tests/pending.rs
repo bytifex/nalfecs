@@ -289,6 +289,190 @@ fn nothing_is_applied_when_a_nested_view_ends() {
 }
 
 #[test]
+fn what_is_queued_is_handed_over_when_the_last_view_of_the_thread_ends() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = counted_container();
+    let counted = add(&container, counted(1, &drops));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    let first = container.view(&descriptor);
+    let second = container.view(&descriptor);
+    container.remove_later(counted);
+
+    // The view that was taken first ends first: the thread still holds one.
+    drop(first);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    drop(second);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_operations_of_a_thread_keep_their_order_with_and_without_a_view() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let descriptor = container.view_descriptor(component_types!(Position));
+    let multiply_later = |factor: i32| {
+        container.bulk_update_later(&descriptor, move |_index, components!(mut position)| {
+            position.0 *= factor;
+        });
+    };
+
+    // Without a view: (1 * 2).
+    multiply_later(2);
+    {
+        // Taking the view applies what is queued. In the view: ((2 + 1) * 10).
+        let view = container.view(&descriptor);
+        let components!(position) = view.get(enemy).expect("the enemy exists");
+        position.update_later(|position| position.0 += 1);
+        multiply_later(10);
+    }
+    // Without a view again, behind what the view queued: (30 * 3), and then (90 - 5).
+    multiply_later(3);
+    container.bulk_update_later(&descriptor, |_index, components!(mut position)| {
+        position.0 -= 5;
+    });
+    container.apply_pending();
+
+    assert_eq!(positions(&container, &[enemy]), [Some(Position(85))]);
+}
+
+#[test]
+fn apply_pending_leaves_out_what_an_open_view_of_another_thread_has_queued() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let everything = container.view_descriptor(component_types!(Position));
+    let enemies = container.view_descriptor(component_types!(Color));
+
+    std::thread::scope(|scope| {
+        let (queued_sender, queued) = mpsc::channel();
+        let (end_view_sender, end_view) = mpsc::channel::<()>();
+
+        let other = scope.spawn({
+            let (container, everything) = (&container, &everything);
+            move || {
+                let view = container.view(everything);
+                container.remove_later(enemy);
+                queued_sender.send(()).expect("the main thread waits");
+
+                end_view.recv().expect("the main thread says when");
+                drop(view);
+            }
+        });
+        queued.recv().expect("the other thread queues the removal");
+
+        // The removal is still with the other thread, whose view is open. Nothing is
+        // queued, so this neither waits nor removes.
+        container.apply_pending();
+        assert_eq!(container.view(&enemies).len(), 1);
+
+        end_view_sender.send(()).expect("the other thread waits");
+        other.join().expect("the other thread panicked");
+    });
+
+    // Handed over when the view ended; applied then or now.
+    container.apply_pending();
+    assert_eq!(container.view(&enemies).len(), 0);
+}
+
+#[test]
+fn what_is_queued_for_another_container_is_handed_over_too() {
+    let viewed = container();
+    add(&viewed, rock(1));
+    let other = container();
+    let enemy = add(&other, enemy(2));
+    let descriptor = viewed.view_descriptor(component_types!(Position));
+
+    {
+        let _view = viewed.view(&descriptor);
+        other.remove_later(enemy);
+    }
+    // The view was of the first container, so nothing applied the second one's queue.
+    other.apply_pending();
+
+    assert_eq!(positions(&other, &[enemy]), [None]);
+}
+
+#[test]
+fn what_is_queued_for_a_container_that_is_gone_is_dropped_when_the_last_view_ends() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let viewed = container();
+    let descriptor = viewed.view_descriptor(component_types!(Position));
+
+    let view = viewed.view(&descriptor);
+    {
+        let gone = counted_container();
+        gone.try_add_later(counted(1, &drops))
+            .unwrap_or_else(|_| panic!("the container stores this object type"));
+    }
+    // The object waits with the thread, which holds a view.
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    drop(view);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+/// A view can't leave its thread, but on a runtime that keeps a task on its thread, the task
+/// can hold a view across an `await`. The other tasks of that thread run meanwhile.
+#[tokio::test(flavor = "current_thread")]
+async fn the_tasks_of_a_thread_keep_their_order_while_one_holds_a_view_across_an_await() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    let holds_a_view = async {
+        let view = container.view(&descriptor);
+        let components!(position) = view.get(enemy).expect("the enemy exists");
+
+        // (1 + 1).
+        position.update_later(|position| position.0 += 1);
+        tokio::task::yield_now().await;
+        // Behind what the other task queued meanwhile: (20 + 3).
+        position.update_later(|position| position.0 += 3);
+    };
+    let queues_meanwhile = async {
+        // The thread holds the view of the other task here: (2 * 10).
+        container.bulk_update_later(&descriptor, |_index, components!(mut position)| {
+            position.0 *= 10;
+        });
+
+        // This view ends while the other one is open, so nothing is handed over or applied.
+        assert_eq!(positions(&container, &[enemy]), [Some(Position(1))]);
+    };
+    // Polled in this order, so the second task runs when the first one waits.
+    tokio::join!(biased; holds_a_view, queues_meanwhile);
+
+    assert_eq!(positions(&container, &[enemy]), [Some(Position(23))]);
+}
+
+/// The components of a view can be used on other threads while the view is open. Such a
+/// thread holds no view itself.
+#[test]
+fn what_another_thread_queues_through_a_view_is_ahead_of_what_the_thread_of_the_view_queued() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    {
+        let view = container.view(&descriptor);
+        let components!(position) = view.get(enemy).expect("the enemy exists");
+
+        // Waits with this thread until the view ends: (10 + 1).
+        position.update_later(|position| position.0 += 1);
+        std::thread::scope(|scope| {
+            // Reaches the queue at once: (1 * 10).
+            scope.spawn(|| position.update_later(|position| position.0 *= 10));
+        });
+
+        // Neither is applied while the view is open.
+        assert_eq!(*position, Position(1));
+    }
+    container.apply_pending();
+
+    assert_eq!(positions(&container, &[enemy]), [Some(Position(11))]);
+}
+
+#[test]
 fn a_view_applies_only_up_to_an_object_type_that_another_thread_reads() {
     let drops = Arc::new(AtomicUsize::new(0));
     let container = counted_container();

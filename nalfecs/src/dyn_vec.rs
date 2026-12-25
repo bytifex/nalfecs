@@ -16,6 +16,16 @@ impl<D: ?Sized> DynVec<D> {
         self.values.push(as_dyn(Box::new(value)));
     }
 
+    /// Moves the values of `other` behind the values of `self`, in their order. `other` is
+    /// left empty and keeps its memory.
+    pub(crate) fn append(&mut self, other: &mut Self) {
+        self.values.append(&mut other.values);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut D> {
         self.values.iter_mut().map(|value| &mut **value)
     }

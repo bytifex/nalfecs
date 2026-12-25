@@ -27,7 +27,8 @@ pub(crate) struct ContainerShared {
     /// position.
     pub(crate) object_containers: Vec<Box<dyn ObjectContainer>>,
     object_container_indices_by_type: HashMap<TypeId, ObjectContainerIndex>,
-    pub(crate) pending: PendingQueue,
+    /// Shared with the buffers of the threads that queue while they hold a view.
+    pub(crate) pending: Arc<PendingQueue>,
     pub(crate) gate: Gate,
     pub(crate) clock: ChangeClock,
 }
@@ -65,7 +66,7 @@ impl Container {
             shared: Arc::new(ContainerShared {
                 object_containers,
                 object_container_indices_by_type,
-                pending: PendingQueue::default(),
+                pending: Arc::default(),
                 gate: Gate::default(),
                 clock: ChangeClock::default(),
             }),
@@ -256,8 +257,12 @@ impl Container {
     /// Queues the removal of an object. An object that doesn't exist when the removal is
     /// applied is left out.
     ///
-    /// Queued operations are applied in the order they were queued. When they are applied is
-    /// not specified, except that [`apply_pending`](Self::apply_pending) applies them.
+    /// The operations that one thread queues are applied in the order it queued them. What a
+    /// thread queues while it holds a view reaches the queue when its last view ends, and
+    /// comes behind what other threads queued until then.
+    ///
+    /// When queued operations are applied is not specified, except that
+    /// [`apply_pending`](Self::apply_pending) applies those that have reached the queue.
     pub fn remove_later(&self, index: ObjectIndex) {
         self.shared.pending.push(RemoveObject { index });
     }
@@ -291,8 +296,11 @@ impl Container {
         }
     }
 
-    /// Applies the operations queued before the call, in the order they were queued, and waits
-    /// for locks if it has to.
+    /// Applies the operations that reached the queue before the call, in the order they
+    /// reached it, and waits for locks if it has to.
+    ///
+    /// What another thread has queued while it holds a view is not among them before that
+    /// thread's last view ends: it is applied then, or by the next call.
     ///
     /// # Panics
     ///

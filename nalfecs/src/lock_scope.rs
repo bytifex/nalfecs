@@ -32,6 +32,11 @@ pub(crate) fn assert_holds_no_lock(misuse: &str, advice: &str) {
     );
 }
 
+/// The number of views that the current thread holds.
+pub(crate) fn held_views() -> usize {
+    HELD_VIEWS.get()
+}
+
 /// Counts one view among those the current thread holds, for as long as it exists.
 pub(crate) struct ViewScope {
     is_outermost: bool,
