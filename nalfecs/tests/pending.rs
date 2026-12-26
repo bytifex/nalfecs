@@ -531,6 +531,35 @@ fn guards_queue_independently() {
 }
 
 #[test]
+fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
+    let mut viewing = TaskGuard::new();
+    let queueing = TaskGuard::new();
+    let container = container();
+    let rock = add(&container, rock(1));
+    let all_positions = container.view_descriptor(component_types!(Position));
+
+    {
+        let session = container.enter(&mut viewing, &all_positions);
+        // Queued first, but it stays with the guard until the session ends.
+        session.bulk_update_later(&all_positions, |_index, components!(mut position)| {
+            position.0 *= 3
+        });
+        // It reaches the queue at once, and waits there for the session to end.
+        container.bulk_update_later(
+            &queueing,
+            &all_positions,
+            |_index, components!(mut position)| position.0 += 10,
+        );
+    }
+
+    container.apply_pending(&mut viewing);
+    assert_eq!(
+        positions(&container, &mut viewing, &[rock]),
+        [Some(Position((1 + 10) * 3))]
+    );
+}
+
+#[test]
 fn what_is_queued_in_a_leaked_session_is_handed_over_when_the_guard_is_dropped() {
     let container = container();
     let rock = add(&container, rock(1));

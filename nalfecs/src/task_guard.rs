@@ -72,7 +72,7 @@ use crate::{
 /// session could not go on. `try_add_later` and the other queueing calls never wait.
 pub struct TaskGuard {
     /// What was queued in a session, per queue. A buffer stays here, empty, after its
-    /// operations are handed over, so that it keeps its memory.
+    /// operations are handed over, so that it has memory for the next ones.
     ///
     /// Only the threads that share the guard's session wait for this lock. Without the
     /// buffers, the threads that queue at the same time waited for the lock of the

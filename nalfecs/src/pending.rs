@@ -64,9 +64,19 @@ impl PendingQueue {
         self.maybe_pending.store(true, Ordering::Release);
     }
 
-    /// Moves `operations` behind the queued ones, in their order.
+    /// Moves `operations` behind the queued ones, in their order. `operations` is left empty,
+    /// with memory to fill again: its own, or the queue's if nothing was queued.
     pub(crate) fn take_over(&self, operations: &mut DynVec<dyn PendingOperation>) {
-        self.queued.lock().append(operations);
+        {
+            let mut queued = self.queued.lock();
+            if queued.is_empty() {
+                // Nothing is queued to stay in front, so the two change places and no
+                // operation is copied.
+                std::mem::swap(&mut *queued, operations);
+            } else {
+                queued.append(operations);
+            }
+        }
         self.maybe_pending.store(true, Ordering::Release);
     }
 
