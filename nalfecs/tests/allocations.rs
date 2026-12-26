@@ -118,7 +118,7 @@ fn views_allocate_nothing() {
 }
 
 #[test]
-fn queued_operations_allocate_at_most_once_each() {
+fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
     let mut guard = TaskGuard::new();
     let (container, mut enemies) = container();
     let healths = container.view_descriptor(component_types!(Health));
@@ -157,5 +157,5 @@ fn queued_operations_allocate_at_most_once_each() {
     // The memory of the queue and of the storage grows in the first rounds, and is kept.
     let rounds: Vec<usize> = (0..4).map(|_| allocations(&mut queue_and_apply)).collect();
 
-    assert!(rounds[3] <= 201, "allocations per round: {rounds:?}");
+    assert_eq!(rounds[3], 0, "allocations per round: {rounds:?}");
 }
