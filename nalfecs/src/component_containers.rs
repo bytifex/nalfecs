@@ -39,6 +39,10 @@ pub trait ComponentContainers: sealed::Sealed + Default + Send + Sync + 'static 
     #[doc(hidden)]
     fn track(&mut self, id: ComponentContainerId);
 
+    /// Makes room for the components of `additional` more objects.
+    #[doc(hidden)]
+    fn reserve(&mut self, additional: usize);
+
     /// Appends the components of one object, changed at `tick`.
     #[doc(hidden)]
     fn push(&mut self, components: Self::Components, tick: Tick);
@@ -73,6 +77,8 @@ impl ComponentContainers for () {
     fn all_mut<'a>(&'a mut self, _all: &mut SboVec<Option<&'a mut dyn Any>, 16>) {}
 
     fn track(&mut self, _id: ComponentContainerId) {}
+
+    fn reserve(&mut self, _additional: usize) {}
 
     fn push(&mut self, _components: Self::Components, _tick: Tick) {}
 
@@ -121,6 +127,11 @@ where
             None => self.0.track(),
             Some(id_in_tail) => self.1.track(id_in_tail),
         }
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
+        self.1.reserve(additional);
     }
 
     fn push(&mut self, (head, tail): Self::Components, tick: Tick) {

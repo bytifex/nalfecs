@@ -42,6 +42,16 @@ impl<C: ComponentContainers> Objects<C> {
 
         index
     }
+
+    /// Makes room for `additional` more objects, as far as the room is this type's to make:
+    /// the slot map of the indices grows by itself.
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.indices_by_position.reserve(additional);
+        if let Some(added_at) = &mut self.added_at {
+            added_at.reserve(additional);
+        }
+        self.component_containers.reserve(additional);
+    }
 }
 
 /// [`Objects`] without the types of their components.

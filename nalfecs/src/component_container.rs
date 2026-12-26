@@ -46,6 +46,14 @@ impl<T> ComponentContainer<T> {
         }
     }
 
+    /// Makes room for `additional` more components.
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.inner.reserve(additional);
+        if let Some(changed_at) = &mut self.changed_at {
+            changed_at.reserve(additional);
+        }
+    }
+
     /// Appends a component, changed at `tick`. The other component containers of the object
     /// type must get the same object's components, or they no longer list the same objects in
     /// the same order.

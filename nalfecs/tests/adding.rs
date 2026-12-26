@@ -237,6 +237,139 @@ fn try_add_panics_in_a_queued_closure() {
 }
 
 #[test]
+fn try_add_many_stores_every_object_and_tells_its_index() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let first = container
+        .try_add(&mut guard, Asteroid { size: Size(0) })
+        .expect("the container stores asteroids");
+
+    let mut indices = Vec::new();
+    container
+        .try_add_many(
+            &mut guard,
+            (1..=5).map(|size| Asteroid { size: Size(size) }),
+            |index| indices.push(index),
+        )
+        .expect("the container stores asteroids");
+
+    // The indices come in the order of the objects, and each is the index of its object.
+    let descriptor = container.view_descriptor(component_types!(Size));
+    let session = container.enter(&mut guard, &descriptor);
+    let view = session.views();
+    let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| size.0);
+    assert_eq!(
+        indices
+            .iter()
+            .map(|index| size_of(*index))
+            .collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3), Some(4), Some(5)]
+    );
+    assert!(!indices.contains(&first));
+    assert_eq!(view.len(), 6);
+}
+
+#[test]
+fn try_add_many_of_nothing_stores_nothing() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+
+    let mut calls = 0;
+    container
+        .try_add_many(&mut guard, Vec::<Asteroid>::new(), |_index| calls += 1)
+        .expect("the container stores asteroids");
+
+    assert_eq!(calls, 0);
+    assert!(sizes(&container).is_empty());
+}
+
+#[test]
+fn try_add_many_fails_for_a_type_the_container_does_not_store() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let ships = [1, 2].map(|position| Ship {
+        position: Position(position),
+    });
+
+    let mut calls = 0;
+    let error = container
+        .try_add_many(&mut guard, ships, |_index| calls += 1)
+        .expect_err("the container stores no ships");
+
+    assert!(error.object_type().ends_with("Ship"));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn objects_can_be_queued_while_many_are_added() {
+    let mut guard = TaskGuard::new();
+    let queueing = TaskGuard::new();
+    let container = container();
+
+    // For each new asteroid a large one is queued, and stored when the queue is applied.
+    container
+        .try_add_many(
+            &mut guard,
+            (1..=3).map(|size| Asteroid { size: Size(size) }),
+            |_index| {
+                container
+                    .try_add_later(&queueing, Asteroid { size: Size(10) })
+                    .expect("the container stores asteroids");
+            },
+        )
+        .expect("the container stores asteroids");
+
+    container.apply_pending(&mut guard);
+    assert_eq!(sizes(&container), [1, 2, 3, 10, 10, 10]);
+}
+
+#[test]
+#[should_panic(expected = "a session can't be entered while this thread applies queued operations")]
+fn entering_a_session_while_many_are_added_panics() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+
+    let _ = container.try_add_many(&mut guard, [Asteroid { size: Size(1) }], |_index| {
+        let mut other = TaskGuard::new();
+        let _session = container.enter(&mut other, ());
+    });
+}
+
+#[test]
+#[should_panic(expected = "`try_add` can't be called while this thread applies queued operations")]
+fn try_add_while_many_are_added_panics() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+
+    let _ = container.try_add_many(&mut guard, [Asteroid { size: Size(1) }], |_index| {
+        let mut other = TaskGuard::new();
+        let _ = container.try_add(&mut other, Asteroid { size: Size(2) });
+    });
+}
+
+#[test]
+fn a_panic_while_many_are_added_keeps_what_was_stored_and_unlocks() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+
+    let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = TaskGuard::new();
+        let _ = container.try_add_many(
+            &mut guard,
+            (1..=3).map(|size| Asteroid { size: Size(size) }),
+            |_index| panic!("the caller's closure panics at the first object"),
+        );
+    }));
+
+    assert!(added.is_err());
+    // The object type is not left locked, and the thread is not left marked.
+    container
+        .try_add(&mut guard, Asteroid { size: Size(7) })
+        .expect("the container stores asteroids");
+    assert_eq!(sizes(&container), [1, 7]);
+}
+
+#[test]
 fn try_add_waits_for_the_views_of_other_threads() {
     let mut guard = TaskGuard::new();
     let container = container();

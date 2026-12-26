@@ -1,6 +1,7 @@
 use std::{any::type_name, fmt};
 
-/// A container was asked for a view on an object type that it wasn't built to store.
+/// A container was asked for a view on an object type, or to store objects of one, that it
+/// wasn't built to store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectTypeNotStored {
     object_type: &'static str,

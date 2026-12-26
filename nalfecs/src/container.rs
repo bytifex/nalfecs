@@ -7,9 +7,10 @@ use std::{
 
 use crate::{
     ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainerIndex, ObjectIndex,
-    Session, TaskGuard, UnknownObjectType, ViewDescriptor, ViewDescriptors, WouldBlock,
+    ObjectTypeNotStored, Session, TaskGuard, UnknownObjectType, ViewDescriptor, ViewDescriptors,
+    WouldBlock,
     add_object::AddObject,
-    apply_scope,
+    apply_scope::{self, ApplyScope},
     bulk_update::BulkUpdate,
     object_container::{ObjectContainer, ObjectContainerOf},
     pending::{PendingQueue, RemoveObject},
@@ -216,6 +217,79 @@ impl Container {
         parking_lot::RwLockWriteGuard::unlock_fair(objects);
 
         Ok(ObjectIndex::new(object_container_index, index))
+    }
+
+    /// Stores every object of `objects`, and calls `added` with the index of each one right
+    /// after it is stored. It locks the object type once for all of them, which makes it
+    /// faster than a [`try_add`](Self::try_add) per object.
+    ///
+    /// Like `try_add`, it waits until no session reads the object type, and takes `guard` by
+    /// `&mut` so that the guard can't have one.
+    ///
+    /// `objects` and `added` run while the object type is locked for writing, so entering a
+    /// session in them panics, and so does `try_add`.
+    ///
+    /// It fails if the container wasn't built to store objects of type `T`. Nothing is
+    /// stored then, and `objects` is dropped as it was given.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Bullet { position: Position }
+    /// # let container = Container::builder().with_container_of::<Bullet>().build();
+    /// # let mut guard = TaskGuard::new();
+    /// let bullets = (0..100).map(|x| Bullet { position: Position(x as f32) });
+    ///
+    /// let mut indices = Vec::new();
+    /// container.try_add_many(&mut guard, bullets, |index| indices.push(index))?;
+    /// assert_eq!(indices.len(), 100);
+    /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If the current thread is applying queued operations; use
+    /// [`try_add_later`](Self::try_add_later) there.
+    #[track_caller]
+    pub fn try_add_many<T: Object>(
+        &self,
+        _guard: &mut TaskGuard,
+        objects: impl IntoIterator<Item = T>,
+        mut added: impl FnMut(ObjectIndex),
+    ) -> Result<(), ObjectTypeNotStored> {
+        apply_scope::assert_not_applying(
+            "`try_add_many` can't be called",
+            "use `try_add_later` there",
+        );
+
+        let Some((object_container_index, object_container)) = self.object_container_of::<T>()
+        else {
+            return Err(ObjectTypeNotStored::of::<T>());
+        };
+
+        // The caller's code runs below with the object type locked for writing. The mark
+        // makes what would wait for that lock forever panic instead, as it does in a queued
+        // operation.
+        let _scope = ApplyScope::enter();
+        let objects = objects.into_iter();
+        let mut stored = object_container.objects.write();
+        // Without tracked components, nothing records the tick.
+        let tick = if T::TRACKED_COMPONENT_CONTAINERS.is_empty() {
+            0
+        } else {
+            self.shared.clock.next()
+        };
+
+        stored.reserve(objects.size_hint().0);
+        for object in objects {
+            let index = stored.add(object.into_components(), tick);
+            added(ObjectIndex::new(object_container_index, index));
+        }
+        // The threads that waited meanwhile come before any thread that arrives later.
+        parking_lot::RwLockWriteGuard::unlock_fair(stored);
+
+        Ok(())
     }
 
     /// Queues `object` to be stored.
