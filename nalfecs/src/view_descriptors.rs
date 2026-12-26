@@ -40,10 +40,12 @@ pub trait ViewDescriptors: sealed::Sealed {
     /// order of their indices. Records the visit of every part, in the order of
     /// [`for_each_part`](Self::for_each_part).
     ///
-    /// The descriptors were created by the container of `locking`. If it fails, no lock is
-    /// left.
+    /// The locks and the visits are added to `locked`, which is empty. If it fails, `locked`
+    /// has the locks taken until then, and dropping it releases them.
+    ///
+    /// The descriptors were created by the container of `locking`.
     #[doc(hidden)]
-    fn lock<'a>(&self, locking: &Locking<'a>) -> Result<Locked<'a>, WouldBlock>;
+    fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock>;
 
     /// `locked` gives the parts in the order of [`for_each_part`](Self::for_each_part).
     #[doc(hidden)]
@@ -78,11 +80,15 @@ impl<'a> Locking<'a> {
 
     /// Locks the object containers of `parts`, which are the parts of one descriptor: they
     /// are in the order of their object containers, and no two are about the same one.
+    ///
+    /// The locks are added to `locked`. If it fails, `locked` has the locks taken until then.
+    // Never inlined: `enter` is inlined into its caller, and this is the large part of it.
+    #[inline(never)]
     fn lock_parts<'p>(
         &self,
         parts: impl Iterator<Item = &'p ViewDescriptorPart> + Clone,
-    ) -> Result<Locked<'a>, WouldBlock> {
-        let mut locked = Locked::default();
+        locked: &mut Locked<'a>,
+    ) -> Result<(), WouldBlock> {
         for part in parts.clone() {
             locked
                 .object_containers
@@ -96,16 +102,20 @@ impl<'a> Locking<'a> {
             locked.last_visits.push(part.visit(latest));
         }
 
-        Ok(locked)
+        Ok(())
     }
 
     /// Locks the object containers of `descriptors`, which may cover an object container
     /// several times, and in any order.
+    ///
+    /// The locks are added to `locked`. If it fails, `locked` has the locks taken until then.
+    // Never inlined, for the reason given at `lock_parts`.
+    #[inline(never)]
     fn lock_parts_of_all(
         &self,
         descriptors: &impl ViewDescriptors,
-    ) -> Result<Locked<'a>, WouldBlock> {
-        let mut locked = Locked::default();
+        locked: &mut Locked<'a>,
+    ) -> Result<(), WouldBlock> {
         let mut from = ObjectContainerIndex::new(0);
         while let Some(index) = descriptors.next_object_container(from) {
             locked.object_containers.push(self.lock(index)?);
@@ -117,7 +127,7 @@ impl<'a> Locking<'a> {
         let latest = self.container.clock.latest();
         descriptors.for_each_part(&mut |part| locked.last_visits.push(part.visit(latest)));
 
-        Ok(locked)
+        Ok(())
     }
 }
 
@@ -171,8 +181,8 @@ impl ViewDescriptors for () {
 
     fn for_each_part(&self, _visit: &mut impl FnMut(&ViewDescriptorPart)) {}
 
-    fn lock<'a>(&self, _locking: &Locking<'a>) -> Result<Locked<'a>, WouldBlock> {
-        Ok(Locked::default())
+    fn lock<'a>(&self, _locking: &Locking<'a>, _locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
+        Ok(())
     }
 
     fn views<'s>(&'s self, _locked: &mut LockedParts<'s, '_>) -> Self::Views<'s> {}
@@ -206,8 +216,8 @@ impl<Head: ViewDescriptors, Tail: ViewDescriptors> ViewDescriptors for (Head, Ta
     }
 
     #[inline]
-    fn lock<'a>(&self, locking: &Locking<'a>) -> Result<Locked<'a>, WouldBlock> {
-        locking.lock_parts_of_all(self)
+    fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
+        locking.lock_parts_of_all(self, locked)
     }
 
     #[inline]
@@ -242,8 +252,8 @@ impl<L: ComponentList> ViewDescriptors for &ViewDescriptor<L> {
     }
 
     #[inline]
-    fn lock<'a>(&self, locking: &Locking<'a>) -> Result<Locked<'a>, WouldBlock> {
-        locking.lock_parts(self.parts.iter())
+    fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
+        locking.lock_parts(self.parts.iter(), locked)
     }
 
     #[inline]
@@ -275,8 +285,8 @@ impl<L: ComponentList> ViewDescriptors for ViewDescriptorOn<'_, L> {
     }
 
     #[inline]
-    fn lock<'a>(&self, locking: &Locking<'a>) -> Result<Locked<'a>, WouldBlock> {
-        locking.lock_parts(self.parts())
+    fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
+        locking.lock_parts(self.parts(), locked)
     }
 
     #[inline]

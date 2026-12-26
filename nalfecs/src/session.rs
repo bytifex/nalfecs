@@ -1,6 +1,6 @@
 use crate::{
     ComponentList, Container, Object, ObjectIndex, TaskGuard, UnknownObjectType, ViewDescriptor,
-    ViewDescriptors, WouldBlock, apply_scope,
+    ViewDescriptors, apply_scope,
     pending::RemoveObject,
     view::WhenLocked,
     view_descriptors::{Locked, LockedParts, Locking},
@@ -63,24 +63,20 @@ pub struct Session<'a, D> {
 }
 
 impl<'a, D: ViewDescriptors> Session<'a, D> {
-    /// Starts a session of `guard` in `container`: applies the container's queued operations
-    /// as far as that needs no waiting, and locks the object types that `descriptors` cover
-    /// for reading. Each is locked once, in the order of their indices.
-    ///
-    /// Fails only with [`WhenLocked::GiveUp`], and then no lock is left.
+    /// Makes `container` ready for a session to lock what `descriptors` cover: applies its
+    /// queued operations as far as that needs no waiting.
     ///
     /// # Panics
     ///
     /// If the current thread is applying queued operations, or if a descriptor was created by
     /// another container.
-    #[inline]
+    #[inline(always)]
     #[track_caller]
-    pub(crate) fn enter(
+    pub(crate) fn prepare(
         container: &'a Container,
-        guard: &'a mut TaskGuard,
-        descriptors: D,
+        descriptors: &D,
         when_locked: WhenLocked,
-    ) -> Result<Self, WouldBlock> {
+    ) -> Locking<'a> {
         apply_scope::assert_not_applying(
             "a session can't be entered",
             "e.g. in the `Drop` of a removed component",
@@ -99,14 +95,24 @@ impl<'a, D: ViewDescriptors> Session<'a, D> {
         shared
             .pending
             .try_apply(&shared.object_containers, &shared.clock);
-        let locked = descriptors.lock(&locking)?;
 
-        Ok(Self {
+        locking
+    }
+
+    /// A session of `guard` in `container` that has locked `locked` for `descriptors`.
+    #[inline(always)]
+    pub(crate) fn new(
+        container: &'a Container,
+        guard: &'a mut TaskGuard,
+        descriptors: D,
+        locked: Locked<'a>,
+    ) -> Self {
+        Self {
             container,
             guard,
             descriptors,
             locked,
-        })
+        }
     }
 
     /// The view of the session's descriptor, or the views of its list of descriptors as a

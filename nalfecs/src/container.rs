@@ -14,6 +14,7 @@ use crate::{
     pending::{PendingQueue, RemoveObject},
     tick::ChangeClock,
     view::WhenLocked,
+    view_descriptors::Locked,
 };
 
 pub(crate) type ObjectContainers = [Box<dyn ObjectContainer>];
@@ -104,28 +105,38 @@ impl Container {
     ///
     /// If the current thread is applying queued operations, or if a descriptor was created by
     /// another container.
-    #[inline]
+    #[inline(always)]
     #[track_caller]
     pub fn enter<'a, D: ViewDescriptors>(
         &'a self,
         guard: &'a mut TaskGuard,
         descriptors: D,
     ) -> Session<'a, D> {
-        match Session::enter(self, guard, descriptors, WhenLocked::Wait) {
-            Ok(session) => session,
-            Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+        let locking = Session::prepare(self, &descriptors, WhenLocked::Wait);
+        // The locks are collected here and the session is built from them in one expression,
+        // in the caller's place: `enter` is always inlined. A function that returned the
+        // finished session moved the locks twice, with their room for 8 object types.
+        let mut locked = Locked::default();
+        if let Err(WouldBlock) = descriptors.lock(&locking, &mut locked) {
+            unreachable!("waiting for a lock doesn't fail");
         }
+
+        Session::new(self, guard, descriptors, locked)
     }
 
     /// Like [`enter`](Self::enter), but fails instead of waiting, and then holds no lock.
-    #[inline]
+    #[inline(always)]
     #[track_caller]
     pub fn try_enter<'a, D: ViewDescriptors>(
         &'a self,
         guard: &'a mut TaskGuard,
         descriptors: D,
     ) -> Result<Session<'a, D>, WouldBlock> {
-        Session::enter(self, guard, descriptors, WhenLocked::GiveUp)
+        let locking = Session::prepare(self, &descriptors, WhenLocked::GiveUp);
+        let mut locked = Locked::default();
+        descriptors.lock(&locking, &mut locked)?;
+
+        Ok(Session::new(self, guard, descriptors, locked))
     }
 
     /// # Panics
