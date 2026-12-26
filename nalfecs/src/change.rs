@@ -2,6 +2,8 @@
 /// descriptor.
 ///
 /// A component of a new object counts as changed.
+/// [`ComponentRef::is_added`](crate::ComponentRef::is_added) tells a new object from one that
+/// changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     Changed,

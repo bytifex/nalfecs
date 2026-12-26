@@ -296,6 +296,148 @@ fn the_record_of_a_change_follows_its_object() {
     );
 }
 
+/// What a new view of `descriptor` says about each object in `indices`: whether it was
+/// added, and whether its health changed.
+fn additions<L>(
+    container: &Container,
+    descriptor: &nalfecs::ViewDescriptor<L>,
+    indices: &[ObjectIndex],
+) -> Vec<(Option<bool>, Change)>
+where
+    L: nalfecs::ComponentList,
+    for<'v> L::Refs<'v>: HealthFirst<'v>,
+{
+    let mut guard = TaskGuard::new();
+    let session = container.enter(&mut guard, descriptor);
+    let view = session.views();
+
+    indices
+        .iter()
+        .map(|index| {
+            let health = view.get(*index).expect("the object exists").health();
+
+            (health.is_added(), health.change())
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_object_is_added_until_the_next_view() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let healths = container.view_descriptor(component_types!(Health));
+    let first = add(&container, enemy(1));
+
+    assert_eq!(
+        additions(&container, &healths, &[first]),
+        [(Some(true), Change::Changed)]
+    );
+    assert_eq!(
+        additions(&container, &healths, &[first]),
+        [(Some(false), Change::Unchanged)]
+    );
+
+    // An object that is queued is added when the queue is applied.
+    container
+        .try_add_later(&guard, enemy(2))
+        .expect("the container stores enemies");
+    container.apply_pending(&mut guard);
+
+    let session = container.enter(&mut guard, &healths);
+    let mut added = Vec::new();
+    session.views().for_each(|index, components!(health)| {
+        added.push((index == first, health.is_added()));
+    });
+    assert_eq!(added, [(true, Some(false)), (false, Some(true))]);
+}
+
+#[test]
+fn an_object_that_changed_is_not_added() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let healths = container.view_descriptor(component_types!(Health));
+    let enemy = add(&container, enemy(1));
+    additions(&container, &healths, &[enemy]);
+
+    {
+        let session = container.enter(&mut guard, &healths);
+        let view = session.views();
+        let components!(health) = view.get(enemy).expect("the enemy exists");
+        health.update_later(|health| health.0 += 1);
+    }
+
+    assert_eq!(
+        additions(&container, &healths, &[enemy]),
+        [(Some(false), Change::Changed)]
+    );
+}
+
+#[test]
+fn a_component_that_is_not_tracked_knows_whether_its_object_was_added() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let positions = container.view_descriptor(component_types!(Position));
+    let enemy = add(&container, enemy(1));
+
+    for expected in [Some(true), Some(false)] {
+        let session = container.enter(&mut guard, &positions);
+        let view = session.views();
+        let components!(position) = view.get(enemy).expect("the enemy exists");
+
+        assert_eq!(position.change(), Change::Untracked);
+        assert_eq!(position.is_added(), expected);
+    }
+}
+
+#[test]
+fn an_object_type_without_a_tracked_component_does_not_record_additions() {
+    let container = container();
+    let healths = container.view_descriptor(component_types!(Health));
+    let dog = add(&container, Dog { health: Health(1) });
+
+    assert_eq!(
+        additions(&container, &healths, &[dog]),
+        [(None, Change::Untracked)]
+    );
+}
+
+#[test]
+fn each_descriptor_sees_an_addition_once() {
+    let container = container();
+    let healths = container.view_descriptor(component_types!(Health));
+    let other_healths = container.view_descriptor(component_types!(Health));
+    let enemy = add(&container, enemy(1));
+
+    assert_eq!(additions(&container, &healths, &[enemy])[0].0, Some(true));
+    assert_eq!(additions(&container, &healths, &[enemy])[0].0, Some(false));
+    assert_eq!(
+        additions(&container, &other_healths, &[enemy])[0].0,
+        Some(true)
+    );
+}
+
+#[test]
+fn the_record_of_an_addition_follows_its_object() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let healths = container.view_descriptor(component_types!(Health));
+    let old = [1, 2].map(|health| add(&container, enemy(health)));
+    additions(&container, &healths, &old);
+    let new = add(&container, enemy(3));
+
+    // Removing the first enemy moves the last one, the new one, into its place.
+    container.remove_later(&guard, old[0]);
+    container.apply_pending(&mut guard);
+
+    assert_eq!(
+        additions(&container, &healths, &[old[1], new]),
+        [
+            (Some(false), Change::Unchanged),
+            (Some(true), Change::Changed)
+        ]
+    );
+}
+
 #[test]
 fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
     let mut guard = TaskGuard::new();

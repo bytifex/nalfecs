@@ -55,6 +55,21 @@ impl<C> ComponentRef<'_, C> {
             None => Change::Untracked,
         }
     }
+
+    /// Whether the component's object was added since the previous view that was taken with
+    /// the same view descriptor. Such an object's tracked components also count as changed.
+    ///
+    /// `None` if the object's type doesn't record when its objects are added. It does if it
+    /// has a `#[tracked]` field, and then for every component of the object, tracked or not.
+    pub fn is_added(&self) -> Option<bool> {
+        // Looked up on every call, and not kept in the reference: keeping it made every pass
+        // over a view and every lookup slower, also for code that never asks.
+        let part = self.source.part;
+        let object_container = self.source.session.locked.object_container(part);
+        let added_at = object_container.objects.added_at()?.get(self.position)?;
+
+        Some(*added_at > part.last_visit)
+    }
 }
 
 impl<C: 'static> ComponentRef<'_, C> {

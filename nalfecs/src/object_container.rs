@@ -19,6 +19,9 @@ pub(crate) struct Objects<C> {
     /// The index of the object at each position: what `object_indices` knows, the other way
     /// round, as a slice that loops over the objects can read.
     indices_by_position: Vec<ObjectIndexInObjectContainer>,
+    /// For the object at each position the tick it was added at, if the object type records
+    /// that: it does if it tracks the changes of a component.
+    added_at: Option<Vec<Tick>>,
     component_containers: C,
 }
 
@@ -32,6 +35,9 @@ impl<C: ComponentContainers> Objects<C> {
     ) -> ObjectIndexInObjectContainer {
         let index = self.object_indices.insert(());
         self.indices_by_position.push(index);
+        if let Some(added_at) = &mut self.added_at {
+            added_at.push(tick);
+        }
         self.component_containers.push(components, tick);
 
         index
@@ -44,6 +50,10 @@ pub(crate) trait ErasedObjects: Any + Send + Sync {
 
     /// The index of the object at each position.
     fn indices_by_position(&self) -> &[ObjectIndexInObjectContainer];
+
+    /// For the object at each position the tick it was added at, if the object type records
+    /// that.
+    fn added_at(&self) -> Option<&[Tick]>;
 
     /// The component container with the given id, which is a `ComponentContainer<T>`.
     fn component_container(&self, id: ComponentContainerId) -> Option<&dyn Any>;
@@ -73,6 +83,10 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
         &self.indices_by_position
     }
 
+    fn added_at(&self) -> Option<&[Tick]> {
+        self.added_at.as_deref()
+    }
+
     fn component_container(&self, id: ComponentContainerId) -> Option<&dyn Any> {
         self.component_containers.get(id)
     }
@@ -96,6 +110,9 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
     fn remove(&mut self, index: ObjectIndexInObjectContainer) {
         if let Some((position, ())) = self.object_indices.remove_with_position(index) {
             self.indices_by_position.swap_remove(position);
+            if let Some(added_at) = &mut self.added_at {
+                added_at.swap_remove(position);
+            }
             // Every component is taken out before any of them is dropped, so that a `Drop`
             // that panics leaves the component containers in step with each other.
             let _removed_components = self.component_containers.swap_remove(position);
@@ -127,6 +144,11 @@ impl<T: Object> Default for ObjectContainerOf<T> {
         let mut objects = Objects::<T::ComponentContainers>::default();
         for id in T::TRACKED_COMPONENT_CONTAINERS {
             objects.component_containers.track(*id);
+        }
+        // Such an object type gets a tick for every object it stores, which is all that
+        // recording it needs.
+        if !T::TRACKED_COMPONENT_CONTAINERS.is_empty() {
+            objects.added_at = Some(Vec::new());
         }
 
         Self {
