@@ -131,6 +131,10 @@ impl PendingQueue {
     pub(crate) fn apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
+        // No thread is applying while the batch is locked here, so the flag is exact now.
+        if !self.maybe_pending.load(Ordering::Acquire) && batch.operations.is_empty() {
+            return;
+        }
 
         match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait, clock) {
             Ok(()) => {}
@@ -222,7 +226,24 @@ impl Batch {
     ///
     /// One object container is locked at a time, and it is released before the next one is
     /// waited for.
+    #[inline]
     fn apply(
+        &mut self,
+        object_containers: &ObjectContainers,
+        when_busy: WhenBusy,
+        clock: &ChangeClock,
+    ) -> Result<(), WouldBlock> {
+        // Decided here, so that a batch without operations costs no call. That is the batch
+        // at the start of most rounds.
+        if self.operations.is_empty() {
+            return Ok(());
+        }
+
+        self.apply_operations(object_containers, when_busy, clock)
+    }
+
+    /// [`apply`](Self::apply) for a batch that has operations.
+    fn apply_operations(
         &mut self,
         object_containers: &ObjectContainers,
         when_busy: WhenBusy,
@@ -270,8 +291,10 @@ impl Batch {
         if let Some(locked) = locked {
             locked.release();
         }
-        operations.clear();
+        // Reset first: an operation's `Drop` that panics leaves the batch empty, and an empty
+        // batch has nothing applied.
         *applied = 0;
+        operations.clear();
 
         Ok(())
     }

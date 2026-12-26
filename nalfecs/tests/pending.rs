@@ -716,6 +716,49 @@ fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
 /// None of them belongs to a thread, so they can go to another thread with the task that holds
 /// them.
 #[test]
+fn the_operations_queued_after_one_whose_drop_panics_are_applied() {
+    struct PanicsOnDrop;
+
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("the operation panics when it is dropped");
+        }
+    }
+
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let rocks = [1, 2].map(|seed| add(&container, rock(seed)));
+    let all_positions = container.view_descriptor(component_types!(Position));
+
+    let owned = PanicsOnDrop;
+    container.bulk_update_later(
+        &guard,
+        &all_positions,
+        move |_index, components!(mut position)| {
+            let _owned = &owned;
+            position.0 += 10;
+        },
+    );
+    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        container.apply_pending(&mut guard);
+    }));
+
+    // The update was applied before it was dropped.
+    assert!(applied.is_err());
+    assert_eq!(
+        positions(&container, &mut guard, &rocks),
+        [Some(Position(11)), Some(Position(12))]
+    );
+
+    container.remove_later(&guard, rocks[0]);
+    container.apply_pending(&mut guard);
+    assert_eq!(
+        positions(&container, &mut guard, &rocks),
+        [None, Some(Position(12))]
+    );
+}
+
+#[test]
 fn views_sessions_and_guards_are_send_and_sync() {
     fn assert_send_and_sync<T: Send + Sync>() {}
 
