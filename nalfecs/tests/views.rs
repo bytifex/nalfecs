@@ -713,6 +713,29 @@ fn the_views_of_a_session_can_be_nested() {
 }
 
 #[test]
+fn the_views_of_a_session_are_bound_by_value_and_can_be_copied() {
+    fn len_of<L: nalfecs::ComponentList>(view: nalfecs::View<'_, L>) -> usize {
+        view.len()
+    }
+
+    let mut guard = TaskGuard::new();
+    let container = container();
+    add(&container, enemy(1));
+    add(&container, dog(2));
+
+    let positions = container.view_descriptor(component_types!(Position));
+    let healths = container.view_descriptor(component_types!(Health));
+
+    let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+    let views!(positions, healths) = session.views();
+
+    // Given away twice each: a name is a view, not a reference to one, and a view is `Copy`.
+    assert_eq!(len_of(positions), 2);
+    assert_eq!(len_of(positions), 2);
+    assert_eq!(len_of(healths) + len_of(healths), 2 * healths.len());
+}
+
+#[test]
 fn the_descriptors_of_a_session_can_be_listed_in_any_order() {
     let mut guard = TaskGuard::new();
     let container = container();

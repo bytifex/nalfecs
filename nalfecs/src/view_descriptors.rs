@@ -377,8 +377,8 @@ macro_rules! view_descriptors {
 /// one name, or `_`, per descriptor of [`view_descriptors!`](macro@crate::view_descriptors), in the
 /// same order.
 ///
-/// Each name is bound to a reference to its view. The views hold no lock and need no
-/// dropping: the session can end as soon as they are no longer used.
+/// Each name is bound to its view. The views hold no lock and need no dropping: the session
+/// can end as soon as they are no longer used.
 ///
 /// ```
 /// # use nalfecs::{Container, TaskGuard, component_types, view_descriptors, views};
@@ -403,6 +403,6 @@ macro_rules! views {
         (_, $crate::views!($($($tail)*)?))
     };
     ($head:ident $(, $($tail:tt)*)?) => {
-        (ref $head, $crate::views!($($($tail)*)?))
+        ($head, $crate::views!($($($tail)*)?))
     };
 }

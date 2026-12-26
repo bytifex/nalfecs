@@ -13,7 +13,7 @@ use crate::{
 /// A view comes from a [`Session`](crate::Session), which keeps the components locked for
 /// reading until it ends.
 ///
-/// A view is a few references into its session, so it is cheap to take.
+/// A view is a few references into its session, so it is cheap to take and to copy.
 ///
 /// A view can be sent to another thread, and held across an `.await`; see
 /// [`TaskGuard`](crate::TaskGuard) for what to keep in mind then.
@@ -25,6 +25,14 @@ pub struct View<'a, L> {
     parts: &'a [LockedPart],
     _component_list: PhantomData<fn() -> L>,
 }
+
+impl<L> Clone for View<'_, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L> Copy for View<'_, L> {}
 
 /// What a lock taker does when a lock is held by a writer.
 #[derive(Clone, Copy)]
