@@ -10,7 +10,9 @@ use crate::{
 /// Stands for one task or thread in the calls of a [`Container`](crate::Container), so that the
 /// compiler can tell what the task may do.
 ///
-/// Create one per task or thread, and pass it to everything that the task calls:
+/// Create one per task or thread, keep it for as long as that lives, and pass it to
+/// everything that the task calls. A guard keeps the memory of what was queued through it; a
+/// guard that is new for every use allocates it again.
 ///
 /// - **Reading needs a [`Session`](crate::Session),** which
 ///   [`Container::enter`](crate::Container::enter) starts with everything that the task reads
