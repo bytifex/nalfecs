@@ -25,6 +25,9 @@ impl ChangeClock {
     }
 
     /// The tick of the round of changes that was started last.
+    // Inlined into the code that enters a session, which is built in the caller's crate: a
+    // function that is not generic is a call from there otherwise.
+    #[inline]
     pub(crate) fn latest(&self) -> Tick {
         self.latest.load(Ordering::Relaxed)
     }

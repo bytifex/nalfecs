@@ -147,10 +147,17 @@ impl PendingQueue {
     ///
     /// It does nothing if the current thread is applying queued operations already, or if
     /// another thread is applying. The caller's guard must not have a session.
+    // Inlined for the reason given at `ChangeClock::latest`: a session that finds nothing
+    // queued, when it starts and when it ends, only reads the flag.
+    #[inline]
     pub(crate) fn try_apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
-        if !self.maybe_pending.load(Ordering::Acquire) {
-            return;
+        if self.maybe_pending.load(Ordering::Acquire) {
+            self.try_apply_queued(object_containers, clock);
         }
+    }
+
+    /// [`try_apply`](Self::try_apply), once the flag says that something may be queued.
+    fn try_apply_queued(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         let Some(_scope) = ApplyScope::try_enter() else {
             return;
         };

@@ -23,6 +23,8 @@ use thread_locals::APPLYING;
 ///
 /// `misuse` says what the thread must not do then, and `advice` what it can do instead. Both
 /// go into the panic message.
+// Inlined for the reason given at `ChangeClock::latest`.
+#[inline]
 #[track_caller]
 pub(crate) fn assert_not_applying(misuse: &str, advice: &str) {
     assert!(

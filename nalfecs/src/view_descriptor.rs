@@ -170,6 +170,8 @@ impl ViewDescriptorPart {
     ///
     /// Two threads that take views of one descriptor at the same time may both get the older
     /// value. A descriptor stands for one visitor, so that is not guarded against.
+    // Inlined for the reason given at `ChangeClock::latest`.
+    #[inline]
     pub(crate) fn visit(&self, latest: Tick) -> Tick {
         let last_visit = self.last_visit.load(Ordering::Relaxed);
         self.last_visit.store(latest, Ordering::Relaxed);

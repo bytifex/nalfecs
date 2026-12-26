@@ -111,6 +111,11 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// [`for_each`](Self::for_each) and the other methods that visit the objects are loops
     /// over it. It is for what a closure can't do, such as a loop with `break`.
     ///
+    /// Every call, and so every one of those methods, finds again where each object type
+    /// stores the components, which costs a few nanoseconds per component and object type.
+    /// To go over the same objects several times, keep the object types it yields, which are
+    /// `Copy`, and loop over those.
+    ///
     /// ```
     /// # use nalfecs::{Container, TaskGuard, component_types, components};
     /// # pub struct Position(pub f32);
