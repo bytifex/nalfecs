@@ -80,6 +80,44 @@ impl PendingQueue {
         self.maybe_pending.store(true, Ordering::Release);
     }
 
+    /// Applies `operations` at once, from the memory they are in, if nothing is queued in
+    /// front of them and no thread is applying. An operation that would have to wait for a
+    /// lock stays queued, with the ones behind it, in front of what is queued later.
+    ///
+    /// Otherwise it moves them behind the queued ones like [`take_over`](Self::take_over).
+    pub(crate) fn apply_or_take_over(
+        &self,
+        operations: &mut DynVec<dyn PendingOperation>,
+        object_containers: &ObjectContainers,
+        clock: &ChangeClock,
+    ) {
+        if !self.maybe_pending.load(Ordering::Acquire)
+            && let Some(_scope) = ApplyScope::try_enter()
+            && let Some(mut batch) = self.batch.try_lock()
+            // No thread is applying while the batch is locked here, so the flag is exact now.
+            && !self.maybe_pending.load(Ordering::Acquire)
+            && batch.operations.is_empty()
+        {
+            // The operations become the batch. What other threads queue from now on comes
+            // behind them.
+            std::mem::swap(&mut batch.operations, operations);
+            // Operations stay in the batch if one can't be applied or panics.
+            let mut mark_pending = MarkPendingOnDrop {
+                maybe_pending: &self.maybe_pending,
+                is_armed: true,
+            };
+            if batch
+                .apply(object_containers, WhenBusy::GiveUp, clock)
+                .is_ok()
+            {
+                mark_pending.is_armed = false;
+            }
+            return;
+        }
+
+        self.take_over(operations);
+    }
+
     /// Applies the operations queued before the call to the objects in `object_containers`, in
     /// the order they were queued.
     ///

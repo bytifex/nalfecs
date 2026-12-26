@@ -96,10 +96,14 @@ impl TaskGuard {
         }
     }
 
-    /// Ends the session of the container that `queue` belongs to: what was queued in it goes
-    /// to the queue.
-    pub(crate) fn end_session(&mut self, queue: &Arc<PendingQueue>) {
-        self.hand_over(Some(queue));
+    /// Ends the session of the container that `queue` belongs to: `take_over` gets what was
+    /// queued in it, if anything was, and moves it to the queue.
+    pub(crate) fn end_session(
+        &mut self,
+        queue: &Arc<PendingQueue>,
+        take_over: impl FnMut(&mut DynVec<dyn PendingOperation>),
+    ) {
+        self.hand_over(Some(queue), take_over);
     }
 
     /// Keeps `operation` for `queue` until the guard's session ends.
@@ -129,7 +133,12 @@ impl TaskGuard {
     /// containers are gone.
     ///
     /// `alive` is a queue that needs no look at whether it is alive, if the caller has one.
-    fn hand_over(&mut self, alive: Option<&Arc<PendingQueue>>) {
+    /// What the guard keeps for it goes to `take_over_alive`.
+    fn hand_over(
+        &mut self,
+        alive: Option<&Arc<PendingQueue>>,
+        mut take_over_alive: impl FnMut(&mut DynVec<dyn PendingOperation>),
+    ) {
         // No other thread has the guard, so the lock is not taken.
         self.buffers.get_mut().retain_mut(|buffer| {
             if buffer.operations.is_empty() {
@@ -139,7 +148,7 @@ impl TaskGuard {
             if let Some(alive) = alive
                 && std::ptr::eq(buffer.queue.as_ptr(), Arc::as_ptr(alive))
             {
-                alive.take_over(&mut buffer.operations);
+                take_over_alive(&mut buffer.operations);
                 return true;
             }
 
@@ -164,6 +173,6 @@ impl Default for TaskGuard {
 impl Drop for TaskGuard {
     fn drop(&mut self) {
         // Only what was queued in a session that was leaked is still here.
-        self.hand_over(None);
+        self.hand_over(None, |_operations| {});
     }
 }

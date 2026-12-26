@@ -168,10 +168,22 @@ impl<D> Drop for Session<'_, D> {
         self.locked.object_containers.clear();
 
         let shared = self.container.shared();
-        self.guard.end_session(&shared.pending);
-
         // An operation that panics during a panic would abort the program.
-        if !std::thread::panicking() {
+        let applies = !std::thread::panicking();
+        self.guard.end_session(&shared.pending, |operations| {
+            if applies {
+                shared.pending.apply_or_take_over(
+                    operations,
+                    &shared.object_containers,
+                    &shared.clock,
+                );
+            } else {
+                shared.pending.take_over(operations);
+            }
+        });
+
+        // What is queued now: what was just moved to the queue, or what other threads queued.
+        if applies {
             shared
                 .pending
                 .try_apply(&shared.object_containers, &shared.clock);

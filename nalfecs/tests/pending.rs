@@ -560,6 +560,27 @@ fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
 }
 
 #[test]
+fn what_a_session_queued_waits_for_a_session_that_reads_its_object_type() {
+    let mut queueing = TaskGuard::new();
+    let mut viewing = TaskGuard::new();
+    let container = container();
+    let rock = add(&container, rock(1));
+    let all_positions = container.view_descriptor(component_types!(Position));
+
+    let reading = container.enter(&mut viewing, &all_positions);
+    {
+        let session = container.enter(&mut queueing, ());
+        session.remove_later(rock);
+    }
+    // The removal could not be applied when its session ended: the rocks are being read.
+    assert!(reading.views().get(rock).is_some());
+
+    // The end of the session that read them applies it.
+    drop(reading);
+    assert_eq!(positions(&container, &mut queueing, &[rock]), [None]);
+}
+
+#[test]
 fn what_is_queued_in_a_leaked_session_is_handed_over_when_the_guard_is_dropped() {
     let container = container();
     let rock = add(&container, rock(1));
