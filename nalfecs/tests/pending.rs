@@ -521,8 +521,9 @@ fn guards_queue_independently() {
 
     let session = container.enter(&mut viewing, &enemies);
     let _view = session.views();
-    // The other guard has a session, this one has none: the removal goes straight to the
-    // queue, and entering a session of this guard applies it, since no view holds the rocks.
+    // The other guard has a session, this one has none: the removal waits in this guard,
+    // and entering a session of it hands the removal over and applies it, since no view
+    // holds the rocks.
     container.remove_later(&queueing, rock);
 
     assert_eq!(positions(&container, &mut queueing, &[rock]), [None]);
@@ -531,7 +532,7 @@ fn guards_queue_independently() {
 #[test]
 fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
     let mut viewing = TaskGuard::new();
-    let queueing = TaskGuard::new();
+    let mut queueing = TaskGuard::new();
     let container = container();
     let rock = add(&container, rock(1));
     let all_positions = container.view_descriptor(component_types!(Position));
@@ -542,12 +543,14 @@ fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
         session.bulk_update_later(&all_positions, |_index, components!(mut position)| {
             position.0 *= 3
         });
-        // It reaches the queue at once, and waits there for the session to end.
+        // It reaches the queue when its guard hands it over, and waits there for the
+        // session to end.
         container.bulk_update_later(
             &queueing,
             &all_positions,
             |_index, components!(mut position)| position.0 += 10,
         );
+        queueing.hand_over();
     }
 
     container.apply_pending(&mut viewing);
@@ -555,6 +558,90 @@ fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
         positions(&container, &mut viewing, &[rock]),
         [Some(Position((1 + 10) * 3))]
     );
+}
+
+#[test]
+fn what_a_guard_queued_is_applied_by_others_once_it_is_handed_over() {
+    let mut queueing = TaskGuard::new();
+    let mut applying = TaskGuard::new();
+    let container = container();
+    let rocks = [1, 2].map(|seed| add(&container, rock(seed)));
+
+    container.remove_later(&queueing, rocks[0]);
+    // The removal is still with its guard.
+    container.apply_pending(&mut applying);
+    assert_eq!(
+        positions(&container, &mut applying, &rocks),
+        [Some(Position(1)), Some(Position(2))]
+    );
+
+    queueing.hand_over();
+    container.remove_later(&queueing, rocks[1]);
+    container.apply_pending(&mut applying);
+    // The first removal reached the queue, the second one waits in the guard again.
+    assert_eq!(
+        positions(&container, &mut applying, &rocks),
+        [None, Some(Position(2))]
+    );
+}
+
+#[test]
+fn a_guard_that_is_dropped_hands_over_what_it_queued() {
+    let mut applying = TaskGuard::new();
+    let container = container();
+    let rock = add(&container, rock(1));
+
+    {
+        let queueing = TaskGuard::new();
+        container.remove_later(&queueing, rock);
+    }
+
+    container.apply_pending(&mut applying);
+    assert_eq!(positions(&container, &mut applying, &[rock]), [None]);
+}
+
+#[test]
+fn apply_pending_applies_what_its_guard_queued() {
+    let mut guard = TaskGuard::new();
+    let mut other = TaskGuard::new();
+    let container = container();
+    let rock = add(&container, rock(1));
+
+    container.remove_later(&guard, rock);
+    container.apply_pending(&mut guard);
+
+    assert_eq!(positions(&container, &mut other, &[rock]), [None]);
+}
+
+#[test]
+fn what_a_guard_queued_goes_behind_what_reached_the_queue_before_it_is_handed_over() {
+    let all_positions =
+        |container: &Container| container.view_descriptor(component_types!(Position));
+    // The other guard's update reaches the queue first; this guard's comes behind it, when
+    // `apply_pending` is called through this guard and when a session of it starts.
+    for hands_over_by_applying in [true, false] {
+        let mut guard = TaskGuard::new();
+        let mut other = TaskGuard::new();
+        let container = container();
+        let rock = add(&container, rock(1));
+        let descriptor = all_positions(&container);
+
+        container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
+            position.0 *= 3
+        });
+        container.bulk_update_later(&other, &descriptor, |_index, components!(mut position)| {
+            position.0 += 10
+        });
+        other.hand_over();
+
+        if hands_over_by_applying {
+            container.apply_pending(&mut guard);
+        }
+        assert_eq!(
+            positions(&container, &mut guard, &[rock]),
+            [Some(Position((1 + 10) * 3))]
+        );
+    }
 }
 
 #[test]

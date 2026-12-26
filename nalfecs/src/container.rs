@@ -141,7 +141,7 @@ impl Container {
         guard: &'a mut TaskGuard,
         descriptors: D,
     ) -> Session<'a, D> {
-        let locking = Session::prepare(self, &descriptors, WhenLocked::Wait);
+        let locking = Session::prepare(self, guard, &descriptors, WhenLocked::Wait);
         // The locks are collected here and the session is built from them in one expression,
         // in the caller's place: `enter` is always inlined. A function that returned the
         // finished session moved the locks twice, with their room for 8 object types.
@@ -161,7 +161,7 @@ impl Container {
         guard: &'a mut TaskGuard,
         descriptors: D,
     ) -> Result<Session<'a, D>, WouldBlock> {
-        let locking = Session::prepare(self, &descriptors, WhenLocked::GiveUp);
+        let locking = Session::prepare(self, guard, &descriptors, WhenLocked::GiveUp);
         let mut locked = Locked::default();
         descriptors.lock(&locking, &mut locked)?;
 
@@ -299,11 +299,11 @@ impl Container {
     /// It fails if the container wasn't built to store objects of type `T`.
     pub fn try_add_later<T: Object + Send>(
         &self,
-        _guard: &TaskGuard,
+        guard: &TaskGuard,
         object: T,
     ) -> Result<(), UnknownObjectType<T>> {
         let operation = self.add_object(object)?;
-        self.shared.pending.push(operation);
+        guard.buffer(&self.shared.pending, operation);
         Ok(())
     }
 
@@ -340,15 +340,15 @@ impl Container {
     /// Queues the removal of an object. An object that doesn't exist when the removal is
     /// applied is left out.
     ///
-    /// The operations that one task queues, through its guard and in the guard's sessions, are
-    /// applied in the order they were queued. That is what `guard` is for here: during a
-    /// session of the guard this call doesn't compile, since the operation would overtake the
-    /// ones that wait for the session's end. Use [`Session::remove_later`] there.
+    /// The operation waits in `guard`, the caller's, behind what the task queued before, and
+    /// reaches the container's queue when the guard hands it over: see [`TaskGuard`]. During
+    /// a session of the guard this call doesn't compile, since the session has the guard. Use
+    /// [`Session::remove_later`] there.
     ///
     /// When queued operations are applied is not specified, except that
     /// [`apply_pending`](Self::apply_pending) applies those that have reached the queue.
-    pub fn remove_later(&self, _guard: &TaskGuard, index: ObjectIndex) {
-        self.shared.pending.push(RemoveObject { index });
+    pub fn remove_later(&self, guard: &TaskGuard, index: ObjectIndex) {
+        guard.buffer(&self.shared.pending, RemoveObject { index });
     }
 
     /// Queues `update` for every object that `descriptor` covers, with the object's components
@@ -366,7 +366,7 @@ impl Container {
     #[track_caller]
     pub fn bulk_update_later<L, F>(
         &self,
-        _guard: &TaskGuard,
+        guard: &TaskGuard,
         descriptor: &ViewDescriptor<L>,
         update: F,
     ) where
@@ -374,7 +374,7 @@ impl Container {
         F: for<'m> FnMut(ObjectIndex, L::Muts<'m>) + Send + 'static,
     {
         if let Some(operation) = self.bulk_update(descriptor, update) {
-            self.shared.pending.push(operation);
+            guard.buffer(&self.shared.pending, operation);
         }
     }
 
@@ -401,11 +401,11 @@ impl Container {
         (!descriptor.parts.is_empty()).then(|| BulkUpdate::new(&descriptor.parts, update))
     }
 
-    /// Applies the operations that reached the queue before the call, in the order they
-    /// reached it, and waits for locks if it has to.
+    /// Applies what `guard` has queued, and the operations that reached the queue before the
+    /// call, in the order they reached it. It waits for locks if it has to.
     ///
-    /// What was queued in a session of another guard is not among them before that session
-    /// ends: it is applied then, or by the next call.
+    /// What another guard has queued and not handed over yet is not among them: see
+    /// [`TaskGuard`] for when a guard hands over.
     ///
     /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait
     /// forever for a session that reads what it changes.
@@ -414,10 +414,12 @@ impl Container {
     ///
     /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub fn apply_pending(&self, _guard: &mut TaskGuard) {
-        self.shared
-            .pending
-            .apply(&self.shared.object_containers, &self.shared.clock);
+    pub fn apply_pending(&self, guard: &mut TaskGuard) {
+        self.shared.pending.apply(
+            guard.queued_for(&self.shared.pending),
+            &self.shared.object_containers,
+            &self.shared.clock,
+        );
     }
 }
 

@@ -86,7 +86,7 @@ fn healths_and_colors(
 
 #[test]
 fn a_bulk_update_writes_the_components_of_every_object_of_the_view() {
-    let guard = TaskGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let objects = [
         add(&container, enemy(5)),
@@ -113,6 +113,7 @@ fn a_bulk_update_writes_the_components_of_every_object_of_the_view() {
             health.0 += 1;
         },
     );
+    container.apply_pending(&mut guard);
 
     assert_eq!(
         healths_and_colors(&container, &objects),
@@ -150,7 +151,7 @@ fn a_bulk_update_gets_the_index_of_each_object() {
 
 #[test]
 fn a_bulk_update_keeps_its_state_between_objects() {
-    let guard = TaskGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let objects = [
         add(&container, enemy(0)),
@@ -168,6 +169,7 @@ fn a_bulk_update_keeps_its_state_between_objects() {
             next_health += 1;
         },
     );
+    container.apply_pending(&mut guard);
 
     let healths: Vec<_> = healths_and_colors(&container, &objects)
         .into_iter()

@@ -58,12 +58,6 @@ pub(crate) struct PendingQueue {
 }
 
 impl PendingQueue {
-    /// Queues `operation` behind the queued ones.
-    pub(crate) fn push<O: PendingOperation + 'static>(&self, operation: O) {
-        self.queued.lock().push(operation, |operation| operation);
-        self.maybe_pending.store(true, Ordering::Release);
-    }
-
     /// Moves `operations` behind the queued ones, in their order. `operations` is left empty,
     /// with memory to fill again: its own, or the queue's if nothing was queued.
     pub(crate) fn take_over(&self, operations: &mut DynVec<dyn PendingOperation>) {
@@ -119,7 +113,8 @@ impl PendingQueue {
     }
 
     /// Applies the operations queued before the call to the objects in `object_containers`, in
-    /// the order they were queued.
+    /// the order they were queued, and behind them `operations`, which are a guard's and not
+    /// empty if they are given.
     ///
     /// It waits for the object containers it needs. Each object container it locks gets a new
     /// tick from `clock` for its changes.
@@ -128,12 +123,41 @@ impl PendingQueue {
     ///
     /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub(crate) fn apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
+    pub(crate) fn apply(
+        &self,
+        operations: Option<&mut DynVec<dyn PendingOperation>>,
+        object_containers: &ObjectContainers,
+        clock: &ChangeClock,
+    ) {
         let _scope = ApplyScope::enter();
         let mut batch = self.batch.lock();
         // No thread is applying while the batch is locked here, so the flag is exact now.
-        if !self.maybe_pending.load(Ordering::Acquire) && batch.operations.is_empty() {
-            return;
+        let nothing_is_queued =
+            !self.maybe_pending.load(Ordering::Acquire) && batch.operations.is_empty();
+
+        match operations {
+            Some(operations) if nothing_is_queued => {
+                // The guard's operations become the batch, without a way through the queue.
+                // What other threads queue from now on comes behind them.
+                std::mem::swap(&mut batch.operations, operations);
+                // Operations stay in the batch if one panics.
+                let mut mark_pending = MarkPendingOnDrop {
+                    maybe_pending: &self.maybe_pending,
+                    is_armed: true,
+                };
+                match batch.apply(object_containers, WhenBusy::Wait, clock) {
+                    Ok(()) => {}
+                    Err(WouldBlock) => unreachable!("waiting for a lock doesn't fail"),
+                }
+                mark_pending.is_armed = false;
+
+                if !self.maybe_pending.load(Ordering::Acquire) {
+                    return;
+                }
+            }
+            Some(operations) => self.take_over(operations),
+            None if nothing_is_queued => return,
+            None => {}
         }
 
         match self.apply_batches(&mut batch, object_containers, WhenBusy::Wait, clock) {

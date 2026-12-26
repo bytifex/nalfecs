@@ -69,8 +69,9 @@ pub(crate) struct SessionCore<'a> {
 }
 
 impl<'a, D: ViewDescriptors> Session<'a, D> {
-    /// Makes `container` ready for a session to lock what `descriptors` cover: applies its
-    /// queued operations as far as that needs no waiting.
+    /// Makes `container` ready for a session of `guard` to lock what `descriptors` cover:
+    /// hands what the guard has queued over to it, and applies its queued operations as far
+    /// as that needs no waiting.
     ///
     /// # Panics
     ///
@@ -80,6 +81,7 @@ impl<'a, D: ViewDescriptors> Session<'a, D> {
     #[track_caller]
     pub(crate) fn prepare(
         container: &'a Container,
+        guard: &mut TaskGuard,
         descriptors: &D,
         when_locked: WhenLocked,
     ) -> Locking<'a> {
@@ -98,6 +100,11 @@ impl<'a, D: ViewDescriptors> Session<'a, D> {
             "the view descriptor was created by another container"
         );
 
+        if let Some(operations) = guard.queued_for(&shared.pending) {
+            shared
+                .pending
+                .apply_or_take_over(operations, &shared.object_containers, &shared.clock);
+        }
         shared
             .pending
             .try_apply(&shared.object_containers, &shared.clock);

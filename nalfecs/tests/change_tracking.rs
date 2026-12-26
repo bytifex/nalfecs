@@ -151,7 +151,7 @@ fn an_update_marks_only_its_component_as_changed() {
 
 #[test]
 fn a_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
-    let guard = TaskGuard::new();
+    let mut guard = TaskGuard::new();
     let container = container();
     let enemies = [1, 20, 300].map(|health| add(&container, enemy(health)));
     let healths = container.view_descriptor(component_types!(Health));
@@ -166,6 +166,7 @@ fn a_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
             _ => health.0 += 1,
         }
     });
+    container.apply_pending(&mut guard);
 
     assert_eq!(
         health_changes(&container, &healths, &enemies),

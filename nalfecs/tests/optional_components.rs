@@ -219,6 +219,7 @@ fn a_bulk_update_writes_optional_components() {
             }
         },
     );
+    objects.container.apply_pending(&mut guard);
 
     assert_eq!(
         optional_colors(

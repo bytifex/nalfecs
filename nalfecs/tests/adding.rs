@@ -81,6 +81,7 @@ fn an_added_object_can_be_removed_by_its_index() {
         .expect("the container stores asteroids");
 
     container.remove_later(&guard, asteroid);
+    container.apply_pending(&mut guard);
 
     assert!(sizes(&container).is_empty());
 }
@@ -303,7 +304,7 @@ fn try_add_many_fails_for_a_type_the_container_does_not_store() {
 #[test]
 fn objects_can_be_queued_while_many_are_added() {
     let mut guard = TaskGuard::new();
-    let queueing = TaskGuard::new();
+    let mut queueing = TaskGuard::new();
     let container = container();
 
     // For each new asteroid a large one is queued, and stored when the queue is applied.
@@ -319,7 +320,7 @@ fn objects_can_be_queued_while_many_are_added() {
         )
         .expect("the container stores asteroids");
 
-    container.apply_pending(&mut guard);
+    container.apply_pending(&mut queueing);
     assert_eq!(sizes(&container), [1, 2, 3, 10, 10, 10]);
 }
 

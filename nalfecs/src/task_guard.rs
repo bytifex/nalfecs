@@ -20,10 +20,14 @@ use crate::{
 ///   the sessions that read what they write: they can't be called during a session of the
 ///   guard.
 /// - **Queued operations keep their order.** What is queued through a guard and its sessions
-///   is applied in the order it was queued. What is queued in a session waits in the guard,
-///   and reaches the queue of the container when the session ends. Other guards queue
-///   independently: between two guards, the order is the one in which their operations reach
-///   the queue.
+///   is applied in the order it was queued.
+/// - **Queued operations wait in the guard,** so that tasks that queue at the same time don't
+///   wait for each other. They reach the queue of their container when the guard hands them
+///   over: when a session of the guard starts or ends, when
+///   [`apply_pending`](crate::Container::apply_pending) is called through the guard, when
+///   [`hand_over`](Self::hand_over) is called, and when the guard is dropped. Until then no
+///   other task's `apply_pending` applies them. Between two guards, the order is the one in
+///   which their operations reach the queue.
 ///
 /// A guard is not bound to a container.
 ///
@@ -71,13 +75,12 @@ use crate::{
 /// or `apply_pending`: with every thread of the runtime blocked, the task that holds the
 /// session could not go on. `try_add_later` and the other queueing calls never wait.
 pub struct TaskGuard {
-    /// What was queued in a session, per queue. A buffer stays here, empty, after its
-    /// operations are handed over, so that it has memory for the next ones.
+    /// What was queued and is not handed over yet, per queue. A buffer stays here, empty,
+    /// after its operations are handed over, so that it has memory for the next ones.
     ///
-    /// Only the threads that share the guard's session wait for this lock. Without the
-    /// buffers, the threads that queue at the same time waited for the lock of the
-    /// container's queue: 4 threads took 10 to 20 times as long per operation as 1
-    /// (rustc 1.100.1).
+    /// Only the threads that share the guard wait for this lock. Without the buffers, the
+    /// threads that queue at the same time waited for the lock of the container's queue: 8
+    /// threads took 20 to 130 times as long per operation as 1 (rustc 1.100.1).
     buffers: Mutex<Vec<Buffer>>,
 }
 
@@ -96,17 +99,66 @@ impl TaskGuard {
         }
     }
 
-    /// Ends the session of the container that `queue` belongs to: `take_over` gets what was
-    /// queued in it, if anything was, and moves it to the queue.
+    /// Hands the operations that the guard keeps over to the queues of their containers, in
+    /// the order they were queued.
+    ///
+    /// The guard does that by itself when one of its sessions starts or ends, when
+    /// `apply_pending` is called through it, and when it is dropped. A task that only queues,
+    /// and keeps its guard, calls this when other tasks may apply what it queued.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard, component_types};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ball { position: Position }
+    /// # let container = Container::builder().with_container_of::<Ball>().build();
+    /// # let mut main = TaskGuard::new();
+    /// # let ball = container.try_add(&mut main, Ball { position: Position(0.0) }).unwrap();
+    /// # let descriptor = container.view_descriptor(component_types!(Position));
+    /// let mut worker = TaskGuard::new();
+    /// container.remove_later(&worker, ball);
+    ///
+    /// // The removal is still with the worker's guard.
+    /// container.apply_pending(&mut main);
+    /// assert_eq!(container.enter(&mut main, &descriptor).views().len(), 1);
+    ///
+    /// worker.hand_over();
+    /// container.apply_pending(&mut main);
+    /// assert!(container.enter(&mut main, &descriptor).views().is_empty());
+    /// ```
+    pub fn hand_over(&mut self) {
+        self.hand_over_all(None, |_operations| {});
+    }
+
+    /// What the guard keeps for `queue`, if it keeps anything: for the caller to hand over.
+    // Inlined into the code that enters a session, where it mostly finds nothing.
+    #[inline]
+    pub(crate) fn queued_for(
+        &mut self,
+        queue: &Arc<PendingQueue>,
+    ) -> Option<&mut DynVec<dyn PendingOperation>> {
+        // No other thread has the guard, so the lock is not taken.
+        self.buffers
+            .get_mut()
+            .iter_mut()
+            .find(|buffer| {
+                !buffer.operations.is_empty()
+                    && std::ptr::eq(buffer.queue.as_ptr(), Arc::as_ptr(queue))
+            })
+            .map(|buffer| &mut buffer.operations)
+    }
+
+    /// Ends the session of the container that `queue` belongs to: `take_over` gets what the
+    /// guard keeps for it, if anything, and moves it to the queue.
     pub(crate) fn end_session(
         &mut self,
         queue: &Arc<PendingQueue>,
         take_over: impl FnMut(&mut DynVec<dyn PendingOperation>),
     ) {
-        self.hand_over(Some(queue), take_over);
+        self.hand_over_all(Some(queue), take_over);
     }
 
-    /// Keeps `operation` for `queue` until the guard's session ends.
+    /// Keeps `operation` for `queue` until the guard hands it over.
     pub(crate) fn buffer<O: PendingOperation + 'static>(
         &self,
         queue: &Arc<PendingQueue>,
@@ -134,7 +186,7 @@ impl TaskGuard {
     ///
     /// `alive` is a queue that needs no look at whether it is alive, if the caller has one.
     /// What the guard keeps for it goes to `take_over_alive`.
-    fn hand_over(
+    fn hand_over_all(
         &mut self,
         alive: Option<&Arc<PendingQueue>>,
         mut take_over_alive: impl FnMut(&mut DynVec<dyn PendingOperation>),
@@ -152,7 +204,8 @@ impl TaskGuard {
                 return true;
             }
 
-            // Only a session that was leaked left operations for another queue.
+            // Operations for another queue: queued outside a session, or in one that was
+            // leaked.
             match buffer.queue.upgrade() {
                 Some(queue) => {
                     queue.take_over(&mut buffer.operations);
@@ -172,7 +225,6 @@ impl Default for TaskGuard {
 
 impl Drop for TaskGuard {
     fn drop(&mut self) {
-        // Only what was queued in a session that was leaked is still here.
-        self.hand_over(None, |_operations| {});
+        self.hand_over();
     }
 }
