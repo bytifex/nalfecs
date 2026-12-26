@@ -252,12 +252,11 @@ fn try_add_waits_for_the_views_of_other_threads() {
             move || {
                 let mut guard = TaskGuard::new();
                 let session = container.enter(&mut guard, descriptor);
-                let view = session.views();
+                let _view = session.views();
                 viewing_sender.send(()).expect("the main thread waits");
 
                 thread::sleep(Duration::from_millis(50));
                 view_is_dropped.store(true, Ordering::SeqCst);
-                drop(view);
                 drop(session);
             }
         });

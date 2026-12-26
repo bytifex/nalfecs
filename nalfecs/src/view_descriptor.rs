@@ -95,16 +95,17 @@ pub struct ViewDescriptorOn<'d, L> {
 }
 
 impl<'d, L> ViewDescriptorOn<'d, L> {
-    /// The part of the descriptor that is about the object type.
-    pub(crate) fn parts(
-        &self,
-    ) -> impl Iterator<Item = &'d ViewDescriptorPart> + Clone + use<'d, L> {
-        let object_container_index = self.object_container_index;
-
-        self.descriptor
-            .parts
+    /// The part of the descriptor that is about the object type, as a slice of that one part.
+    pub(crate) fn parts(&self) -> &'d [ViewDescriptorPart] {
+        let parts: &'d [ViewDescriptorPart] = &self.descriptor.parts;
+        let position = parts
             .iter()
-            .filter(move |part| part.object_container_index == object_container_index)
+            .position(|part| part.object_container_index == self.object_container_index);
+
+        match position {
+            Some(position) => &parts[position..=position],
+            None => &[],
+        }
     }
 }
 

@@ -991,10 +991,7 @@ fn a_view_can_be_used_and_dropped_on_another_thread() {
         scope.spawn(|| assert_eq!(view.len(), 100));
     });
     std::thread::scope(|scope| {
-        scope.spawn(move || {
-            assert_eq!(view.len(), 100);
-            drop(view);
-        });
+        scope.spawn(move || assert_eq!(view.len(), 100));
     });
     drop(session);
 

@@ -1,22 +1,18 @@
-use std::{fmt, ops::Deref, sync::Arc};
+use std::{fmt, ops::Deref};
 
 use crate::{
-    Change, ComponentContainerId, ObjectContainerIndex, ObjectIndex, TaskGuard,
-    object_container::ErasedObjects, pending::PendingQueue, tick::Tick,
-    update_component::UpdateComponent,
+    Change, ComponentContainerId, ObjectIndex, session::SessionCore, tick::Tick,
+    update_component::UpdateComponent, view_descriptors::LockedPart,
 };
 
-/// The object container that a view's components come from, which the view's session has
-/// locked for reading.
-pub struct ComponentSource<'a> {
-    pub(crate) object_container_index: ObjectContainerIndex,
-    pub(crate) objects: &'a dyn ErasedObjects,
-    pub(crate) pending: &'a Arc<PendingQueue>,
-    /// The guard of the view's session.
-    pub(crate) guard: &'a TaskGuard,
-    /// The tick of the latest round of changes that the previous view of the same view
-    /// descriptor could see in this object container.
-    pub(crate) last_visit: Tick,
+/// Where a view's components of one object type come from: the view's session, and what the
+/// session recorded for that object type and the view's descriptor.
+///
+/// Both live in the session, so a view and a component reference only point to them.
+#[derive(Clone, Copy)]
+pub struct ComponentSource<'v> {
+    pub(crate) session: &'v SessionCore<'v>,
+    pub(crate) part: &'v LockedPart,
 }
 
 /// A component of an object, for reading. A change of it is queued.
@@ -24,7 +20,7 @@ pub struct ComponentRef<'v, C> {
     component: &'v C,
     /// The tick of the component's last change, if its changes are tracked.
     changed_at: Option<&'v Tick>,
-    source: &'v ComponentSource<'v>,
+    source: ComponentSource<'v>,
     /// The position of the component in its component container.
     position: usize,
     component_container_id: ComponentContainerId,
@@ -35,7 +31,7 @@ impl<'v, C> ComponentRef<'v, C> {
     pub(crate) fn new(
         component: &'v C,
         changed_at: Option<&'v Tick>,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
         position: usize,
         component_container_id: ComponentContainerId,
     ) -> Self {
@@ -54,7 +50,7 @@ impl<C> ComponentRef<'_, C> {
     /// view descriptor.
     pub fn change(&self) -> Change {
         match self.changed_at {
-            Some(changed_at) if *changed_at > self.source.last_visit => Change::Changed,
+            Some(changed_at) if *changed_at > self.source.part.last_visit => Change::Changed,
             Some(_) => Change::Unchanged,
             None => Change::Untracked,
         }
@@ -70,15 +66,20 @@ impl<C: 'static> ComponentRef<'_, C> {
     /// `update` runs while the object's type is locked for writing, so entering a session in
     /// it panics.
     pub fn update_later(&self, update: impl FnOnce(&mut C) + Send + 'static) {
-        let Some(&object_index) = self.source.objects.indices_by_position().get(self.position)
+        let session = self.source.session;
+        let object_container = session.locked.object_container(self.source.part);
+        let Some(&object_index) = object_container
+            .objects
+            .indices_by_position()
+            .get(self.position)
         else {
             return;
         };
 
-        self.source.guard.buffer(
-            self.source.pending,
+        session.guard.buffer(
+            &session.container.shared().pending,
             UpdateComponent::new(
-                ObjectIndex::new(self.source.object_container_index, object_index),
+                ObjectIndex::new(object_container.index, object_index),
                 self.component_container_id,
                 update,
             ),

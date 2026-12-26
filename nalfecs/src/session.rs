@@ -56,10 +56,16 @@ use crate::{
 /// assert!(container.enter(&mut guard, &health_descriptor).views().is_empty());
 /// ```
 pub struct Session<'a, D> {
-    container: &'a Container,
-    guard: &'a mut TaskGuard,
+    core: SessionCore<'a>,
     descriptors: D,
-    locked: Locked<'a>,
+}
+
+/// What a session has that does not depend on the type of its descriptors. The session's
+/// views and their component references point to it.
+pub(crate) struct SessionCore<'a> {
+    pub(crate) container: &'a Container,
+    pub(crate) guard: &'a mut TaskGuard,
+    pub(crate) locked: Locked<'a>,
 }
 
 impl<'a, D: ViewDescriptors> Session<'a, D> {
@@ -108,25 +114,25 @@ impl<'a, D: ViewDescriptors> Session<'a, D> {
         locked: Locked<'a>,
     ) -> Self {
         Self {
-            container,
-            guard,
+            core: SessionCore {
+                container,
+                guard,
+                locked,
+            },
             descriptors,
-            locked,
         }
     }
 
     /// The view of the session's descriptor, or the views of its list of descriptors as a
     /// list in the same order, which the pattern [`views!`](crate::views) takes apart.
     ///
-    /// The views borrow the session. Putting them together takes no lock, but it is work per
-    /// object type, so call it once and keep what it returns.
+    /// The views borrow the session. A view is a few references into it: taking one locks
+    /// nothing and looks nothing up.
     #[inline]
     pub fn views(&self) -> D::Views<'_> {
         self.descriptors.views(&mut LockedParts {
-            container: self.container.shared(),
-            guard: self.guard,
-            object_containers: &self.locked.object_containers,
-            last_visits: &mut self.locked.last_visits.iter(),
+            session: &self.core,
+            parts: &self.core.locked.parts,
         })
     }
 }
@@ -136,16 +142,19 @@ impl<D> Session<'_, D> {
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
     pub fn try_add_later<T: Object + Send>(&self, object: T) -> Result<(), UnknownObjectType<T>> {
-        let operation = self.container.add_object(object)?;
-        self.guard
-            .buffer(&self.container.shared().pending, operation);
+        let operation = self.core.container.add_object(object)?;
+        self.core
+            .guard
+            .buffer(&self.core.container.shared().pending, operation);
         Ok(())
     }
 
     /// Queues the removal of an object, like [`Container::remove_later`].
     pub fn remove_later(&self, index: ObjectIndex) {
-        self.guard
-            .buffer(&self.container.shared().pending, RemoveObject { index });
+        self.core.guard.buffer(
+            &self.core.container.shared().pending,
+            RemoveObject { index },
+        );
     }
 
     /// Queues `update` for every object that `descriptor` covers, like
@@ -161,9 +170,10 @@ impl<D> Session<'_, D> {
         L: ComponentList,
         F: for<'m> FnMut(ObjectIndex, L::Muts<'m>) + Send + 'static,
     {
-        if let Some(operation) = self.container.bulk_update(descriptor, update) {
-            self.guard
-                .buffer(&self.container.shared().pending, operation);
+        if let Some(operation) = self.core.container.bulk_update(descriptor, update) {
+            self.core
+                .guard
+                .buffer(&self.core.container.shared().pending, operation);
         }
     }
 }
@@ -171,12 +181,12 @@ impl<D> Session<'_, D> {
 impl<D> Drop for Session<'_, D> {
     fn drop(&mut self) {
         // Released first, so that what was queued can be applied to what the session read.
-        self.locked.object_containers.clear();
+        self.core.locked.object_containers.clear();
 
-        let shared = self.container.shared();
+        let shared = self.core.container.shared();
         // An operation that panics during a panic would abort the program.
         let applies = !std::thread::panicking();
-        self.guard.end_session(&shared.pending, |operations| {
+        self.core.guard.end_session(&shared.pending, |operations| {
             if applies {
                 shared.pending.apply_or_take_over(
                     operations,

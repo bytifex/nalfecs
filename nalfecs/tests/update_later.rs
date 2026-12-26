@@ -260,7 +260,6 @@ fn entering_a_session_in_an_update_panics() {
             let _session = container.enter(&mut guard, ());
         }
     });
-    drop(view);
     drop(session);
 
     // Reached only if the update was not applied when the session ended.

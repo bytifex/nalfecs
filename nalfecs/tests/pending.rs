@@ -166,12 +166,11 @@ fn apply_pending_waits_for_the_views_of_other_threads() {
             move || {
                 let mut guard = TaskGuard::new();
                 let session = container.enter(&mut guard, enemies);
-                let view = session.views();
+                let _view = session.views();
                 viewing_sender.send(()).expect("the main thread waits");
 
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 view_is_dropped.store(true, Ordering::SeqCst);
-                drop(view);
                 drop(session);
             }
         });
@@ -370,12 +369,11 @@ fn apply_pending_leaves_out_what_was_queued_in_an_open_session_of_another_guard(
             move || {
                 let mut guard = TaskGuard::new();
                 let session = container.enter(&mut guard, everything);
-                let view = session.views();
+                let _view = session.views();
                 session.remove_later(enemy);
                 queued_sender.send(()).expect("the main thread waits");
 
                 end_view.recv().expect("the main thread says when");
-                drop(view);
                 drop(session);
             }
         });

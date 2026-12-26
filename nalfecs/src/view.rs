@@ -1,10 +1,11 @@
 use std::{iter::Sum, marker::PhantomData};
 
-use bytifex_utils::containers::sbo_vec::SboVec;
-
 use crate::{
-    ComponentList, ObjectIndex, ObjectIndexInObjectContainer, component_ref::ComponentSource,
-    view_descriptor::ViewDescriptorPart, view_descriptors::LockedParts,
+    ComponentList, ObjectIndex, ObjectIndexInObjectContainer,
+    component_ref::ComponentSource,
+    session::SessionCore,
+    view_descriptor::ViewDescriptorPart,
+    view_descriptors::{LockedObjectContainer, LockedPart, LockedParts},
 };
 
 /// Read access to the components of the list `L`, for every object that has all of them.
@@ -12,10 +13,16 @@ use crate::{
 /// A view comes from a [`Session`](crate::Session), which keeps the components locked for
 /// reading until it ends.
 ///
+/// A view is a few references into its session, so it is cheap to take.
+///
 /// A view can be sent to another thread, and held across an `.await`; see
 /// [`TaskGuard`](crate::TaskGuard) for what to keep in mind then.
 pub struct View<'a, L> {
-    parts: SboVec<ViewPart<'a>, 8>,
+    session: &'a SessionCore<'a>,
+    /// What the view's descriptor knows about each object container it covers.
+    descriptor_parts: &'a [ViewDescriptorPart],
+    /// What the session recorded for each of them, in the same order.
+    parts: &'a [LockedPart],
     _component_list: PhantomData<fn() -> L>,
 }
 
@@ -27,71 +34,68 @@ pub(crate) enum WhenLocked {
 }
 
 impl<'a, L: ComponentList> View<'a, L> {
-    /// A view of `parts`, which are parts of a view descriptor for the list `L`, in the order
-    /// of their object containers. The session that `locked` comes from has locked them.
+    /// A view of `descriptor_parts`, which are parts of a view descriptor for the list `L`.
+    /// The session that `locked` comes from has locked their object containers, and `locked`
+    /// has what it recorded for them at its front.
     #[inline]
     pub(crate) fn new(
-        parts: impl Iterator<Item = &'a ViewDescriptorPart>,
-        locked: &mut LockedParts<'a, '_>,
+        descriptor_parts: &'a [ViewDescriptorPart],
+        locked: &mut LockedParts<'a>,
     ) -> Self {
-        // Both are in the order of the object containers.
-        let mut object_containers = locked.object_containers.iter();
-        let parts = parts
-            .map(|descriptor| {
-                let object_container = object_containers
-                    .find(|locked| locked.index == descriptor.object_container_index)
-                    .expect("a session locks the object containers of its descriptors");
-
-                ViewPart {
-                    descriptor,
-                    source: ComponentSource {
-                        object_container_index: descriptor.object_container_index,
-                        objects: &*object_container.objects,
-                        pending: &locked.container.pending,
-                        guard: locked.guard,
-                        last_visit: *locked
-                            .last_visits
-                            .next()
-                            .expect("a session records the last visit of each part"),
-                    },
-                }
-            })
-            .collect();
+        let (parts, rest) = locked
+            .parts
+            .split_at_checked(descriptor_parts.len())
+            .expect("a session records every part of its descriptors");
+        locked.parts = rest;
 
         Self {
+            session: locked.session,
+            descriptor_parts,
             parts,
             _component_list: PhantomData,
         }
     }
 
+    /// The object containers of the view, which its session has locked.
+    fn object_containers(&self) -> impl Iterator<Item = &'a LockedObjectContainer<'a>> {
+        let locked = &self.session.locked;
+
+        self.parts.iter().map(|part| locked.object_container(part))
+    }
+
     /// The number of objects in the view.
     pub fn len(&self) -> usize {
-        self.parts
-            .iter()
-            .map(|part| part.source.objects.object_indices().len())
+        self.object_containers()
+            .map(|object_container| object_container.objects.object_indices().len())
             .sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.parts
-            .iter()
-            .all(|part| part.source.objects.object_indices().is_empty())
+        self.object_containers()
+            .all(|object_container| object_container.objects.object_indices().is_empty())
     }
 
     /// The components of the object, or `None` if the object doesn't exist or lacks a component
     /// of the list.
     pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'_>> {
-        let part = self
-            .parts
-            .iter()
-            .find(|part| part.source.object_container_index == index.object_container_index)?;
-        let position = part
-            .source
+        let (descriptor_part, part) =
+            self.descriptor_parts
+                .iter()
+                .zip(self.parts)
+                .find(|(descriptor_part, _part)| {
+                    descriptor_part.object_container_index == index.object_container_index
+                })?;
+
+        // Looked up first: an object that doesn't exist needs no look at the components.
+        let position = self
+            .session
+            .locked
+            .object_container(part)
             .objects
             .object_indices()
             .position_of(index.object_index_in_object_container)?;
 
-        part.components::<L>().at(position)
+        ViewObjectType::<L>::new(self.session, descriptor_part, part).at(position)
     }
 
     /// Iterates over the object types of the view, with the objects of each type.
@@ -121,7 +125,8 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// ```
     pub fn object_types(&self) -> ViewObjectTypes<'_, L> {
         ViewObjectTypes {
-            parts: self.parts.iter(),
+            session: self.session,
+            parts: self.descriptor_parts.iter().zip(self.parts),
             _component_list: PhantomData,
         }
     }
@@ -297,36 +302,12 @@ impl<'a, L: ComponentList> View<'a, L> {
     }
 }
 
-/// One object container of a view, which the view's session has locked for reading.
-struct ViewPart<'a> {
-    descriptor: &'a ViewDescriptorPart,
-    source: ComponentSource<'a>,
-}
-
-impl ViewPart<'_> {
-    /// # Panics
-    ///
-    /// If the part was not locked for the component list `L`.
-    fn components<L: ComponentList>(&self) -> ViewObjectType<'_, L> {
-        let mut component_containers = self
-            .descriptor
-            .component_container_ids
-            .iter()
-            .map(|id| (*id, self.source.objects.component_container(*id)));
-
-        ViewObjectType {
-            source: &self.source,
-            indices: self.source.objects.indices_by_position(),
-            slices: L::slices(&mut component_containers)
-                .expect("a view's part stores the components of its component list"),
-        }
-    }
-}
-
 /// The objects of one object type in a [`View`], with their components of the list `L`.
 pub struct ViewObjectType<'v, L: ComponentList> {
-    source: &'v ComponentSource<'v>,
-    /// The index of the object at each position, looked up in `source` once for all objects.
+    source: ComponentSource<'v>,
+    /// The object container of the object type, which the view's session has locked.
+    object_container: &'v LockedObjectContainer<'v>,
+    /// The index of the object at each position, looked up once for all objects.
     indices: &'v [ObjectIndexInObjectContainer],
     /// Each component of the list as a slice. The components of the object at a position are
     /// at that position of every slice.
@@ -334,6 +315,32 @@ pub struct ViewObjectType<'v, L: ComponentList> {
 }
 
 impl<'v, L: ComponentList> ViewObjectType<'v, L> {
+    /// The object type that `descriptor_part` is about, for which `session` recorded `part`.
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor_part` is not a part of a view descriptor for the list `L`.
+    fn new(
+        session: &'v SessionCore<'v>,
+        descriptor_part: &'v ViewDescriptorPart,
+        part: &'v LockedPart,
+    ) -> Self {
+        let object_container = session.locked.object_container(part);
+        let objects = &*object_container.objects;
+        let mut component_containers = descriptor_part
+            .component_container_ids
+            .iter()
+            .map(|id| (*id, objects.component_container(*id)));
+
+        Self {
+            source: ComponentSource { session, part },
+            object_container,
+            indices: objects.indices_by_position(),
+            slices: L::slices(&mut component_containers)
+                .expect("a view's part stores the components of its component list"),
+        }
+    }
+
     /// The number of objects.
     pub fn len(&self) -> usize {
         self.indices.len()
@@ -371,11 +378,11 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// # assert_eq!(sum, 1.0);
     /// ```
     pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'v>> {
-        if index.object_container_index != self.source.object_container_index {
+        if index.object_container_index != self.object_container.index {
             return None;
         }
         let position = self
-            .source
+            .object_container
             .objects
             .object_indices()
             .position_of(index.object_index_in_object_container)?;
@@ -427,7 +434,11 @@ impl<L: ComponentList> Copy for ViewObjectType<'_, L> {}
 
 /// An iterator over the object types of a [`View`]: see [`View::object_types`].
 pub struct ViewObjectTypes<'v, L> {
-    parts: std::slice::Iter<'v, ViewPart<'v>>,
+    session: &'v SessionCore<'v>,
+    /// What the view's descriptor knows and what the session recorded, for each object type
+    /// that is left.
+    parts:
+        std::iter::Zip<std::slice::Iter<'v, ViewDescriptorPart>, std::slice::Iter<'v, LockedPart>>,
     _component_list: PhantomData<fn() -> L>,
 }
 
@@ -436,7 +447,9 @@ impl<'v, L: ComponentList> Iterator for ViewObjectTypes<'v, L> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.parts.next().map(ViewPart::components)
+        let (descriptor_part, part) = self.parts.next()?;
+
+        Some(ViewObjectType::new(self.session, descriptor_part, part))
     }
 }
 
@@ -462,12 +475,11 @@ impl<'v, L: ComponentList> Iterator for ViewObjectTypeIter<'v, L> {
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let components = self.objects.next()?;
-        let source = self.object_type.source;
         let (_position, index, components) =
-            L::refs_of(components, self.object_type.slices, source);
+            L::refs_of(components, self.object_type.slices, self.object_type.source);
 
         Some((
-            ObjectIndex::new(source.object_container_index, *index),
+            ObjectIndex::new(self.object_type.object_container.index, *index),
             components,
         ))
     }

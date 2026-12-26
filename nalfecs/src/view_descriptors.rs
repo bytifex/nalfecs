@@ -4,9 +4,10 @@ use bytifex_utils::containers::sbo_vec::SboVec;
 use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::{
-    ComponentList, ObjectContainerIndex, TaskGuard, View, ViewDescriptor, WouldBlock,
+    ComponentList, ObjectContainerIndex, View, ViewDescriptor, WouldBlock,
     container::ContainerShared,
     object_container::ErasedObjects,
+    session::SessionCore,
     tick::Tick,
     view::WhenLocked,
     view_descriptor::{ViewDescriptorOn, ViewDescriptorPart},
@@ -47,9 +48,10 @@ pub trait ViewDescriptors: sealed::Sealed {
     #[doc(hidden)]
     fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock>;
 
-    /// `locked` gives the parts in the order of [`for_each_part`](Self::for_each_part).
+    /// `locked` gives what the session recorded for each part, in the order of
+    /// [`for_each_part`](Self::for_each_part). The views take theirs from its front.
     #[doc(hidden)]
-    fn views<'s>(&'s self, locked: &mut LockedParts<'s, '_>) -> Self::Views<'s>;
+    fn views<'s>(&'s self, locked: &mut LockedParts<'s>) -> Self::Views<'s>;
 }
 
 /// Where the object containers of a session are locked, and how.
@@ -89,6 +91,7 @@ impl<'a> Locking<'a> {
         parts: impl Iterator<Item = &'p ViewDescriptorPart> + Clone,
         locked: &mut Locked<'a>,
     ) -> Result<(), WouldBlock> {
+        let first = locked.object_containers.len();
         for part in parts.clone() {
             locked
                 .object_containers
@@ -98,8 +101,12 @@ impl<'a> Locking<'a> {
         // Only now that no lock can fail: a session that is not entered is not a visit.
         // Read with the locks held, so that it covers every change made before them.
         let latest = self.container.clock.latest();
-        for part in parts {
-            locked.last_visits.push(part.visit(latest));
+        for (offset, part) in parts.enumerate() {
+            // The locks were taken in the order of the parts.
+            locked.parts.push(LockedPart {
+                last_visit: part.visit(latest),
+                object_container: first + offset,
+            });
         }
 
         Ok(())
@@ -125,7 +132,18 @@ impl<'a> Locking<'a> {
         // Only now that no lock can fail: a session that is not entered is not a visit.
         // Read with the locks held, so that it covers every change made before them.
         let latest = self.container.clock.latest();
-        descriptors.for_each_part(&mut |part| locked.last_visits.push(part.visit(latest)));
+        descriptors.for_each_part(&mut |part| {
+            let object_container = locked
+                .object_containers
+                .iter()
+                .position(|locked| locked.index == part.object_container_index)
+                .expect("the object container of every part was locked above");
+
+            locked.parts.push(LockedPart {
+                last_visit: part.visit(latest),
+                object_container,
+            });
+        });
 
         Ok(())
     }
@@ -147,9 +165,16 @@ pub struct Locked<'a> {
     /// One per object type that the session's descriptors cover, in the order of their
     /// indices.
     pub(crate) object_containers: SboVec<LockedObjectContainer<'a>, 8>,
-    /// What the previous view of each part of the descriptors could see, in the order of
-    /// the parts.
-    pub(crate) last_visits: SboVec<Tick, 8>,
+    /// One per part of the descriptors, in the order of the parts.
+    pub(crate) parts: SboVec<LockedPart, 8>,
+}
+
+impl<'a> Locked<'a> {
+    /// The object container that `part`, one of `self.parts`, reads.
+    #[inline]
+    pub(crate) fn object_container(&self, part: &LockedPart) -> &LockedObjectContainer<'a> {
+        &self.object_containers[part.object_container]
+    }
 }
 
 /// An object container that a session reads.
@@ -158,14 +183,25 @@ pub struct LockedObjectContainer<'a> {
     pub(crate) objects: RwLockReadGuard<'a, dyn ErasedObjects>,
 }
 
+/// What a session knows about one part of its descriptors: one object container that one
+/// descriptor covers.
+///
+/// It holds no reference into the session, so that the session can keep it. Views and
+/// component references point to it.
+pub struct LockedPart {
+    /// The tick of the latest round of changes that the previous view of the same part could
+    /// see.
+    pub(crate) last_visit: Tick,
+    /// The position of the part's object container among the session's locked ones.
+    object_container: usize,
+}
+
 /// What the views of a session are put together from.
-pub struct LockedParts<'s, 'x> {
-    pub(crate) container: &'s ContainerShared,
-    pub(crate) guard: &'s TaskGuard,
-    /// The object containers that the session locked, in the order of their indices.
-    pub(crate) object_containers: &'s [LockedObjectContainer<'s>],
-    /// What each part's previous view could see, in the order of the parts.
-    pub(crate) last_visits: &'x mut std::slice::Iter<'s, Tick>,
+pub struct LockedParts<'s> {
+    pub(crate) session: &'s SessionCore<'s>,
+    /// What the session recorded for the parts that no view has taken yet, in the order of
+    /// the parts.
+    pub(crate) parts: &'s [LockedPart],
 }
 
 impl ViewDescriptors for () {
@@ -185,7 +221,7 @@ impl ViewDescriptors for () {
         Ok(())
     }
 
-    fn views<'s>(&'s self, _locked: &mut LockedParts<'s, '_>) -> Self::Views<'s> {}
+    fn views<'s>(&'s self, _locked: &mut LockedParts<'s>) -> Self::Views<'s> {}
 }
 
 impl<Head: ViewDescriptors, Tail: ViewDescriptors> ViewDescriptors for (Head, Tail) {
@@ -221,7 +257,7 @@ impl<Head: ViewDescriptors, Tail: ViewDescriptors> ViewDescriptors for (Head, Ta
     }
 
     #[inline]
-    fn views<'s>(&'s self, locked: &mut LockedParts<'s, '_>) -> Self::Views<'s> {
+    fn views<'s>(&'s self, locked: &mut LockedParts<'s>) -> Self::Views<'s> {
         // The head first: `locked` gives the parts in the order of `for_each_part`.
         (self.0.views(locked), self.1.views(locked))
     }
@@ -257,8 +293,8 @@ impl<L: ComponentList> ViewDescriptors for &ViewDescriptor<L> {
     }
 
     #[inline]
-    fn views<'s>(&'s self, locked: &mut LockedParts<'s, '_>) -> Self::Views<'s> {
-        View::new(self.parts.iter(), locked)
+    fn views<'s>(&'s self, locked: &mut LockedParts<'s>) -> Self::Views<'s> {
+        View::new(&self.parts, locked)
     }
 }
 
@@ -275,22 +311,23 @@ impl<L: ComponentList> ViewDescriptors for ViewDescriptorOn<'_, L> {
     #[inline]
     fn next_object_container(&self, from: ObjectContainerIndex) -> Option<ObjectContainerIndex> {
         self.parts()
+            .iter()
             .map(|part| part.object_container_index)
             .find(|index| *index >= from)
     }
 
     #[inline]
     fn for_each_part(&self, visit: &mut impl FnMut(&ViewDescriptorPart)) {
-        self.parts().for_each(visit);
+        self.parts().iter().for_each(visit);
     }
 
     #[inline]
     fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
-        locking.lock_parts(self.parts(), locked)
+        locking.lock_parts(self.parts().iter(), locked)
     }
 
     #[inline]
-    fn views<'s>(&'s self, locked: &mut LockedParts<'s, '_>) -> Self::Views<'s> {
+    fn views<'s>(&'s self, locked: &mut LockedParts<'s>) -> Self::Views<'s> {
         View::new(self.parts(), locked)
     }
 }
@@ -340,19 +377,24 @@ macro_rules! view_descriptors {
 /// one name, or `_`, per descriptor of [`view_descriptors!`](macro@crate::view_descriptors), in the
 /// same order.
 ///
-/// Each name is bound to a reference to its view, so that no view is moved out of the list.
-/// In `let views!(bodies, targets) = session.views();` the list lives until the end of the
-/// block, and the session can't end before that. To end it earlier, keep the list in a
-/// variable, and drop that first:
+/// Each name is bound to a reference to its view. The views hold no lock and need no
+/// dropping: the session can end as soon as they are no longer used.
 ///
 /// ```
-/// # let session = ();
-/// # let session_views = || (1, ("two", ()));
-/// let all = session_views();
-/// let nalfecs::views!(bodies, targets) = all;
-/// # assert_eq!((bodies, targets), (&1, &"two"));
-/// drop(all);
+/// # use nalfecs::{Container, TaskGuard, component_types, view_descriptors, views};
+/// # pub struct Position(pub f32);
+/// # pub struct Health(pub u32);
+/// # #[nalfecs::object]
+/// # pub struct Ship { position: Position, health: Health }
+/// # let container = Container::builder().with_container_of::<Ship>().build();
+/// # let mut guard = TaskGuard::new();
+/// # let positions = container.view_descriptor(component_types!(Position));
+/// # let healths = container.view_descriptor(component_types!(Health));
+/// let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+/// let views!(positions, healths) = session.views();
+/// let ships = positions.len() + healths.len();
 /// drop(session);
+/// # assert_eq!(ships, 0);
 /// ```
 #[macro_export]
 macro_rules! views {

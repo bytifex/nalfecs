@@ -70,12 +70,12 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
 
     /// The component at `position`, or `None` if the slice is shorter than that.
     ///
-    /// `source` is the object container the slice comes from.
+    /// `source` is where the slice comes from.
     #[doc(hidden)]
     fn at<'v>(
         slice: Self::Slice<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>>;
 
     /// What [`Iter`](Self::Iter) yields for one object.
@@ -90,14 +90,14 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     #[doc(hidden)]
     fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v>;
 
-    /// `component` is what the iterator of `slice` yielded at `position`. `source` is the
-    /// object container the slice comes from.
+    /// `component` is what the iterator of `slice` yielded at `position`. `source` is
+    /// where the slice comes from.
     #[doc(hidden)]
     fn component_ref<'v>(
         component: Self::Component<'v>,
         slice: Self::Slice<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Self::Ref<'v>;
 
     /// `component_container` is the component container of the component, if there is one.
@@ -138,7 +138,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
     fn at<'v>(
         slice: Self::Slice<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Option<Self::Ref<'v>> {
         slice.at(position, source)
     }
@@ -156,7 +156,7 @@ impl<C: 'static> ComponentListItem for Required<C> {
         component: Self::Component<'v>,
         slice: Self::Slice<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Self::Ref<'v> {
         slice.component_ref(component, position, source)
     }
@@ -209,20 +209,20 @@ impl<'v, C: 'static> ComponentSlice<'v, C> {
         })
     }
 
-    /// The component at `position`. `source` is the object container the slice comes from.
+    /// The component at `position`. `source` is where the slice comes from.
     #[inline]
-    fn at(self, position: usize, source: &'v ComponentSource<'v>) -> Option<ComponentRef<'v, C>> {
+    fn at(self, position: usize, source: ComponentSource<'v>) -> Option<ComponentRef<'v, C>> {
         Some(self.component_ref(self.components.get(position)?, position, source))
     }
 
-    /// `component` is the component at `position`. `source` is the object container the slice
-    /// comes from.
+    /// `component` is the component at `position`. `source` is where the slice comes
+    /// from.
     #[inline]
     fn component_ref(
         self,
         component: &'v C,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> ComponentRef<'v, C> {
         ComponentRef::new(
             component,
@@ -310,12 +310,12 @@ pub trait ComponentList: sealed::Sealed + 'static {
 
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
     ///
-    /// `source` is the object container the slices come from.
+    /// `source` is where the slices come from.
     #[doc(hidden)]
     fn refs<'v>(
         slices: Self::Slices<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>>;
 
     /// What [`Iter`](Self::Iter) yields for one object: nested like the list, with the
@@ -339,13 +339,13 @@ pub trait ComponentList: sealed::Sealed + 'static {
     ) -> Self::Iter<'v>;
 
     /// The position and the index of the object that the iterator of `slices` yielded
-    /// `components` for, and its components. `source` is the object container the slices
-    /// come from.
+    /// `components` for, and its components. `source` is where the slices come
+    /// from.
     #[doc(hidden)]
     fn refs_of<'v>(
         components: Self::Components<'v>,
         slices: Self::Slices<'v>,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>);
 
     /// Like [`slices`](Self::slices), for writing, and without the ids.
@@ -387,7 +387,7 @@ impl ComponentList for () {
     fn refs<'v>(
         _slices: Self::Slices<'v>,
         _position: usize,
-        _source: &'v ComponentSource<'v>,
+        _source: ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>> {
         Some(())
     }
@@ -412,7 +412,7 @@ impl ComponentList for () {
     fn refs_of<'v>(
         (position, index): Self::Components<'v>,
         _slices: Self::Slices<'v>,
-        _source: &'v ComponentSource<'v>,
+        _source: ComponentSource<'v>,
     ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>) {
         (position, index, ())
     }
@@ -462,7 +462,7 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     fn refs<'v>(
         (head, tail): Self::Slices<'v>,
         position: usize,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> Option<Self::Refs<'v>> {
         Some((
             Head::at(head, position, source)?,
@@ -485,7 +485,7 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     fn refs_of<'v>(
         (head_component, tail_components): Self::Components<'v>,
         (head, tail): Self::Slices<'v>,
-        source: &'v ComponentSource<'v>,
+        source: ComponentSource<'v>,
     ) -> (usize, &'v ObjectIndexInObjectContainer, Self::Refs<'v>) {
         let (position, index, tail_refs) = Tail::refs_of(tail_components, tail, source);
 
