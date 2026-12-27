@@ -90,6 +90,11 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     #[doc(hidden)]
     fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v>;
 
+    /// Like [`iter`](Self::iter), for the positions from `start` up to `end` that the slice
+    /// has.
+    #[doc(hidden)]
+    fn iter_range<'v>(slice: Self::Slice<'v>, start: usize, end: usize) -> Self::Iter<'v>;
+
     /// `component` is what the iterator of `slice` yielded at `position`. `source` is
     /// where the slice comes from.
     #[doc(hidden)]
@@ -157,6 +162,13 @@ impl<C: 'static> ComponentListItem for Required<C> {
     #[inline]
     fn iter<'v>(slice: Self::Slice<'v>) -> Self::Iter<'v> {
         slice.components.iter()
+    }
+
+    #[inline]
+    fn iter_range<'v>(slice: Self::Slice<'v>, start: usize, end: usize) -> Self::Iter<'v> {
+        let end = end.min(slice.components.len());
+
+        slice.components.get(start..end).unwrap_or(&[]).iter()
     }
 
     #[inline]
@@ -378,6 +390,16 @@ pub trait ComponentList: sealed::Sealed + 'static {
         indices: &'v [ObjectIndexInObjectContainer],
     ) -> Self::Iter<'v>;
 
+    /// Like [`iter`](Self::iter), for the objects at the positions from `start` up to `end`.
+    /// The positions that it yields are still those among all objects.
+    #[doc(hidden)]
+    fn iter_range<'v>(
+        slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        start: usize,
+        end: usize,
+    ) -> Self::Iter<'v>;
+
     /// The position and the index of the object that the iterator of `slices` yielded
     /// `components` for, and its components. `source` is where the slices come
     /// from.
@@ -453,6 +475,24 @@ impl ComponentList for () {
         indices: &'v [ObjectIndexInObjectContainer],
     ) -> Self::Iter<'v> {
         indices.iter().enumerate()
+    }
+
+    #[inline]
+    fn iter_range<'v>(
+        _slices: Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        start: usize,
+        end: usize,
+    ) -> Self::Iter<'v> {
+        let mut objects = indices[..end.min(indices.len())].iter().enumerate();
+        // Skipped here and not sliced away, so that the positions count from the first
+        // object. The entries of the list start at `start` of their slices instead: skipping
+        // on their `zip` would give it an offset, with the cost described above.
+        if let Some(last_skipped) = start.checked_sub(1) {
+            objects.nth(last_skipped);
+        }
+
+        objects
     }
 
     #[inline]
@@ -533,6 +573,16 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
         indices: &'v [ObjectIndexInObjectContainer],
     ) -> Self::Iter<'v> {
         Head::iter(head).zip(Tail::iter(tail, indices))
+    }
+
+    #[inline]
+    fn iter_range<'v>(
+        (head, tail): Self::Slices<'v>,
+        indices: &'v [ObjectIndexInObjectContainer],
+        start: usize,
+        end: usize,
+    ) -> Self::Iter<'v> {
+        Head::iter_range(head, start, end).zip(Tail::iter_range(tail, indices, start, end))
     }
 
     #[inline]

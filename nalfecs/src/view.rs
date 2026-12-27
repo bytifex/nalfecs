@@ -2,6 +2,7 @@ use std::{iter::Sum, marker::PhantomData};
 
 use crate::{
     ComponentList, ObjectIndex, ObjectIndexInObjectContainer,
+    chunks::{Chunk, Chunks},
     component_ref::ComponentSource,
     session::SessionCore,
     view_descriptor::ViewDescriptorPart,
@@ -434,6 +435,61 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
             object_type: *self,
             objects: L::iter(self.slices, self.indices),
         }
+    }
+
+    /// Iterates over the objects at the positions from `start` up to `end`, with their
+    /// components. Positions that no object is at are left out.
+    pub(crate) fn iter_range(&self, start: usize, end: usize) -> ViewObjectTypeIter<'v, L> {
+        ViewObjectTypeIter {
+            object_type: *self,
+            objects: L::iter_range(self.slices, self.indices, start, end),
+        }
+    }
+
+    /// Splits the objects into at most `chunks` chunks of about the same size, and into one
+    /// if `chunks` is 0. No chunk is empty, so fewer objects than `chunks` give a chunk each.
+    ///
+    /// Each chunk can go to another thread, which reads its objects while the session
+    /// lasts. To write the components of every object on several threads, see
+    /// [`Container::bulk_update_split`](crate::Container::bulk_update_split): updates that
+    /// are queued through a chunk all go through the session's one guard.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard, component_types, components};
+    /// # pub struct Health(pub u64);
+    /// # #[nalfecs::object]
+    /// # pub struct Monster { health: Health }
+    /// # let container = Container::builder().with_container_of::<Monster>().build();
+    /// # let mut guard = TaskGuard::new();
+    /// # let monsters = (0..100).map(|health| Monster { health: Health(health) });
+    /// # container.try_add_many(&mut guard, monsters, |_index| {})?;
+    /// # let descriptor = container.view_descriptor(component_types!(Health));
+    /// # let session = container.enter(&mut guard, &descriptor);
+    /// let view = session.views();
+    /// let total: u64 = std::thread::scope(|scope| {
+    ///     let workers: Vec<_> = view
+    ///         .object_types()
+    ///         .flat_map(|object_type| object_type.chunks(4))
+    ///         .map(|chunk| {
+    ///             scope.spawn(move || {
+    ///                 chunk
+    ///                     .iter()
+    ///                     .map(|(_index, components!(health))| health.0)
+    ///                     .sum::<u64>()
+    ///             })
+    ///         })
+    ///         .collect();
+    ///
+    ///     workers
+    ///         .into_iter()
+    ///         .map(|worker| worker.join().expect("no worker panics"))
+    ///         .sum()
+    /// });
+    /// assert_eq!(total, 4950);
+    /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
+    /// ```
+    pub fn chunks(&self, chunks: usize) -> Chunks<'v, L> {
+        Chunk::new(*self, 0, self.len()).chunks(chunks)
     }
 }
 
