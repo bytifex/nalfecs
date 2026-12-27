@@ -33,7 +33,7 @@ fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex>) {
     let rocks = (0..count)
         .map(|seed| {
             container
-                .try_add(
+                .add(
                     &mut guard,
                     Rock {
                         position: Position(seed),
@@ -225,10 +225,10 @@ fn sessions_that_list_object_types_in_different_orders_finish_while_writers_run(
     for seed in 0..10 {
         let (position, size) = (Position(seed), Size);
         container
-            .try_add(&mut guard, Rock { position })
+            .add(&mut guard, Rock { position })
             .expect("the container stores rocks");
         container
-            .try_add(&mut guard, Cloud { size })
+            .add(&mut guard, Cloud { size })
             .expect("the container stores clouds");
     }
 
@@ -271,11 +271,9 @@ fn sessions_that_list_object_types_in_different_orders_finish_while_writers_run(
             for seed in 0..ROUNDS as i32 {
                 let (position, size) = (Position(seed), Size);
                 let added = match writer {
-                    0 => container.try_add(&mut guard, Rock { position }).is_ok(),
-                    1 => container
-                        .try_add(&mut guard, Tree { position, size })
-                        .is_ok(),
-                    _ => container.try_add(&mut guard, Cloud { size }).is_ok(),
+                    0 => container.add(&mut guard, Rock { position }).is_ok(),
+                    1 => container.add(&mut guard, Tree { position, size }).is_ok(),
+                    _ => container.add(&mut guard, Cloud { size }).is_ok(),
                 };
                 assert!(added, "the container stores the object type");
                 container.apply_pending(&mut guard);

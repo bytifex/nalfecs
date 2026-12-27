@@ -13,9 +13,9 @@ fn main() {
     let mut guard = nalfecs::TaskGuard::new();
 
     let session = container.enter(&mut guard, &descriptor);
-    // It would wait for the session to end, forever. `Session::try_add_later` is the call to
+    // It would wait for the session to end, forever. `Session::add_later` is the call to
     // use here.
-    let _ = container.try_add(
+    let _ = container.add(
         &mut guard,
         Rock {
             position: Position(1),

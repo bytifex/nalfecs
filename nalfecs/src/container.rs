@@ -128,7 +128,7 @@ impl Container {
     ///
     /// It locks every object type that a descriptor covers for reading, each of them once. It
     /// waits for an object type that a thread is writing, or is waiting to write in
-    /// [`try_add`](Self::try_add) or [`apply_pending`](Self::apply_pending): sessions don't
+    /// [`add`](Self::add) or [`apply_pending`](Self::apply_pending): sessions don't
     /// keep writers out forever.
     ///
     /// # Panics
@@ -185,21 +185,21 @@ impl Container {
     ///
     /// It takes `guard` by `&mut`, so that the guard can't have a session: it would wait
     /// forever for a session that reads the object's type. In a session, use
-    /// [`Session::try_add_later`].
+    /// [`Session::add_later`].
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
     ///
     /// # Panics
     ///
     /// If the current thread is applying queued operations; use
-    /// [`try_add_later`](Self::try_add_later) there.
+    /// [`add_later`](Self::add_later) there.
     #[track_caller]
-    pub fn try_add<T: Object>(
+    pub fn add<T: Object>(
         &self,
         _guard: &mut TaskGuard,
         object: T,
     ) -> Result<ObjectIndex, UnknownObjectType<T>> {
-        apply_scope::assert_not_applying("`try_add` can't be called", "use `try_add_later` there");
+        apply_scope::assert_not_applying("`add` can't be called", "use `add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
         else {
@@ -222,13 +222,13 @@ impl Container {
 
     /// Stores every object of `objects`, and calls `added` with the index of each one right
     /// after it is stored. It locks the object type once for all of them, which makes it
-    /// faster than a [`try_add`](Self::try_add) per object.
+    /// faster than an [`add`](Self::add) per object.
     ///
-    /// Like `try_add`, it waits until no session reads the object type, and takes `guard` by
+    /// Like `add`, it waits until no session reads the object type, and takes `guard` by
     /// `&mut` so that the guard can't have one.
     ///
     /// `objects` and `added` run while the object type is locked for writing, so entering a
-    /// session in them panics, and so does `try_add`.
+    /// session in them panics, and so does `add`.
     ///
     /// It fails if the container wasn't built to store objects of type `T`. Nothing is
     /// stored then, and `objects` is dropped as it was given.
@@ -243,7 +243,7 @@ impl Container {
     /// let bullets = (0..100).map(|x| Bullet { position: Position(x as f32) });
     ///
     /// let mut indices = Vec::new();
-    /// container.try_add_many(&mut guard, bullets, |index| indices.push(index))?;
+    /// container.add_many(&mut guard, bullets, |index| indices.push(index))?;
     /// assert_eq!(indices.len(), 100);
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```
@@ -251,18 +251,15 @@ impl Container {
     /// # Panics
     ///
     /// If the current thread is applying queued operations; use
-    /// [`try_add_later`](Self::try_add_later) there.
+    /// [`add_later`](Self::add_later) there.
     #[track_caller]
-    pub fn try_add_many<T: Object>(
+    pub fn add_many<T: Object>(
         &self,
         _guard: &mut TaskGuard,
         objects: impl IntoIterator<Item = T>,
         mut added: impl FnMut(ObjectIndex),
     ) -> Result<(), ObjectTypeNotStored> {
-        apply_scope::assert_not_applying(
-            "`try_add_many` can't be called",
-            "use `try_add_later` there",
-        );
+        apply_scope::assert_not_applying("`add_many` can't be called", "use `add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
         else {
@@ -298,7 +295,7 @@ impl Container {
     /// `guard` is the caller's; see [`remove_later`](Self::remove_later) for what it is for.
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
-    pub fn try_add_later<T: Object + Send>(
+    pub fn add_later<T: Object + Send>(
         &self,
         guard: &TaskGuard,
         object: T,
@@ -413,7 +410,7 @@ impl Container {
     /// The container starts no thread itself.
     ///
     /// The update happens during the call and is not queued, and what is queued is not
-    /// applied first. Like [`try_add`](Self::try_add), it waits until no session reads an
+    /// applied first. Like [`add`](Self::add), it waits until no session reads an
     /// object type, and takes `guard` by `&mut` so that the guard can't have one. The object
     /// types are locked for writing one after the other, each for its call of `run`.
     ///
@@ -429,7 +426,7 @@ impl Container {
     /// # let container = Container::builder().with_container_of::<Monster>().build();
     /// # let mut guard = TaskGuard::new();
     /// # let monsters = (0..100).map(|health| Monster { health: Health(health) });
-    /// # container.try_add_many(&mut guard, monsters, |_index| {})?;
+    /// # container.add_many(&mut guard, monsters, |_index| {})?;
     /// let descriptor = container.view_descriptor(component_types!(Health));
     ///
     /// container.bulk_update_split(&mut guard, &descriptor, |monsters| {

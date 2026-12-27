@@ -42,7 +42,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .try_add(&mut guard, object)
+        .add(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -919,7 +919,7 @@ fn try_enter_holds_no_lock_when_it_fails() {
             let container = container.clone();
             move || {
                 let mut guard = TaskGuard::new();
-                let added = container.try_add(&mut guard, enemy(2)).is_ok();
+                let added = container.add(&mut guard, enemy(2)).is_ok();
                 // The test may have given up waiting.
                 let _ = added_sender.send(added);
             }
@@ -1020,6 +1020,6 @@ fn a_view_can_be_used_and_dropped_on_another_thread() {
 
     // The view's locks are released, and the guard is free again.
     container
-        .try_add(&mut guard, enemy(100))
+        .add(&mut guard, enemy(100))
         .expect("the container stores enemies");
 }

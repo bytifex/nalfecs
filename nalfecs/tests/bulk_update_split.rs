@@ -51,7 +51,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .try_add(&mut guard, object)
+        .add(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -491,7 +491,7 @@ fn entering_a_session_in_a_chunk_on_another_thread_panics() {
 }
 
 #[test]
-#[should_panic(expected = "`try_add` can't be called while this thread applies queued operations")]
+#[should_panic(expected = "`add` can't be called while this thread applies queued operations")]
 fn adding_an_object_where_the_chunks_are_given_panics() {
     let mut guard = TaskGuard::new();
     let container = container();

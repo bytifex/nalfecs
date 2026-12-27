@@ -33,7 +33,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .try_add(&mut guard, object)
+        .add(&mut guard, object)
         .expect("the container stores this object type")
 }
 

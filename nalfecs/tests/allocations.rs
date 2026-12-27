@@ -68,7 +68,7 @@ fn container() -> (Container, Vec<ObjectIndex>) {
     let enemies = (0..100)
         .map(|seed| {
             container
-                .try_add(
+                .add(
                     &mut guard,
                     Rock {
                         position: Position(seed),
@@ -76,7 +76,7 @@ fn container() -> (Container, Vec<ObjectIndex>) {
                 )
                 .expect("the container stores rocks");
             container
-                .try_add(
+                .add(
                     &mut guard,
                     Enemy {
                         position: Position(seed),
@@ -142,7 +142,7 @@ fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
 
         for seed in 0..100 {
             let enemy = container
-                .try_add(
+                .add(
                     &mut guard,
                     Enemy {
                         position: Position(seed),

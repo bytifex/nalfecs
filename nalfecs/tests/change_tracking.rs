@@ -29,7 +29,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .try_add(&mut guard, object)
+        .add(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -101,7 +101,7 @@ fn a_new_object_counts_as_changed_once() {
 
     let second = add(&container, enemy(2));
     container
-        .try_add_later(&guard, enemy(3))
+        .add_later(&guard, enemy(3))
         .expect("the container stores enemies");
     container.apply_pending(&mut guard);
 
@@ -373,7 +373,7 @@ fn a_new_object_is_added_until_the_next_view() {
 
     // An object that is queued is added when the queue is applied.
     container
-        .try_add_later(&guard, enemy(2))
+        .add_later(&guard, enemy(2))
         .expect("the container stores enemies");
     container.apply_pending(&mut guard);
 

@@ -28,7 +28,7 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         .build();
 
     let enemy = container
-        .try_add(
+        .add(
             &mut guard,
             Enemy {
                 position: Position(1),
@@ -37,7 +37,7 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         )
         .expect("the container stores enemies");
     let rock = container
-        .try_add(
+        .add(
             &mut guard,
             Rock {
                 position: Position(2),
@@ -60,7 +60,7 @@ fn a_built_container_stores_no_other_object_type() {
     let container = Container::builder().with_container_of::<Rock>().build();
 
     let not_added = container
-        .try_add(
+        .add(
             &mut guard,
             Enemy {
                 position: Position(1),
@@ -78,7 +78,7 @@ fn a_container_can_be_built_without_object_types() {
 
     assert!(
         container
-            .try_add(
+            .add(
                 &mut guard,
                 Rock {
                     position: Position(1)

@@ -268,13 +268,13 @@ impl World {
         }
     }
 
-    fn try_add(&mut self) {
+    fn add(&mut self) {
         let (id, mut object) = self.new_object();
         object.index = Some(self.add_with(id, &object, &AddNow));
         self.model.add(id, object);
     }
 
-    fn try_add_later(&mut self) {
+    fn add_later(&mut self) {
         let (id, object) = self.new_object();
         self.add_with(id, &object, &AddLater);
         self.model.queued.push(ModelOperation::Add(id, object));
@@ -510,8 +510,8 @@ impl World {
 
     fn step(&mut self) {
         match self.rng.random_range(0..100) {
-            0..20 => self.try_add(),
-            20..35 => self.try_add_later(),
+            0..20 => self.add(),
+            20..35 => self.add_later(),
             35..50 => self.remove_later(),
             50..62 => self.update_later(),
             62..72 => self.bulk_update_later(),
@@ -542,7 +542,7 @@ impl AddToContainer<ObjectIndex> for AddNow {
         object: T,
     ) -> ObjectIndex {
         container
-            .try_add(guard, object)
+            .add(guard, object)
             .expect("the container stores this object type")
     }
 }
@@ -557,7 +557,7 @@ impl AddToContainer<()> for AddLater {
         object: T,
     ) {
         container
-            .try_add_later(guard, object)
+            .add_later(guard, object)
             .expect("the container stores this object type");
     }
 }

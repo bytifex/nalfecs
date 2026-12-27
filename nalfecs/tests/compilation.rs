@@ -55,7 +55,7 @@ fn field_names_used_by_generated_code() {
     let container = Container::builder().with_container_of::<Named>().build();
     let indices = [1, 2, 3].map(|seed| {
         container
-            .try_add(&mut guard, named(seed))
+            .add(&mut guard, named(seed))
             .expect("the container stores this object type")
     });
     let descriptor =
@@ -142,7 +142,7 @@ async fn parallel_add_update_remove() {
                 for item_id in 0..ITEMS_PER_TASK {
                     let add_box = |guard: &mut TaskGuard| {
                         container
-                            .try_add(
+                            .add(
                                 guard,
                                 RigidBox {
                                     label: format!("rigid_box_{task_id}_{item_id}"),
@@ -154,7 +154,7 @@ async fn parallel_add_update_remove() {
                     };
                     let add_sphere = |guard: &mut TaskGuard| {
                         container
-                            .try_add(
+                            .add(
                                 guard,
                                 RigidSphere {
                                     appearance: component::Appearance(String::new()),

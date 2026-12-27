@@ -85,7 +85,7 @@ fn bodies() -> (Container, Vec<ObjectIndex>) {
     let indices = (0..OBJECTS)
         .map(|id| {
             container
-                .try_add(&mut guard, body(id))
+                .add(&mut guard, body(id))
                 .expect("bodies are stored")
         })
         .collect();
@@ -99,10 +99,10 @@ fn bodies_and_markers() -> Container {
     let container = new_container();
     for id in 0..OBJECTS / 2 {
         container
-            .try_add(&mut guard, body(id))
+            .add(&mut guard, body(id))
             .expect("bodies are stored");
         container
-            .try_add(&mut guard, marker(id))
+            .add(&mut guard, marker(id))
             .expect("markers are stored");
     }
 
@@ -125,7 +125,7 @@ fn wides() -> Container {
             c7: C7(id),
         };
         container
-            .try_add(&mut guard, wide)
+            .add(&mut guard, wide)
             .expect("wide objects are stored");
     }
 
@@ -500,20 +500,20 @@ fn write(benchmarks: &Benchmarks) {
 
 fn add_and_remove(benchmarks: &Benchmarks) {
     let mut guard = TaskGuard::new();
-    benchmarks.bench("add: try_add", OBJECTS, || {
+    benchmarks.bench("add: add", OBJECTS, || {
         let container = new_container();
         timed(|| {
             for id in 0..OBJECTS {
-                black_box(container.try_add(&mut guard, body(id)).is_ok());
+                black_box(container.add(&mut guard, body(id)).is_ok());
             }
         })
     });
 
-    benchmarks.bench("add: try_add_later + apply", OBJECTS, || {
+    benchmarks.bench("add: add_later + apply", OBJECTS, || {
         let container = new_container();
         timed(|| {
             for id in 0..OBJECTS {
-                black_box(container.try_add_later(&guard, body(id)).is_ok());
+                black_box(container.add_later(&guard, body(id)).is_ok());
             }
             container.apply_pending(&mut guard);
         })

@@ -20,7 +20,7 @@ use crate::{
 ///   the container, in the order they were queued, and the queue is applied as far as that
 ///   needs no waiting.
 ///
-/// A [`Container::try_add`] or [`Container::apply_pending`] of another task waits for the
+/// A [`Container::add`] or [`Container::apply_pending`] of another task waits for the
 /// sessions that read the object types it writes, so a session should end when its reading
 /// does.
 ///
@@ -36,7 +36,7 @@ use crate::{
 /// # pub struct Ship { position: Position, health: Health }
 /// # let container = Container::builder().with_container_of::<Ship>().build();
 /// # let mut guard = TaskGuard::new();
-/// # container.try_add(&mut guard, Ship { position: Position(1.0), health: Health(0) }).unwrap();
+/// # container.add(&mut guard, Ship { position: Position(1.0), health: Health(0) }).unwrap();
 /// let position_descriptor = container.view_descriptor(component_types!(Position));
 /// let health_descriptor = container.view_descriptor(component_types!(Health));
 ///
@@ -145,10 +145,10 @@ impl<'a, D: ViewDescriptors> Session<'a, D> {
 }
 
 impl<D> Session<'_, D> {
-    /// Queues `object` to be stored, like [`Container::try_add_later`].
+    /// Queues `object` to be stored, like [`Container::add_later`].
     ///
     /// It fails if the container wasn't built to store objects of type `T`.
-    pub fn try_add_later<T: Object + Send>(&self, object: T) -> Result<(), UnknownObjectType<T>> {
+    pub fn add_later<T: Object + Send>(&self, object: T) -> Result<(), UnknownObjectType<T>> {
         let operation = self.core.container.add_object(object)?;
         self.core
             .guard

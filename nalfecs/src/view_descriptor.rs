@@ -66,8 +66,8 @@ impl<L: ComponentList> ViewDescriptor<L> {
     /// #     .with_container_of::<Rock>()
     /// #     .build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.try_add(&mut guard, Ship { position: Position(1.0) }).unwrap();
-    /// # container.try_add(&mut guard, Rock { position: Position(2.0) }).unwrap();
+    /// # container.add(&mut guard, Ship { position: Position(1.0) }).unwrap();
+    /// # container.add(&mut guard, Rock { position: Position(2.0) }).unwrap();
     /// let positions = container.view_descriptor(component_types!(Position));
     ///
     /// let session = container.enter(&mut guard, positions.on::<Ship>()?);

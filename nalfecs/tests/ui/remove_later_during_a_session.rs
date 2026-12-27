@@ -13,7 +13,7 @@ fn main() {
     let mut guard = nalfecs::TaskGuard::new();
 
     let rock = container
-        .try_add(
+        .add(
             &mut guard,
             Rock {
                 position: Position(1),
