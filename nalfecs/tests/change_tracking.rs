@@ -29,7 +29,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -51,7 +51,7 @@ where
     for<'v> L::Refs<'v>: HealthFirst<'v>,
 {
     let mut guard = TaskGuard::new();
-    let session = container.enter(&mut guard, descriptor);
+    let session = container.enter_blocking(&mut guard, descriptor);
     let view = session.views();
 
     indices
@@ -103,9 +103,9 @@ fn a_new_object_counts_as_changed_once() {
     container
         .add_later(&guard, enemy(3))
         .expect("the container stores enemies");
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
-    let session = container.enter(&mut guard, &healths);
+    let session = container.enter_blocking(&mut guard, &healths);
     let view = session.views();
     let mut changes = Vec::new();
     view.for_each(|index, components!(health)| {
@@ -130,7 +130,7 @@ fn an_update_marks_only_its_component_as_changed() {
     health_changes(&container, &healths, &enemies);
 
     {
-        let session = container.enter(&mut guard, &healths);
+        let session = container.enter_blocking(&mut guard, &healths);
         let view = session.views();
         let components!(health) = view.get(enemies[1]).expect("the enemy exists");
         health.update_later(|health| health.0 += 1);
@@ -166,7 +166,7 @@ fn a_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
             _ => health.0 += 1,
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         health_changes(&container, &healths, &enemies),
@@ -182,7 +182,7 @@ fn a_split_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
     let healths = container.view_descriptor(component_types!(Health));
     health_changes(&container, &healths, &enemies);
 
-    container.bulk_update_split(&mut guard, &healths, |enemies| {
+    container.bulk_update_split_blocking(&mut guard, &healths, |enemies| {
         for chunk in enemies.chunks(2) {
             chunk.for_each(|_index, components!(mut health)| {
                 match health.0 {
@@ -226,7 +226,7 @@ fn a_component_that_is_not_tracked_says_so() {
 
     // A position is tracked in no object type.
     let positions = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &positions);
+    let session = container.enter_blocking(&mut guard, &positions);
     let view = session.views();
     let components!(position) = view.get(enemy).expect("the enemy exists");
     assert_eq!(position.change(), Change::Untracked);
@@ -239,7 +239,7 @@ fn possibly_changed_filters_the_objects_to_handle() {
     let enemies = [1, 2, 3].map(|health| add(&container, enemy(health)));
     let dog = add(&container, Dog { health: Health(4) });
     let descriptor = container.view_descriptor(component_types!(Health));
-    container.enter(&mut guard, &descriptor).views();
+    container.enter_blocking(&mut guard, &descriptor).views();
 
     container.bulk_update_later(&guard, &descriptor, |_index, components!(mut health)| {
         if health.0 == 2 {
@@ -247,7 +247,7 @@ fn possibly_changed_filters_the_objects_to_handle() {
         }
     });
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let mut to_handle = Vec::new();
     view.for_each(|index, components!(health)| {
@@ -287,7 +287,7 @@ fn each_descriptor_remembers_its_own_last_view() {
     container.bulk_update_later(&guard, &first, |_index, components!(mut health)| {
         health.0 += 1
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         health_changes(&container, &first, &[enemy]),
@@ -316,7 +316,7 @@ fn the_record_of_a_change_follows_its_object() {
     health_changes(&container, &healths, &enemies);
 
     {
-        let session = container.enter(&mut guard, &healths);
+        let session = container.enter_blocking(&mut guard, &healths);
         let view = session.views();
         let components!(health) = view.get(enemies[2]).expect("the enemy exists");
         health.update_later(|health| health.0 += 1);
@@ -342,7 +342,7 @@ where
     for<'v> L::Refs<'v>: HealthFirst<'v>,
 {
     let mut guard = TaskGuard::new();
-    let session = container.enter(&mut guard, descriptor);
+    let session = container.enter_blocking(&mut guard, descriptor);
     let view = session.views();
 
     indices
@@ -375,9 +375,9 @@ fn a_new_object_is_added_until_the_next_view() {
     container
         .add_later(&guard, enemy(2))
         .expect("the container stores enemies");
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
-    let session = container.enter(&mut guard, &healths);
+    let session = container.enter_blocking(&mut guard, &healths);
     let mut added = Vec::new();
     session.views().for_each(|index, components!(health)| {
         added.push((index == first, health.is_added()));
@@ -394,7 +394,7 @@ fn an_object_that_changed_is_not_added() {
     additions(&container, &healths, &[enemy]);
 
     {
-        let session = container.enter(&mut guard, &healths);
+        let session = container.enter_blocking(&mut guard, &healths);
         let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
         health.update_later(|health| health.0 += 1);
@@ -414,7 +414,7 @@ fn a_component_that_is_not_tracked_knows_whether_its_object_was_added() {
     let enemy = add(&container, enemy(1));
 
     for expected in [Some(true), Some(false)] {
-        let session = container.enter(&mut guard, &positions);
+        let session = container.enter_blocking(&mut guard, &positions);
         let view = session.views();
         let components!(position) = view.get(enemy).expect("the enemy exists");
 
@@ -461,7 +461,7 @@ fn the_record_of_an_addition_follows_its_object() {
 
     // Removing the first enemy moves the last one, the new one, into its place.
     container.remove_later(&guard, old[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         additions(&container, &healths, &[old[1], new]),
@@ -491,7 +491,7 @@ fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
 
     {
         let healths = healths.on::<Enemy>().expect("the container stores enemies");
-        let session = container.enter(&mut guard, healths);
+        let session = container.enter_blocking(&mut guard, healths);
         let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
         assert_eq!(health.change(), Change::Changed);
@@ -538,7 +538,7 @@ fn a_session_that_could_not_be_entered_is_not_a_visit() {
                         }
                     },
                 );
-                container.apply_pending(&mut guard);
+                container.apply_pending_blocking(&mut guard);
             }
         });
         writing

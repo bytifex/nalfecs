@@ -1,7 +1,7 @@
 //! Random sequences of operations, checked against a simple model of what a container holds.
 //!
 //! Everything runs on one thread with one guard, where queued operations are applied at known
-//! moments: when a session starts or ends, and in `apply_pending`.
+//! moments: when a session starts or ends, and in `apply_pending_blocking`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -310,7 +310,7 @@ impl World {
         self.model.apply_queued();
         let descriptor = self.container.view_descriptor(component_types!(Id, Health));
 
-        let session = self.container.enter(&mut self.guard, &descriptor);
+        let session = self.container.enter_blocking(&mut self.guard, &descriptor);
         session.views().for_each(|index, components!(id, health)| {
             if self.rng.random_bool(0.3) {
                 let delta = self.rng.random_range(-5..=5);
@@ -377,8 +377,8 @@ impl World {
         self.model.queued.push(ModelOperation::Bulk(rule));
     }
 
-    fn apply_pending(&mut self) {
-        self.container.apply_pending(&mut self.guard);
+    fn apply_pending_blocking(&mut self) {
+        self.container.apply_pending_blocking(&mut self.guard);
         self.model.apply_queued();
     }
 
@@ -396,7 +396,7 @@ impl World {
                 .view_descriptor(component_types!(Id, Health, Option<Color>));
         let dogs_descriptor = self.container.view_descriptor(component_types!(Id, Health));
         let ids_descriptor = self.container.view_descriptor(component_types!(Id));
-        let session = self.container.enter(
+        let session = self.container.enter_blocking(
             &mut self.guard,
             view_descriptors!(
                 enemies_descriptor
@@ -491,7 +491,7 @@ impl World {
         self.model.apply_queued();
 
         self.container
-            .enter(&mut self.guard, &self.tracked_healths)
+            .enter_blocking(&mut self.guard, &self.tracked_healths)
             .views()
             .for_each(|_index, components!(id, health)| {
                 let object = &self.model.objects[&id.0];
@@ -515,7 +515,7 @@ impl World {
             35..50 => self.remove_later(),
             50..62 => self.update_later(),
             62..72 => self.bulk_update_later(),
-            72..80 => self.apply_pending(),
+            72..80 => self.apply_pending_blocking(),
             80..92 => self.check_objects(),
             _ => self.check_changes(),
         }
@@ -542,7 +542,7 @@ impl AddToContainer<ObjectIndex> for AddNow {
         object: T,
     ) -> ObjectIndex {
         container
-            .add(guard, object)
+            .add_blocking(guard, object)
             .expect("the container stores this object type")
     }
 }
@@ -570,7 +570,7 @@ fn random_operations_match_the_model() {
             world.step();
         }
 
-        world.apply_pending();
+        world.apply_pending_blocking();
         world.check_objects();
         world.check_changes();
     }

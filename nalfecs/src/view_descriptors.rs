@@ -84,7 +84,7 @@ impl<'a> Locking<'a> {
     /// are in the order of their object containers, and no two are about the same one.
     ///
     /// The locks are added to `locked`. If it fails, `locked` has the locks taken until then.
-    // Never inlined: `enter` is inlined into its caller, and this is the large part of it.
+    // Never inlined: `enter_blocking` is inlined into its caller, and this is the large part of it.
     #[inline(never)]
     fn lock_parts<'p>(
         &self,
@@ -343,8 +343,8 @@ mod sealed {
     impl<L> Sealed for ViewDescriptorOn<'_, L> {}
 }
 
-/// A list of view descriptors for [`Container::enter`](crate::Container::enter), of any
-/// length: `view_descriptors!(&bodies, &targets)`.
+/// A list of view descriptors for [`Container::enter_blocking`](crate::Container::enter_blocking),
+/// of any length: `view_descriptors!(&bodies, &targets)`.
 ///
 /// An entry is a reference to a [`ViewDescriptor`], or what [`ViewDescriptor::on`] returns.
 /// The session's views come as a list in the same order, which [`views!`](crate::views) takes
@@ -361,7 +361,7 @@ mod sealed {
 /// let positions = container.view_descriptor(component_types!(Position));
 /// let healths = container.view_descriptor(component_types!(Health));
 ///
-/// let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+/// let session = container.enter_blocking(&mut guard, view_descriptors!(&positions, &healths));
 /// let views!(positions, healths) = session.views();
 /// # assert!(positions.is_empty() && healths.is_empty());
 /// ```
@@ -390,7 +390,7 @@ macro_rules! view_descriptors {
 /// # let mut guard = TaskGuard::new();
 /// # let positions = container.view_descriptor(component_types!(Position));
 /// # let healths = container.view_descriptor(component_types!(Health));
-/// let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+/// let session = container.enter_blocking(&mut guard, view_descriptors!(&positions, &healths));
 /// let views!(positions, healths) = session.views();
 /// let ships = positions.len() + healths.len();
 /// drop(session);

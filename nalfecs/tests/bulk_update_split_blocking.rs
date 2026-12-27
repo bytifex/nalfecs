@@ -51,7 +51,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -79,7 +79,7 @@ fn rock() -> Rock {
 fn healths_and_positions(container: &Container) -> Vec<(ObjectIndex, i32, i32)> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Health, Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut objects = Vec::new();
@@ -96,7 +96,7 @@ fn chunk_lens(container: &Container, chunks: usize) -> Vec<Vec<usize>> {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     let mut lens = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         lens.push(objects.chunks(chunks).map(|chunk| chunk.len()).collect());
     });
     lens
@@ -116,7 +116,7 @@ fn chunks_on_several_threads_write_the_components_of_every_object() {
     add(&container, rock());
 
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         thread::scope(|scope| {
             for chunk in objects.chunks(4) {
                 scope.spawn(move || {
@@ -146,7 +146,7 @@ fn the_chunks_give_each_object_once_with_its_index_in_the_order_of_a_view() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     let mut visited = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         for chunk in objects.chunks(3) {
             chunk.for_each(|index, components!(health)| visited.push((index, health.0)));
         }
@@ -167,7 +167,7 @@ fn the_objects_of_an_object_type_can_be_updated_without_splitting() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     let mut lens = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         lens.push(objects.len());
         objects.for_each(|_index, components!(mut health)| health.0 += 10);
     });
@@ -192,7 +192,7 @@ fn the_number_of_chunks_can_follow_the_number_of_objects() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     let mut lens = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         // At least 3 objects in a chunk.
         let chunks = objects.len() / 3;
         lens.push(
@@ -216,7 +216,7 @@ fn a_chunk_can_be_split_again() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     let mut visited = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         for half in objects.chunks(2) {
             for quarter in half.chunks(2) {
                 let mut healths = Vec::new();
@@ -275,7 +275,7 @@ fn the_chunks_say_how_many_they_are() {
 
     let mut counts = Vec::new();
     for chunks in [2, 9] {
-        container.bulk_update_split(&mut guard, &descriptor, |objects| {
+        container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
             let mut chunks = objects.chunks(chunks);
             counts.push(chunks.len());
             let chunk = chunks.next().expect("there are objects");
@@ -308,7 +308,7 @@ fn a_split_bulk_update_over_no_object_does_nothing() {
     add(&container, rock());
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |_objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {
         panic!("no object has a health");
     });
 }
@@ -322,7 +322,7 @@ fn a_chunk_that_is_not_run_leaves_its_objects_as_they_are() {
         .collect();
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         let first = objects.chunks(2).next().expect("there are objects");
         first.for_each(|_index, components!(mut health)| health.0 += 10);
     });
@@ -348,7 +348,7 @@ fn a_split_bulk_update_does_not_apply_what_is_queued() {
     container.remove_later(&guard, first);
 
     let mut visited = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         for chunk in objects.chunks(1) {
             chunk.for_each(|index, _components| visited.push(index));
         }
@@ -364,13 +364,13 @@ fn a_session_can_be_entered_after_a_split_bulk_update() {
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         for chunk in objects.chunks(1) {
             chunk.for_each(|_index, components!(mut health)| health.0 += 1);
         }
     });
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     assert_eq!(session.views().len(), 1);
 }
 
@@ -382,7 +382,7 @@ fn a_split_bulk_update_that_panics_leaves_the_container_usable() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        container.bulk_update_split(&mut guard, &descriptor, |objects| {
+        container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
             for chunk in objects.chunks(1) {
                 chunk.for_each(|_index, _components| panic!("the update fails"));
             }
@@ -392,7 +392,7 @@ fn a_split_bulk_update_that_panics_leaves_the_container_usable() {
 
     // Neither the lock of the enemies nor the mark of the thread is left behind.
     add(&container, enemy(2));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     assert_eq!(session.views().len(), 2);
 }
 
@@ -405,7 +405,7 @@ fn a_thread_that_ran_a_chunk_can_enter_a_session_afterwards() {
     let healths = container.view_descriptor(component_types!(Health));
 
     let sizes_seen = Mutex::new(Vec::new());
-    container.bulk_update_split(&mut guard, &healths, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &healths, |objects| {
         thread::scope(|scope| {
             for chunk in objects.chunks(1) {
                 scope.spawn(|| {
@@ -414,7 +414,7 @@ fn a_thread_that_ran_a_chunk_can_enter_a_session_afterwards() {
                     // The clouds are not locked: they have no health.
                     let mut guard = TaskGuard::new();
                     let sizes = container.view_descriptor(component_types!(Size));
-                    let session = container.enter(&mut guard, &sizes);
+                    let session = container.enter_blocking(&mut guard, &sizes);
                     session.views().for_each(|_index, components!(size)| {
                         sizes_seen.lock().expect("no thread panicked").push(*size);
                     });
@@ -434,9 +434,9 @@ fn entering_a_session_where_the_chunks_are_given_panics() {
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |_objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {
         let mut guard = TaskGuard::new();
-        container.enter(&mut guard, &descriptor);
+        container.enter_blocking(&mut guard, &descriptor);
     });
 }
 
@@ -448,13 +448,13 @@ fn entering_a_session_after_running_a_chunk_on_the_calling_thread_panics() {
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         for chunk in objects.chunks(1) {
             chunk.for_each(|_index, _components| {});
         }
 
         let mut guard = TaskGuard::new();
-        container.enter(&mut guard, &descriptor);
+        container.enter_blocking(&mut guard, &descriptor);
     });
 }
 
@@ -466,13 +466,13 @@ fn entering_a_session_in_a_chunk_on_another_thread_panics() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     let mut results = Vec::new();
-    container.bulk_update_split(&mut guard, &descriptor, |objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |objects| {
         thread::scope(|scope| {
             for chunk in objects.chunks(1) {
                 let worker = scope.spawn(|| {
                     chunk.for_each(|_index, _components| {
                         let mut guard = TaskGuard::new();
-                        container.enter(&mut guard, &descriptor);
+                        container.enter_blocking(&mut guard, &descriptor);
                     });
                 });
                 results.push(worker.join());
@@ -491,21 +491,23 @@ fn entering_a_session_in_a_chunk_on_another_thread_panics() {
 }
 
 #[test]
-#[should_panic(expected = "`add` can't be called while this thread applies queued operations")]
+#[should_panic(
+    expected = "`add_blocking` can't be called while this thread applies queued operations"
+)]
 fn adding_an_object_where_the_chunks_are_given_panics() {
     let mut guard = TaskGuard::new();
     let container = container();
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |_objects| {
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {
         add(&container, enemy(2));
     });
 }
 
 #[test]
 #[should_panic(
-    expected = "`bulk_update_split` can't be called while this thread applies queued operations"
+    expected = "`bulk_update_split_blocking` can't be called while this thread applies queued operations"
 )]
 fn a_split_bulk_update_in_a_queued_operation_panics() {
     let mut guard = TaskGuard::new();
@@ -517,10 +519,10 @@ fn a_split_bulk_update_in_a_queued_operation_panics() {
         let (container, descriptor) = (container.clone(), descriptor.clone());
         move |_index, _components| {
             let mut guard = TaskGuard::new();
-            container.bulk_update_split(&mut guard, &descriptor, |_objects| {});
+            container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {});
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }
 
 #[test]
@@ -531,7 +533,7 @@ fn a_split_bulk_update_rejects_a_component_type_listed_twice() {
     add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health, Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |_objects| {});
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {});
 }
 
 #[test]
@@ -541,5 +543,5 @@ fn a_split_bulk_update_rejects_a_descriptor_of_another_container() {
     let container = container();
     let descriptor = self::container().view_descriptor(component_types!(Health));
 
-    container.bulk_update_split(&mut guard, &descriptor, |_objects| {});
+    container.bulk_update_split_blocking(&mut guard, &descriptor, |_objects| {});
 }

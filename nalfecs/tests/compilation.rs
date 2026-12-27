@@ -55,14 +55,14 @@ fn field_names_used_by_generated_code() {
     let container = Container::builder().with_container_of::<Named>().build();
     let indices = [1, 2, 3].map(|seed| {
         container
-            .add(&mut guard, named(seed))
+            .add_blocking(&mut guard, named(seed))
             .expect("the container stores this object type")
     });
     let descriptor =
         container.view_descriptor(component_types!(usize, u8, u16, u32, u64, i8, i16, i32));
     let stored = |guard: &mut TaskGuard, index: ObjectIndex| -> Option<Components> {
         container
-            .enter(guard, &descriptor)
+            .enter_blocking(guard, &descriptor)
             .views()
             .get(index)
             .map(|components!(a, b, c, d, e, f, g, h)| (*a, *b, *c, *d, *e, *f, *g, *h))
@@ -142,7 +142,7 @@ async fn parallel_add_update_remove() {
                 for item_id in 0..ITEMS_PER_TASK {
                     let add_box = |guard: &mut TaskGuard| {
                         container
-                            .add(
+                            .add_blocking(
                                 guard,
                                 RigidBox {
                                     label: format!("rigid_box_{task_id}_{item_id}"),
@@ -154,7 +154,7 @@ async fn parallel_add_update_remove() {
                     };
                     let add_sphere = |guard: &mut TaskGuard| {
                         container
-                            .add(
+                            .add_blocking(
                                 guard,
                                 RigidSphere {
                                     appearance: component::Appearance(String::new()),
@@ -195,7 +195,7 @@ async fn parallel_add_update_remove() {
                     marked.fetch_add(1, Ordering::Relaxed);
                 }
             });
-            container.apply_pending(&mut guard);
+            container.apply_pending_blocking(&mut guard);
 
             marked.load(Ordering::Relaxed)
         }
@@ -207,13 +207,14 @@ async fn parallel_add_update_remove() {
             let descriptor = container.view_descriptor(component_types!(component::Appearance));
 
             let mut marked = 0;
-            container.enter(&mut guard, &descriptor).views().for_each(
-                |_index, components!(appearance)| {
+            container
+                .enter_blocking(&mut guard, &descriptor)
+                .views()
+                .for_each(|_index, components!(appearance)| {
                     appearance.update_later(|appearance| appearance.0.push_str(MARKER_TWO));
                     marked += 1;
-                },
-            );
-            container.apply_pending(&mut guard);
+                });
+            container.apply_pending_blocking(&mut guard);
 
             marked
         }
@@ -234,7 +235,7 @@ async fn parallel_add_update_remove() {
     ));
     let mut guard = TaskGuard::new();
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         assert_eq!(view.len(), TOTAL_ITEMS);
         view.for_each(|_index, components!(label, rigid_body, appearance)| {
@@ -264,7 +265,12 @@ async fn parallel_add_update_remove() {
     for remove_task in remove_tasks {
         remove_task.await.expect("a remove task panicked");
     }
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
-    assert!(container.enter(&mut guard, &descriptor).views().is_empty());
+    assert!(
+        container
+            .enter_blocking(&mut guard, &descriptor)
+            .views()
+            .is_empty()
+    );
 }

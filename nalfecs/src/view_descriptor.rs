@@ -66,11 +66,11 @@ impl<L: ComponentList> ViewDescriptor<L> {
     /// #     .with_container_of::<Rock>()
     /// #     .build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Ship { position: Position(1.0) }).unwrap();
-    /// # container.add(&mut guard, Rock { position: Position(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Ship { position: Position(1.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Rock { position: Position(2.0) }).unwrap();
     /// let positions = container.view_descriptor(component_types!(Position));
     ///
-    /// let session = container.enter(&mut guard, positions.on::<Ship>()?);
+    /// let session = container.enter_blocking(&mut guard, positions.on::<Ship>()?);
     /// assert_eq!(session.views().len(), 1);
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```

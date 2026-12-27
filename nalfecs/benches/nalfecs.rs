@@ -85,7 +85,7 @@ fn bodies() -> (Container, Vec<ObjectIndex>) {
     let indices = (0..OBJECTS)
         .map(|id| {
             container
-                .add(&mut guard, body(id))
+                .add_blocking(&mut guard, body(id))
                 .expect("bodies are stored")
         })
         .collect();
@@ -99,10 +99,10 @@ fn bodies_and_markers() -> Container {
     let container = new_container();
     for id in 0..OBJECTS / 2 {
         container
-            .add(&mut guard, body(id))
+            .add_blocking(&mut guard, body(id))
             .expect("bodies are stored");
         container
-            .add(&mut guard, marker(id))
+            .add_blocking(&mut guard, marker(id))
             .expect("markers are stored");
     }
 
@@ -125,7 +125,7 @@ fn wides() -> Container {
             c7: C7(id),
         };
         container
-            .add(&mut guard, wide)
+            .add_blocking(&mut guard, wide)
             .expect("wide objects are stored");
     }
 
@@ -181,7 +181,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
             timed(|| {
                 let mut sum = 0;
                 for object_type in container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .object_types()
                 {
@@ -201,7 +201,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
             timed(|| {
                 let mut sum = 0;
                 container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .for_each(|_index, components!(c0, c1, c2)| sum += c0.0 + c1.0 + c2.0);
                 black_box(sum);
@@ -215,7 +215,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let sum = container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .fold(0, |sum, _index, components!(c0, c1, c2)| {
                         sum + c0.0 + c1.0 + c2.0
@@ -231,7 +231,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let sum: u64 = container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .sum(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0);
                 black_box(sum);
@@ -246,7 +246,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let count = container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .count(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(count);
@@ -260,7 +260,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let any = container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .any(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
                 black_box(any);
@@ -274,7 +274,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         || {
             timed(|| {
                 let all = container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .all(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 != u64::MAX);
                 black_box(all);
@@ -287,7 +287,7 @@ fn iterate(benchmarks: &Benchmarks, objects: &str, container: &Container) {
         OBJECTS,
         || {
             timed(|| {
-                let session = container.enter(&mut guard, &descriptor);
+                let session = container.enter_blocking(&mut guard, &descriptor);
                 let view = session.views();
                 let found =
                     view.find(|_index, components!(c0, c1, c2)| c0.0 + c1.0 + c2.0 == u64::MAX);
@@ -308,12 +308,13 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
         || {
             timed(|| {
                 let mut sum = 0;
-                container.enter(&mut guard, &descriptor).views().for_each(
-                    |index, components!(c0, c1, c2)| {
+                container
+                    .enter_blocking(&mut guard, &descriptor)
+                    .views()
+                    .for_each(|index, components!(c0, c1, c2)| {
                         black_box(index);
                         sum += c0.0 + c1.0 + c2.0;
-                    },
-                );
+                    });
                 black_box(sum);
             })
         },
@@ -326,7 +327,7 @@ fn iterate_with_index(benchmarks: &Benchmarks, container: &Container) {
             timed(|| {
                 let mut sum = 0;
                 for object_type in container
-                    .enter(&mut guard, &descriptor)
+                    .enter_blocking(&mut guard, &descriptor)
                     .views()
                     .object_types()
                 {
@@ -356,7 +357,7 @@ macro_rules! iterate_wide {
                 timed(|| {
                     let mut sum = 0;
                     $container
-                        .enter($guard, &descriptor)
+                        .enter_blocking($guard, &descriptor)
                         .views()
                         .for_each(|index, components!($($component),+)| {
                             black_box(index);
@@ -374,7 +375,7 @@ macro_rules! iterate_wide {
                 timed(|| {
                     let mut sum = 0;
                     $container
-                        .enter($guard, &descriptor)
+                        .enter_blocking($guard, &descriptor)
                         .views()
                         .for_each(|_index, components!($($component),+)| {
                             $(sum += $component.0;)+
@@ -390,7 +391,8 @@ macro_rules! iterate_wide {
             || {
                 timed(|| {
                     let mut sum = 0;
-                    for object_type in $container.enter($guard, &descriptor).views().object_types() {
+                    let session = $container.enter_blocking($guard, &descriptor);
+                    for object_type in session.views().object_types() {
                         for (_index, components!($($component),+)) in object_type.iter() {
                             $(sum += $component.0;)+
                         }
@@ -424,7 +426,7 @@ fn look_up(benchmarks: &Benchmarks) {
         LOOKUPS,
         || {
             timed(|| {
-                let session = container.enter(&mut guard, &descriptor);
+                let session = container.enter_blocking(&mut guard, &descriptor);
                 let view = session.views();
                 let mut sum = 0;
                 for index in &lookups {
@@ -444,8 +446,10 @@ fn look_up(benchmarks: &Benchmarks) {
             timed(|| {
                 let mut sum = 0;
                 for index in &lookups {
-                    if let Some(components!(c0, c1)) =
-                        container.enter(&mut guard, &descriptor).views().get(*index)
+                    if let Some(components!(c0, c1)) = container
+                        .enter_blocking(&mut guard, &descriptor)
+                        .views()
+                        .get(*index)
                     {
                         sum += c0.0 + c1.0;
                     }
@@ -458,7 +462,12 @@ fn look_up(benchmarks: &Benchmarks) {
     benchmarks.bench("take and drop a view of 2 components", LOOKUPS, || {
         timed(|| {
             for _ in 0..LOOKUPS {
-                black_box(container.enter(&mut guard, &descriptor).views().len());
+                black_box(
+                    container
+                        .enter_blocking(&mut guard, &descriptor)
+                        .views()
+                        .len(),
+                );
             }
         })
     });
@@ -477,7 +486,7 @@ fn write(benchmarks: &Benchmarks) {
                 container.bulk_update_later(&guard, &descriptor, |_index, components!(mut c1)| {
                     c1.0 += 1
                 });
-                container.apply_pending(&mut guard);
+                container.apply_pending_blocking(&mut guard);
             })
         },
     );
@@ -487,12 +496,13 @@ fn write(benchmarks: &Benchmarks) {
         OBJECTS,
         || {
             timed(|| {
-                container.enter(&mut guard, &descriptor).views().for_each(
-                    |_index, components!(c1)| {
+                container
+                    .enter_blocking(&mut guard, &descriptor)
+                    .views()
+                    .for_each(|_index, components!(c1)| {
                         c1.update_later(|c1| c1.0 += 1);
-                    },
-                );
-                container.apply_pending(&mut guard);
+                    });
+                container.apply_pending_blocking(&mut guard);
             })
         },
     );
@@ -504,7 +514,7 @@ fn add_and_remove(benchmarks: &Benchmarks) {
         let container = new_container();
         timed(|| {
             for id in 0..OBJECTS {
-                black_box(container.add(&mut guard, body(id)).is_ok());
+                black_box(container.add_blocking(&mut guard, body(id)).is_ok());
             }
         })
     });
@@ -515,7 +525,7 @@ fn add_and_remove(benchmarks: &Benchmarks) {
             for id in 0..OBJECTS {
                 black_box(container.add_later(&guard, body(id)).is_ok());
             }
-            container.apply_pending(&mut guard);
+            container.apply_pending_blocking(&mut guard);
         })
     });
 
@@ -525,7 +535,7 @@ fn add_and_remove(benchmarks: &Benchmarks) {
             for index in &indices {
                 container.remove_later(&guard, *index);
             }
-            container.apply_pending(&mut guard);
+            container.apply_pending_blocking(&mut guard);
         })
     });
 }
@@ -541,7 +551,7 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
     for index in &indices {
         container.remove_later(&guard, *index);
     }
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     for (in_a_session, name) in [
         (false, "queue: remove_later, 4 threads at once"),
@@ -555,7 +565,7 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
             let queueing = {
                 // Held so that no thread applies the queue within its time when its session
                 // ends.
-                let _session = container.enter(&mut guard, &descriptor);
+                let _session = container.enter_blocking(&mut guard, &descriptor);
                 std::thread::scope(|scope| {
                     let threads: Vec<_> = indices
                         .chunks(OBJECTS / THREADS)
@@ -567,7 +577,8 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
                                 barrier.wait();
                                 timed(|| {
                                     if in_a_session {
-                                        let session = container.enter(&mut guard, descriptor);
+                                        let session =
+                                            container.enter_blocking(&mut guard, descriptor);
                                         for index in indices {
                                             session.remove_later(*index);
                                         }
@@ -587,7 +598,7 @@ fn queue_from_threads(benchmarks: &Benchmarks) {
                         .sum::<Duration>()
                 })
             };
-            container.apply_pending(&mut guard);
+            container.apply_pending_blocking(&mut guard);
 
             queueing
         });

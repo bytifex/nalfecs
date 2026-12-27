@@ -43,7 +43,7 @@ fn sizes(container: &Container) -> Vec<i32> {
     let descriptor = container.view_descriptor(component_types!(Size));
     let mut sizes = Vec::new();
     container
-        .enter(&mut guard, &descriptor)
+        .enter_blocking(&mut guard, &descriptor)
         .views()
         .for_each(|_index, components!(size)| sizes.push(size.0));
     sizes.sort_unstable();
@@ -52,19 +52,19 @@ fn sizes(container: &Container) -> Vec<i32> {
 }
 
 #[test]
-fn add_stores_the_object_and_returns_its_index() {
+fn add_blocking_stores_the_object_and_returns_its_index() {
     let mut guard = TaskGuard::new();
     let container = container();
 
     let small = container
-        .add(&mut guard, Asteroid { size: Size(1) })
+        .add_blocking(&mut guard, Asteroid { size: Size(1) })
         .expect("the container stores asteroids");
     let large = container
-        .add(&mut guard, Asteroid { size: Size(9) })
+        .add_blocking(&mut guard, Asteroid { size: Size(9) })
         .expect("the container stores asteroids");
 
     let descriptor = container.view_descriptor(component_types!(Size));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| *size);
     assert_ne!(small, large);
@@ -77,11 +77,11 @@ fn an_added_object_can_be_removed_by_its_index() {
     let mut guard = TaskGuard::new();
     let container = container();
     let asteroid = container
-        .add(&mut guard, Asteroid { size: Size(1) })
+        .add_blocking(&mut guard, Asteroid { size: Size(1) })
         .expect("the container stores asteroids");
 
     container.remove_later(&guard, asteroid);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert!(sizes(&container).is_empty());
 }
@@ -92,7 +92,7 @@ fn both_adds_return_an_object_of_a_type_the_container_does_not_store() {
     let container = container();
 
     let not_added = container
-        .add(
+        .add_blocking(
             &mut guard,
             Ship {
                 position: Position(7),
@@ -130,7 +130,7 @@ fn add_later_stores_the_object_when_the_queue_is_applied() {
     let descriptor = container.view_descriptor(component_types!(Size));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         session
             .add_later(Asteroid { size: Size(1) })
@@ -149,14 +149,14 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
     let container = container();
     for size in [4, 1] {
         container
-            .add(&mut guard, Asteroid { size: Size(size) })
+            .add_blocking(&mut guard, Asteroid { size: Size(size) })
             .expect("the container stores asteroids");
     }
     let descriptor = container.view_descriptor(component_types!(Size));
 
     // Each asteroid gets a copy.
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         session.views().for_each(|_index, components!(size)| {
             session
                 .add_later(Asteroid { size: *size })
@@ -180,7 +180,7 @@ fn objects_can_be_queued_while_iterating_and_in_a_bulk_update() {
             }
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(sizes(&container), [1, 1, 2, 2, 2, 2]);
 }
@@ -199,7 +199,7 @@ fn a_queued_object_is_added_in_queue_order() {
     };
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let _view = session.views();
         record_visits_later(&session);
         session
@@ -213,41 +213,43 @@ fn a_queued_object_is_added_in_queue_order() {
 }
 
 #[test]
-fn add_cannot_be_called_during_a_session_of_the_guard() {
+fn add_blocking_cannot_be_called_during_a_session_of_the_guard() {
     let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/add_during_a_session.rs");
+    tests.compile_fail("tests/ui/add_blocking_during_a_session.rs");
 }
 
 #[test]
-#[should_panic(expected = "`add` can't be called while this thread applies queued operations")]
-fn add_panics_in_a_queued_closure() {
+#[should_panic(
+    expected = "`add_blocking` can't be called while this thread applies queued operations"
+)]
+fn add_blocking_panics_in_a_queued_closure() {
     let mut guard = TaskGuard::new();
     let container = container();
     container
-        .add(&mut guard, Asteroid { size: Size(1) })
+        .add_blocking(&mut guard, Asteroid { size: Size(1) })
         .expect("the container stores asteroids");
     let descriptor = container.view_descriptor(component_types!(Size));
 
     container.bulk_update_later(&guard, &descriptor, {
         let container = container.clone();
         move |_index, components!(_size)| {
-            let _ = container.add(&mut TaskGuard::new(), Asteroid { size: Size(2) });
+            let _ = container.add_blocking(&mut TaskGuard::new(), Asteroid { size: Size(2) });
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }
 
 #[test]
-fn add_many_stores_every_object_and_tells_its_index() {
+fn add_many_blocking_stores_every_object_and_tells_its_index() {
     let mut guard = TaskGuard::new();
     let container = container();
     let first = container
-        .add(&mut guard, Asteroid { size: Size(0) })
+        .add_blocking(&mut guard, Asteroid { size: Size(0) })
         .expect("the container stores asteroids");
 
     let mut indices = Vec::new();
     container
-        .add_many(
+        .add_many_blocking(
             &mut guard,
             (1..=5).map(|size| Asteroid { size: Size(size) }),
             |index| indices.push(index),
@@ -256,7 +258,7 @@ fn add_many_stores_every_object_and_tells_its_index() {
 
     // The indices come in the order of the objects, and each is the index of its object.
     let descriptor = container.view_descriptor(component_types!(Size));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| size.0);
     assert_eq!(
@@ -271,13 +273,13 @@ fn add_many_stores_every_object_and_tells_its_index() {
 }
 
 #[test]
-fn add_many_of_nothing_stores_nothing() {
+fn add_many_blocking_of_nothing_stores_nothing() {
     let mut guard = TaskGuard::new();
     let container = container();
 
     let mut calls = 0;
     container
-        .add_many(&mut guard, Vec::<Asteroid>::new(), |_index| calls += 1)
+        .add_many_blocking(&mut guard, Vec::<Asteroid>::new(), |_index| calls += 1)
         .expect("the container stores asteroids");
 
     assert_eq!(calls, 0);
@@ -285,7 +287,7 @@ fn add_many_of_nothing_stores_nothing() {
 }
 
 #[test]
-fn add_many_fails_for_a_type_the_container_does_not_store() {
+fn add_many_blocking_fails_for_a_type_the_container_does_not_store() {
     let mut guard = TaskGuard::new();
     let container = container();
     let ships = [1, 2].map(|position| Ship {
@@ -294,7 +296,7 @@ fn add_many_fails_for_a_type_the_container_does_not_store() {
 
     let mut calls = 0;
     let error = container
-        .add_many(&mut guard, ships, |_index| calls += 1)
+        .add_many_blocking(&mut guard, ships, |_index| calls += 1)
         .expect_err("the container stores no ships");
 
     assert!(error.object_type().ends_with("Ship"));
@@ -309,7 +311,7 @@ fn objects_can_be_queued_while_many_are_added() {
 
     // For each new asteroid a large one is queued, and stored when the queue is applied.
     container
-        .add_many(
+        .add_many_blocking(
             &mut guard,
             (1..=3).map(|size| Asteroid { size: Size(size) }),
             |_index| {
@@ -320,7 +322,7 @@ fn objects_can_be_queued_while_many_are_added() {
         )
         .expect("the container stores asteroids");
 
-    container.apply_pending(&mut queueing);
+    container.apply_pending_blocking(&mut queueing);
     assert_eq!(sizes(&container), [1, 2, 3, 10, 10, 10]);
 }
 
@@ -330,21 +332,23 @@ fn entering_a_session_while_many_are_added_panics() {
     let mut guard = TaskGuard::new();
     let container = container();
 
-    let _ = container.add_many(&mut guard, [Asteroid { size: Size(1) }], |_index| {
+    let _ = container.add_many_blocking(&mut guard, [Asteroid { size: Size(1) }], |_index| {
         let mut other = TaskGuard::new();
-        let _session = container.enter(&mut other, ());
+        let _session = container.enter_blocking(&mut other, ());
     });
 }
 
 #[test]
-#[should_panic(expected = "`add` can't be called while this thread applies queued operations")]
-fn add_while_many_are_added_panics() {
+#[should_panic(
+    expected = "`add_blocking` can't be called while this thread applies queued operations"
+)]
+fn add_blocking_while_many_are_added_panics() {
     let mut guard = TaskGuard::new();
     let container = container();
 
-    let _ = container.add_many(&mut guard, [Asteroid { size: Size(1) }], |_index| {
+    let _ = container.add_many_blocking(&mut guard, [Asteroid { size: Size(1) }], |_index| {
         let mut other = TaskGuard::new();
-        let _ = container.add(&mut other, Asteroid { size: Size(2) });
+        let _ = container.add_blocking(&mut other, Asteroid { size: Size(2) });
     });
 }
 
@@ -355,7 +359,7 @@ fn a_panic_while_many_are_added_keeps_what_was_stored_and_unlocks() {
 
     let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut guard = TaskGuard::new();
-        let _ = container.add_many(
+        let _ = container.add_many_blocking(
             &mut guard,
             (1..=3).map(|size| Asteroid { size: Size(size) }),
             |_index| panic!("the caller's closure panics at the first object"),
@@ -365,13 +369,13 @@ fn a_panic_while_many_are_added_keeps_what_was_stored_and_unlocks() {
     assert!(added.is_err());
     // The object type is not left locked, and the thread is not left marked.
     container
-        .add(&mut guard, Asteroid { size: Size(7) })
+        .add_blocking(&mut guard, Asteroid { size: Size(7) })
         .expect("the container stores asteroids");
     assert_eq!(sizes(&container), [1, 7]);
 }
 
 #[test]
-fn add_waits_for_the_views_of_other_threads() {
+fn add_blocking_waits_for_the_views_of_other_threads() {
     let mut guard = TaskGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Size));
@@ -385,7 +389,7 @@ fn add_waits_for_the_views_of_other_threads() {
                 (&container, &descriptor, &view_is_dropped);
             move || {
                 let mut guard = TaskGuard::new();
-                let session = container.enter(&mut guard, descriptor);
+                let session = container.enter_blocking(&mut guard, descriptor);
                 let _view = session.views();
                 viewing_sender.send(()).expect("the main thread waits");
 
@@ -397,7 +401,7 @@ fn add_waits_for_the_views_of_other_threads() {
         viewing.recv().expect("the other thread takes its view");
 
         container
-            .add(&mut guard, Asteroid { size: Size(1) })
+            .add_blocking(&mut guard, Asteroid { size: Size(1) })
             .expect("the container stores asteroids");
         assert!(view_is_dropped.load(Ordering::SeqCst));
     });
@@ -406,7 +410,7 @@ fn add_waits_for_the_views_of_other_threads() {
 }
 
 #[test]
-fn add_gets_in_while_views_overlap() {
+fn add_blocking_gets_in_while_views_overlap() {
     let container = container();
     let stop = Arc::new(AtomicBool::new(false));
 
@@ -418,7 +422,7 @@ fn add_gets_in_while_views_overlap() {
                 let mut guard = TaskGuard::new();
                 let descriptor = container.view_descriptor(component_types!(Size));
                 while !stop.load(Ordering::Relaxed) {
-                    let session = container.enter(&mut guard, &descriptor);
+                    let session = container.enter_blocking(&mut guard, &descriptor);
                     let _outer = session.views();
                     for _ in 0..4 {
                         black_box(session.views().len());
@@ -436,7 +440,7 @@ fn add_gets_in_while_views_overlap() {
             let mut guard = TaskGuard::new();
             for size in 0..100 {
                 container
-                    .add(&mut guard, Asteroid { size: Size(size) })
+                    .add_blocking(&mut guard, Asteroid { size: Size(size) })
                     .expect("the container stores asteroids");
             }
             // The test may have given up waiting.
@@ -468,7 +472,7 @@ fn objects_added_by_several_threads_get_their_own_indices() {
                     (0..100)
                         .map(|n| {
                             container
-                                .add(
+                                .add_blocking(
                                     &mut guard,
                                     Asteroid {
                                         size: Size(thread * 100 + n),

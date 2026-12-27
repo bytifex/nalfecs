@@ -32,7 +32,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -47,7 +47,7 @@ fn enemy(seed: i32) -> Enemy {
 fn healths(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Health>> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     indices
@@ -63,15 +63,16 @@ fn an_update_is_applied_after_the_view() {
     let enemies = [1, 2, 3].map(|seed| add(&container, enemy(seed)));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    container.enter(&mut guard, &descriptor).views().for_each(
-        |_index, components!(position, health)| {
+    container
+        .enter_blocking(&mut guard, &descriptor)
+        .views()
+        .for_each(|_index, components!(position, health)| {
             let amount = position.0;
             health.update_later(move |health| health.0 += amount);
 
             // The view still shows the value it locked.
             assert_eq!(health.0, position.0 * 10);
-        },
-    );
+        });
 
     assert_eq!(
         healths(&container, &enemies),
@@ -87,7 +88,7 @@ fn updates_see_the_changes_of_the_updates_before_them() {
     let descriptor = container.view_descriptor(component_types!(Health, Health));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         let components!(health, same_health) = view.get(enemy).expect("the enemy exists");
 
@@ -108,7 +109,7 @@ fn an_update_follows_its_object_when_the_object_moves() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         // Removing the first enemy moves the last one into its place.
         session.remove_later(enemies[0]);
@@ -154,7 +155,7 @@ fn an_update_of_an_object_removed_before_it_is_dropped_uncalled() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
 
@@ -177,7 +178,7 @@ fn an_update_queued_before_the_removal_of_its_object_is_called() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         let components!(health) = view.get(enemy).expect("the enemy exists");
 
@@ -204,13 +205,13 @@ fn updates_reach_every_object_type_of_the_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     container
-        .enter(&mut guard, &descriptor)
+        .enter_blocking(&mut guard, &descriptor)
         .views()
         .for_each(|_index, components!(position)| {
             position.update_later(|position| position.0 = -position.0);
         });
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let positions =
         [enemy, rock].map(|index| view.get(index).map(|components!(position)| *position));
@@ -228,15 +229,16 @@ fn updates_queued_by_several_threads_are_all_applied() {
         for _ in 0..4 {
             scope.spawn(|| {
                 let mut guard = TaskGuard::new();
-                container.enter(&mut guard, &descriptor).views().for_each(
-                    |_index, components!(health)| {
+                container
+                    .enter_blocking(&mut guard, &descriptor)
+                    .views()
+                    .for_each(|_index, components!(health)| {
                         health.update_later(|health| health.0 += 1);
-                    },
-                );
+                    });
             });
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     let expected: Vec<_> = (0..100).map(|seed| Some(Health(seed * 10 + 4))).collect();
     assert_eq!(healths(&container, &enemies), expected);
@@ -250,18 +252,18 @@ fn entering_a_session_in_an_update_panics() {
     let enemy = add(&container, enemy(1));
     let descriptor = container.view_descriptor(component_types!(Health));
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let components!(health) = view.get(enemy).expect("the enemy exists");
     health.update_later({
         let container = container.clone();
         move |_health| {
             let mut guard = TaskGuard::new();
-            let _session = container.enter(&mut guard, ());
+            let _session = container.enter_blocking(&mut guard, ());
         }
     });
     drop(session);
 
     // Reached only if the update was not applied when the session ended.
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }

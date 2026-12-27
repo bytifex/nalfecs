@@ -1,8 +1,8 @@
 error[E0277]: `Rock` has no component of type `Health`
-  --> tests/ui/view_on_lacks_component.rs:17:58
+  --> tests/ui/view_on_lacks_component.rs:17:67
    |
-17 |     let session = container.enter(&mut guard, descriptor.on::<Rock>().unwrap());
-   |                                                          ^^ a view on `Rock` needs a `Health` component
+17 |     let session = container.enter_blocking(&mut guard, descriptor.on::<Rock>().unwrap());
+   |                                                                   ^^ a view on `Rock` needs a `Health` component
    |
 help: the trait `HasComponent<Health>` is not implemented for `Rock`
       but trait `HasComponent<Position>` is implemented for it

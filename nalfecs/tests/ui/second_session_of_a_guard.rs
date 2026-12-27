@@ -12,9 +12,9 @@ fn main() {
     let descriptor = container.view_descriptor(nalfecs::component_types!(Position));
     let mut guard = nalfecs::TaskGuard::new();
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     // Every view of a task comes from its one session.
-    let other_session = container.enter(&mut guard, &descriptor);
+    let other_session = container.enter_blocking(&mut guard, &descriptor);
     println!(
         "{} {}",
         session.views().len(),

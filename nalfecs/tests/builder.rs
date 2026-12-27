@@ -28,7 +28,7 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         .build();
 
     let enemy = container
-        .add(
+        .add_blocking(
             &mut guard,
             Enemy {
                 position: Position(1),
@@ -37,7 +37,7 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         )
         .expect("the container stores enemies");
     let rock = container
-        .add(
+        .add_blocking(
             &mut guard,
             Rock {
                 position: Position(2),
@@ -48,7 +48,7 @@ fn a_built_container_stores_the_object_types_it_was_given() {
     let descriptor = container.view_descriptor(component_types!(Position));
     let mut positions = Vec::new();
     container
-        .enter(&mut guard, &descriptor)
+        .enter_blocking(&mut guard, &descriptor)
         .views()
         .for_each(|index, components!(position)| positions.push((index, *position)));
     assert_eq!(positions, [(enemy, Position(1)), (rock, Position(2))]);
@@ -60,7 +60,7 @@ fn a_built_container_stores_no_other_object_type() {
     let container = Container::builder().with_container_of::<Rock>().build();
 
     let not_added = container
-        .add(
+        .add_blocking(
             &mut guard,
             Enemy {
                 position: Position(1),
@@ -78,7 +78,7 @@ fn a_container_can_be_built_without_object_types() {
 
     assert!(
         container
-            .add(
+            .add_blocking(
                 &mut guard,
                 Rock {
                     position: Position(1)
@@ -87,7 +87,12 @@ fn a_container_can_be_built_without_object_types() {
             .is_err()
     );
     let descriptor = container.view_descriptor(component_types!());
-    assert!(container.enter(&mut guard, &descriptor).views().is_empty());
+    assert!(
+        container
+            .enter_blocking(&mut guard, &descriptor)
+            .views()
+            .is_empty()
+    );
 }
 
 #[test]

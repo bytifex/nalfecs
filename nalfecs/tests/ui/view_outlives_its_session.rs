@@ -13,6 +13,6 @@ fn main() {
     let mut guard = nalfecs::TaskGuard::new();
 
     // The session ends at the end of this statement, and releases its locks.
-    let view = container.enter(&mut guard, &descriptor).views();
+    let view = container.enter_blocking(&mut guard, &descriptor).views();
     println!("{}", view.len());
 }

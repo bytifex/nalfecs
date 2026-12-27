@@ -47,7 +47,7 @@ struct Objects {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -95,7 +95,7 @@ fn objects() -> Objects {
 fn optional_colors(container: &Container, indices: &[ObjectIndex]) -> Vec<Option<Option<Color>>> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Option<Color>));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     indices
@@ -111,7 +111,7 @@ fn an_option_in_a_list_is_a_component_type_of_its_own() {
     let descriptor = objects
         .container
         .view_descriptor(component_types!(Position, Option<Color>));
-    let session = objects.container.enter(&mut guard, &descriptor);
+    let session = objects.container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     // Only players have a component of the type `Option<Color>`.
@@ -137,7 +137,7 @@ fn a_component_type_does_not_cover_its_option() {
     let mut guard = TaskGuard::new();
     let objects = objects();
     let descriptor = objects.container.view_descriptor(component_types!(Color));
-    let session = objects.container.enter(&mut guard, &descriptor);
+    let session = objects.container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     assert_eq!(view.len(), 1);
@@ -155,7 +155,7 @@ fn an_option_written_with_its_path_is_the_same_component_type() {
     let descriptor: ViewDescriptor<ComponentList![Option<Color>]> = objects
         .container
         .view_descriptor(component_types!(core::option::Option<Color>));
-    let session = objects.container.enter(&mut guard, &descriptor);
+    let session = objects.container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     assert_eq!(view.len(), 2);
@@ -176,7 +176,7 @@ fn an_optional_component_can_be_updated_later() {
     // A colour is given and taken away.
     objects
         .container
-        .enter(&mut guard, &descriptor)
+        .enter_blocking(&mut guard, &descriptor)
         .views()
         .for_each(|_index, components!(color)| {
             color.update_later(|color| {
@@ -219,7 +219,7 @@ fn a_bulk_update_writes_optional_components() {
             }
         },
     );
-    objects.container.apply_pending(&mut guard);
+    objects.container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         optional_colors(
@@ -233,7 +233,7 @@ fn a_bulk_update_writes_optional_components() {
     let positions = objects
         .container
         .view_descriptor(component_types!(Position));
-    let session = objects.container.enter(&mut guard, &positions);
+    let session = objects.container.enter_blocking(&mut guard, &positions);
     let view = session.views();
     let position_of = |index| view.get(index).map(|components!(position)| *position);
     assert_eq!(position_of(objects.dog), Some(Position(2)));
@@ -261,7 +261,7 @@ fn an_object_can_have_a_component_and_its_option() {
     );
     let descriptor = container.view_descriptor(component_types!(Color, Option<Color>));
     let colors_of = |guard: &mut TaskGuard, index| {
-        let session = container.enter(guard, &descriptor);
+        let session = container.enter_blocking(guard, &descriptor);
         let view = session.views();
         view.get(index)
             .map(|components!(color, trim)| (*color, *trim))

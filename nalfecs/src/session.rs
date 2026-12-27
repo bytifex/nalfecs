@@ -9,8 +9,8 @@ use crate::{
 /// One period in which a task reads a [`Container`], through the views of the view descriptors
 /// it was entered with.
 ///
-/// [`Container::enter`] starts it, and is given everything that the session reads: one view
-/// descriptor, or a list of them. The session borrows its [`TaskGuard`] until it is dropped.
+/// [`Container::enter_blocking`] starts it, and is given everything that the session reads: one
+/// view descriptor, or a list of them. The session borrows its [`TaskGuard`] until it is dropped.
 ///
 /// - **Locks:** the session locks every object type that its descriptors cover for reading
 ///   when it starts, each of them once, and keeps the locks until it ends. A view cannot be
@@ -20,8 +20,8 @@ use crate::{
 ///   the container, in the order they were queued, and the queue is applied as far as that
 ///   needs no waiting.
 ///
-/// A [`Container::add`] or [`Container::apply_pending`] of another task waits for the
-/// sessions that read the object types it writes, so a session should end when its reading
+/// A [`Container::add_blocking`] or [`Container::apply_pending_blocking`] of another task waits for
+/// the sessions that read the object types it writes, so a session should end when its reading
 /// does.
 ///
 /// A session can be shared by threads and sent to another one, and so can its views. The
@@ -36,12 +36,12 @@ use crate::{
 /// # pub struct Ship { position: Position, health: Health }
 /// # let container = Container::builder().with_container_of::<Ship>().build();
 /// # let mut guard = TaskGuard::new();
-/// # container.add(&mut guard, Ship { position: Position(1.0), health: Health(0) }).unwrap();
+/// # container.add_blocking(&mut guard, Ship { position: Position(1.0), health: Health(0) }).unwrap();
 /// let position_descriptor = container.view_descriptor(component_types!(Position));
 /// let health_descriptor = container.view_descriptor(component_types!(Health));
 ///
 /// {
-///     let session = container.enter(
+///     let session = container.enter_blocking(
 ///         &mut guard,
 ///         view_descriptors!(&position_descriptor, &health_descriptor),
 ///     );
@@ -53,7 +53,7 @@ use crate::{
 ///     });
 /// }
 /// // The session has ended, and the ship is gone.
-/// assert!(container.enter(&mut guard, &health_descriptor).views().is_empty());
+/// assert!(container.enter_blocking(&mut guard, &health_descriptor).views().is_empty());
 /// ```
 pub struct Session<'a, D> {
     core: SessionCore<'a>,

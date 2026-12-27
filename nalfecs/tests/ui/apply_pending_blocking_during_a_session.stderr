@@ -1,0 +1,10 @@
+error[E0499]: cannot borrow `guard` as mutable more than once at a time
+  --> tests/ui/apply_pending_blocking_during_a_session.rs:17:38
+   |
+15 |     let session = container.enter_blocking(&mut guard, &descriptor);
+   |                                            ---------- first mutable borrow occurs here
+16 |     // It would wait for the session to end, forever.
+17 |     container.apply_pending_blocking(&mut guard);
+   |                                      ^^^^^^^^^^ second mutable borrow occurs here
+18 |     println!("{}", session.views().len());
+   |                    ------- first borrow later used here

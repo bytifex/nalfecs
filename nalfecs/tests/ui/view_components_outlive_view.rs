@@ -13,7 +13,7 @@ fn main() {
     let mut guard = nalfecs::TaskGuard::new();
 
     let mut positions = Vec::new();
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     // The view is dropped at the end of this statement, and the components borrow it.
     session
         .views()

@@ -42,7 +42,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -78,11 +78,12 @@ fn view_covers_the_object_types_with_every_component() {
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
     let mut objects = Vec::new();
-    container.enter(&mut guard, &descriptor).views().for_each(
-        |index, components!(position, health)| {
+    container
+        .enter_blocking(&mut guard, &descriptor)
+        .views()
+        .for_each(|index, components!(position, health)| {
             objects.push((index, *position, *health));
-        },
-    );
+        });
 
     assert_eq!(
         objects,
@@ -101,7 +102,7 @@ fn components_come_in_the_order_of_the_list() {
     add(&container, dog(2));
 
     let descriptor = container.view_descriptor(component_types!(Health, Color, Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut objects = Vec::new();
@@ -121,11 +122,12 @@ fn a_component_type_can_be_listed_twice() {
     let descriptor = container.view_descriptor(component_types!(Position, Health, Position));
 
     let mut objects = Vec::new();
-    container.enter(&mut guard, &descriptor).views().for_each(
-        |_index, components!(first, health, second)| {
+    container
+        .enter_blocking(&mut guard, &descriptor)
+        .views()
+        .for_each(|_index, components!(first, health, second)| {
             objects.push((*first, *health, *second));
-        },
-    );
+        });
 
     assert_eq!(objects, [(Position(2), Health(20), Position(2))]);
 }
@@ -139,7 +141,7 @@ fn the_empty_list_covers_every_object() {
     let rock = add(&container, rock(3));
 
     let descriptor = container.view_descriptor(component_types!());
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut indices = Vec::new();
@@ -156,7 +158,7 @@ fn view_without_objects_is_empty() {
     add(&container, rock(3));
 
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     assert_eq!(view.len(), 0);
@@ -181,7 +183,7 @@ fn for_each_visits_the_objects_of_every_object_type() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut nested = Vec::new();
@@ -205,7 +207,7 @@ fn components_from_for_each_can_be_kept_as_long_as_the_view() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut kept = Vec::new();
@@ -220,7 +222,7 @@ fn fold_hands_on_what_the_closure_returned() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let positions = view.fold(
@@ -239,7 +241,7 @@ fn sum_adds_up_a_value_of_each_object() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let healths: i32 = view.sum(|_index, components!(_position, health)| health.0);
@@ -254,7 +256,7 @@ fn count_counts_the_objects_that_match() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     assert_eq!(
@@ -273,7 +275,7 @@ fn find_returns_the_first_match_and_visits_nothing_after_it() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut visited = 0;
@@ -303,7 +305,7 @@ fn any_and_all_stop_at_the_object_that_decides() {
     let mut guard = TaskGuard::new();
     let container = enemies_and_dogs();
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut visited = 0;
@@ -341,7 +343,7 @@ fn the_methods_of_a_view_without_objects() {
     let mut guard = TaskGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut visited = 0;
@@ -376,7 +378,7 @@ fn object_types_yield_their_own_objects() {
     add(&container, rock(4));
 
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut object_types = Vec::new();
@@ -411,7 +413,7 @@ fn an_object_type_without_objects_is_empty() {
 
     // Covers enemies and dogs, and there is no dog.
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let lengths: Vec<_> = view
@@ -438,7 +440,7 @@ fn an_object_types_iter_yields_the_objects_of_that_type() {
     }
 
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut object_counts = Vec::new();
@@ -471,12 +473,12 @@ fn objects_keep_their_indices_when_others_are_removed() {
     // The components of the last rock move into the place of a removed rock.
     container.remove_later(&guard, rocks[1]);
     container.remove_later(&guard, rocks[4]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     // Takes the slot that a removed rock left.
     let new_rock = add(&container, rock(6));
 
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let mut seen = Vec::new();
@@ -512,7 +514,7 @@ fn components_from_an_object_type_can_be_kept_as_long_as_the_view() {
     add(&container, rock(2));
 
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     // Each `object_type` is gone when the components are read.
@@ -537,7 +539,7 @@ fn get_finds_the_components_of_one_object() {
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
 
         let components!(position, health) = view.get(enemies[1]).expect("the enemy exists");
@@ -551,9 +553,9 @@ fn get_finds_the_components_of_one_object() {
 
     // Removing the first enemy moves the last one into its place.
     container.remove_later(&guard, enemies[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     assert!(view.get(enemies[0]).is_none());
     let components!(position, _health) = view.get(enemies[2]).expect("the enemy exists");
@@ -569,10 +571,10 @@ fn an_object_type_of_a_view_finds_its_own_objects() {
     let rock = add(&container, rock(5));
     // Removing the first enemy moves the last one into its place.
     container.remove_later(&guard, enemies[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     let descriptor = container.view_descriptor(component_types!(Position, Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let found: Vec<_> = view
         .object_types()
@@ -615,11 +617,16 @@ fn a_descriptor_covers_objects_added_after_it_was_created() {
     let mut guard = TaskGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Position));
-    assert!(container.enter(&mut guard, &descriptor).views().is_empty());
+    assert!(
+        container
+            .enter_blocking(&mut guard, &descriptor)
+            .views()
+            .is_empty()
+    );
 
     let rock = add(&container, rock(3));
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let components!(position) = view.get(rock).expect("the rock exists");
     assert_eq!(*position, Position(3));
@@ -657,28 +664,28 @@ fn component_list_names_the_type_that_component_types_builds() {
 
     assert_eq!(
         container
-            .enter(&mut guard, &descriptors.nothing)
+            .enter_blocking(&mut guard, &descriptors.nothing)
             .views()
             .len(),
         2
     );
     assert_eq!(
         container
-            .enter(&mut guard, &descriptors.positions)
+            .enter_blocking(&mut guard, &descriptors.positions)
             .views()
             .len(),
         2
     );
     assert_eq!(
         container
-            .enter(&mut guard, &descriptors.enemies)
+            .enter_blocking(&mut guard, &descriptors.enemies)
             .views()
             .len(),
         1
     );
     assert_eq!(
         container
-            .enter(&mut guard, &descriptors.unstored)
+            .enter_blocking(&mut guard, &descriptors.unstored)
             .views()
             .len(),
         0
@@ -698,7 +705,7 @@ fn the_views_of_a_session_can_be_nested() {
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let mut pairs = 0;
-    let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+    let session = container.enter_blocking(&mut guard, view_descriptors!(&positions, &healths));
     let views!(positions, healths) = session.views();
     positions.for_each(|_index, components!(position)| {
         healths.for_each(|_other, components!(_health, other_position)| {
@@ -726,7 +733,7 @@ fn the_views_of_a_session_are_bound_by_value_and_can_be_copied() {
     let positions = container.view_descriptor(component_types!(Position));
     let healths = container.view_descriptor(component_types!(Health));
 
-    let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+    let session = container.enter_blocking(&mut guard, view_descriptors!(&positions, &healths));
     let views!(positions, healths) = session.views();
 
     // Given away twice each: a name is a view, not a reference to one, and a view is `Copy`.
@@ -751,7 +758,7 @@ fn the_descriptors_of_a_session_can_be_listed_in_any_order() {
     // The rocks are the last object type of the container and the first one of this list, and
     // the other object types are covered by several of its descriptors.
     {
-        let session = container.enter(
+        let session = container.enter_blocking(
             &mut guard,
             view_descriptors!(rocks, &healths, &positions, &colors),
         );
@@ -762,7 +769,7 @@ fn the_descriptors_of_a_session_can_be_listed_in_any_order() {
         );
     }
 
-    let session = container.enter(
+    let session = container.enter_blocking(
         &mut guard,
         view_descriptors!(&colors, &positions, &healths, rocks),
     );
@@ -782,7 +789,7 @@ fn a_session_takes_any_number_of_views() {
     let p = container.view_descriptor(component_types!(Position));
     let h = container.view_descriptor(component_types!(Health));
 
-    let session = container.enter(
+    let session = container.enter_blocking(
         &mut guard,
         view_descriptors!(&p, &h, &p, &h, &p, &h, &p, &h, &p, &h),
     );
@@ -803,12 +810,17 @@ fn a_session_without_a_descriptor_has_no_view() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut guard, view_descriptors!());
+        let session = container.enter_blocking(&mut guard, view_descriptors!());
         let views!() = session.views();
         session.remove_later(enemy);
     }
 
-    assert!(container.enter(&mut guard, &descriptor).views().is_empty());
+    assert!(
+        container
+            .enter_blocking(&mut guard, &descriptor)
+            .views()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -825,7 +837,7 @@ fn views_read_from_several_threads_at_once() {
             scope.spawn(|| {
                 let mut guard = TaskGuard::new();
                 // The first view stays locked while the other threads lock theirs.
-                let session = container.enter(&mut guard, &descriptor);
+                let session = container.enter_blocking(&mut guard, &descriptor);
                 let view = session.views();
                 let sum: i32 = view.sum(|_index, components!(position)| position.0);
                 assert_eq!(sum, (0..100).sum::<i32>());
@@ -858,7 +870,7 @@ fn try_enter_fails_while_an_object_type_is_locked_for_writing() {
                         release_receiver.recv().expect("the main thread releases");
                     },
                 );
-                container.apply_pending(&mut guard);
+                container.apply_pending_blocking(&mut guard);
             }
         });
         writing
@@ -900,7 +912,7 @@ fn try_enter_holds_no_lock_when_it_fails() {
                     writing_sender.send(()).expect("the main thread waits");
                     release_receiver.recv().expect("the main thread releases");
                 });
-                container.apply_pending(&mut guard);
+                container.apply_pending_blocking(&mut guard);
             }
         });
         writing
@@ -919,7 +931,7 @@ fn try_enter_holds_no_lock_when_it_fails() {
             let container = container.clone();
             move || {
                 let mut guard = TaskGuard::new();
-                let added = container.add(&mut guard, enemy(2)).is_ok();
+                let added = container.add_blocking(&mut guard, enemy(2)).is_ok();
                 // The test may have given up waiting.
                 let _ = added_sender.send(added);
             }
@@ -941,7 +953,7 @@ fn a_descriptor_of_another_container_is_rejected() {
     let descriptor = container().view_descriptor(component_types!(Position));
 
     let other_container = container();
-    let session = other_container.enter(&mut guard, &descriptor);
+    let session = other_container.enter_blocking(&mut guard, &descriptor);
     let _view = session.views();
 }
 
@@ -979,7 +991,7 @@ async fn a_view_can_be_held_across_an_await_in_a_spawned_task() {
                 let mut guard = TaskGuard::new();
                 let descriptor = container.view_descriptor(component_types!(Position));
 
-                let session = container.enter(&mut guard, &descriptor);
+                let session = container.enter_blocking(&mut guard, &descriptor);
                 let view = session.views();
                 let first = view.object_types().next().expect("the enemies are stored");
                 let mut sum = 0;
@@ -1008,7 +1020,7 @@ fn a_view_can_be_used_and_dropped_on_another_thread() {
     }
     let descriptor = container.view_descriptor(component_types!(Position));
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     std::thread::scope(|scope| {
         scope.spawn(|| assert_eq!(view.len(), 100));
@@ -1020,6 +1032,6 @@ fn a_view_can_be_used_and_dropped_on_another_thread() {
 
     // The view's locks are released, and the guard is free again.
     container
-        .add(&mut guard, enemy(100))
+        .add_blocking(&mut guard, enemy(100))
         .expect("the container stores enemies");
 }

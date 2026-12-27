@@ -45,7 +45,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -72,7 +72,7 @@ fn healths_and_colors(
 ) -> Vec<Option<(Health, Color)>> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Health, Color));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     indices
@@ -113,7 +113,7 @@ fn a_bulk_update_writes_the_components_of_every_object_of_the_view() {
             health.0 += 1;
         },
     );
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         healths_and_colors(&container, &objects),
@@ -141,7 +141,7 @@ fn a_bulk_update_gets_the_index_of_each_object() {
             visited.lock().unwrap().push((index, *health));
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         *visited.lock().unwrap(),
@@ -169,7 +169,7 @@ fn a_bulk_update_keeps_its_state_between_objects() {
             next_health += 1;
         },
     );
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     let healths: Vec<_> = healths_and_colors(&container, &objects)
         .into_iter()
@@ -198,7 +198,7 @@ fn a_bulk_update_visits_the_objects_that_exist_when_it_is_applied() {
 
     {
         // Nothing is applied during the session.
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let _view = session.views();
         record_visits_later(&session);
         session.remove_later(enemies[0]);
@@ -227,8 +227,8 @@ fn a_bulk_update_can_queue_operations() {
         }
     });
     // The first call applies the bulk update, the second one the removals it queued.
-    container.apply_pending(&mut guard);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         healths_and_colors(&container, &enemies),
@@ -253,10 +253,10 @@ fn a_bulk_update_that_panics_goes_on_with_the_next_object_type() {
         health.0 += 100;
     });
     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        container.apply_pending(&mut guard);
+        container.apply_pending_blocking(&mut guard);
     }));
     assert!(applied.is_err());
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     // The enemies behind the one that panicked are left out; the players are not.
     let healths: Vec<_> = healths_and_colors(&container, &objects)
@@ -291,7 +291,7 @@ fn bulk_updates_queued_by_several_threads_are_all_applied() {
             });
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     let expected: Vec<_> = (0..50)
         .map(|health| Some((Health(health + 40), Color::Green)))
@@ -308,7 +308,7 @@ fn a_bulk_update_over_no_object_type_does_nothing() {
     container.bulk_update_later(&guard, &descriptor, |_index, components!(_health)| {
         panic!("no object has a health");
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }
 
 #[test]
@@ -323,10 +323,10 @@ fn entering_a_session_in_a_bulk_update_panics() {
         let container = container.clone();
         move |_index, components!(_health)| {
             let mut guard = TaskGuard::new();
-            let _session = container.enter(&mut guard, ());
+            let _session = container.enter_blocking(&mut guard, ());
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }
 
 #[test]

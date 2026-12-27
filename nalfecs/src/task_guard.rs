@@ -15,21 +15,21 @@ use crate::{
 /// guard that is new for every use allocates it again.
 ///
 /// - **Reading needs a [`Session`](crate::Session),** which
-///   [`Container::enter`](crate::Container::enter) starts with everything that the task reads
-///   in it. The session borrows the guard by `&mut` until it ends, so a guard has one session
-///   at a time.
-/// - **`add` and `apply_pending` take the guard by `&mut`** as well, since they wait for
-///   the sessions that read what they write: they can't be called during a session of the
+///   [`Container::enter_blocking`](crate::Container::enter_blocking) starts with everything that
+///   the task reads in it. The session borrows the guard by `&mut` until it ends, so a guard has
+///   one session at a time.
+/// - **`add_blocking` and `apply_pending_blocking` take the guard by `&mut`** as well, since they
+///   wait for the sessions that read what they write: they can't be called during a session of the
 ///   guard.
 /// - **Queued operations keep their order.** What is queued through a guard and its sessions
 ///   is applied in the order it was queued.
-/// - **Queued operations wait in the guard,** so that tasks that queue at the same time don't
-///   wait for each other. They reach the queue of their container when the guard hands them
-///   over: when a session of the guard starts or ends, when
-///   [`apply_pending`](crate::Container::apply_pending) is called through the guard, when
-///   [`hand_over`](Self::hand_over) is called, and when the guard is dropped. Until then no
-///   other task's `apply_pending` applies them. Between two guards, the order is the one in
-///   which their operations reach the queue.
+/// - **Queued operations wait in the guard,** so that tasks that queue at the same time don't wait
+///   for each other. They reach the queue of their container when the guard hands them over: when a
+///   session of the guard starts or ends, when
+///   [`apply_pending_blocking`](crate::Container::apply_pending_blocking) is called through the
+///   guard, when [`hand_over`](Self::hand_over) is called, and when the guard is dropped. Until
+///   then no other task's `apply_pending_blocking` applies them. Between two guards, the order is
+///   the one in which their operations reach the queue.
 ///
 /// A guard is not bound to a container.
 ///
@@ -40,16 +40,16 @@ use crate::{
 /// # pub struct Ball { position: Position }
 /// # let container = Container::builder().with_container_of::<Ball>().build();
 /// let mut guard = TaskGuard::new();
-/// let ball = container.add(&mut guard, Ball { position: Position(0.0) }).unwrap();
+/// let ball = container.add_blocking(&mut guard, Ball { position: Position(0.0) }).unwrap();
 ///
 /// let descriptor = container.view_descriptor(component_types!(Position));
 /// {
-///     let session = container.enter(&mut guard, &descriptor);
+///     let session = container.enter_blocking(&mut guard, &descriptor);
 ///     // Waits in the guard until the session ends.
 ///     session.remove_later(ball);
 ///     assert_eq!(session.views().len(), 1);
 /// }
-/// assert!(container.enter(&mut guard, &descriptor).views().is_empty());
+/// assert!(container.enter_blocking(&mut guard, &descriptor).views().is_empty());
 /// ```
 ///
 /// # One guard per task
@@ -57,25 +57,25 @@ use crate::{
 /// Nothing can check that a task has one guard, and a task with two can wait for itself
 /// forever:
 ///
-/// - It has a session through one guard, and calls `add` or `apply_pending` through the
-///   other one.
-/// - It has a session through one guard, and enters a second session of the same container
-///   through the other one, while an `add` or `apply_pending` of another task waits for
-///   the first session. A session waits behind a waiting writer, so that writers are not
-///   kept out forever.
+/// - It has a session through one guard, and calls `add_blocking` or `apply_pending_blocking`
+///   through the other one.
+/// - It has a session through one guard, and enters a second session of the same container through
+///   the other one, while an `add_blocking` or `apply_pending_blocking` of another task waits for
+///   the first session. A session waits behind a waiting writer, so that writers are not kept out
+///   forever.
 ///
 /// A session belongs to one container, so a task that reads two containers at the same time
 /// needs a guard and a session for each. Such tasks must enter the containers in the same
 /// order everywhere: two tasks that enter them in opposite orders can wait for each other
-/// forever, while `add` or `apply_pending` wait on both containers.
+/// forever, while `add_blocking` or `apply_pending_blocking` wait on both containers.
 ///
 /// # Sessions across an `.await`
 ///
-/// A session and its views can be held across an `.await`, also in a task that changes its
-/// thread. `enter`, `add` and `apply_pending` block the thread while they wait, though.
-/// So while a session may be held across an `.await`, no task or thread may call `add`
-/// or `apply_pending`: with every thread of the runtime blocked, the task that holds the
-/// session could not go on. `add_later` and the other queueing calls never wait.
+/// A session and its views can be held across an `.await`, also in a task that changes its thread.
+/// `enter_blocking`, `add_blocking` and `apply_pending_blocking` block the thread while they wait,
+/// though. So while a session may be held across an `.await`, no task or thread may call
+/// `add_blocking` or `apply_pending_blocking`: with every thread of the runtime blocked, the task
+/// that holds the session could not go on. `add_later` and the other queueing calls never wait.
 pub struct TaskGuard {
     /// What was queued and is not handed over yet, per queue. A buffer stays here, empty,
     /// after its operations are handed over, so that it has memory for the next ones.
@@ -105,8 +105,8 @@ impl TaskGuard {
     /// the order they were queued.
     ///
     /// The guard does that by itself when one of its sessions starts or ends, when
-    /// `apply_pending` is called through it, and when it is dropped. A task that only queues,
-    /// and keeps its guard, calls this when other tasks may apply what it queued.
+    /// `apply_pending_blocking` is called through it, and when it is dropped. A task that only
+    /// queues, and keeps its guard, calls this when other tasks may apply what it queued.
     ///
     /// ```
     /// # use nalfecs::{Container, TaskGuard, component_types};
@@ -115,18 +115,18 @@ impl TaskGuard {
     /// # pub struct Ball { position: Position }
     /// # let container = Container::builder().with_container_of::<Ball>().build();
     /// # let mut main = TaskGuard::new();
-    /// # let ball = container.add(&mut main, Ball { position: Position(0.0) }).unwrap();
+    /// # let ball = container.add_blocking(&mut main, Ball { position: Position(0.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position));
     /// let mut worker = TaskGuard::new();
     /// container.remove_later(&worker, ball);
     ///
     /// // The removal is still with the worker's guard.
-    /// container.apply_pending(&mut main);
-    /// assert_eq!(container.enter(&mut main, &descriptor).views().len(), 1);
+    /// container.apply_pending_blocking(&mut main);
+    /// assert_eq!(container.enter_blocking(&mut main, &descriptor).views().len(), 1);
     ///
     /// worker.hand_over();
-    /// container.apply_pending(&mut main);
-    /// assert!(container.enter(&mut main, &descriptor).views().is_empty());
+    /// container.apply_pending_blocking(&mut main);
+    /// assert!(container.enter_blocking(&mut main, &descriptor).views().is_empty());
     /// ```
     pub fn hand_over(&mut self) {
         self.hand_over_all(None, |_operations| {});

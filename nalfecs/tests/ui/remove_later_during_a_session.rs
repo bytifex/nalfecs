@@ -13,7 +13,7 @@ fn main() {
     let mut guard = nalfecs::TaskGuard::new();
 
     let rock = container
-        .add(
+        .add_blocking(
             &mut guard,
             Rock {
                 position: Position(1),
@@ -21,7 +21,7 @@ fn main() {
         )
         .unwrap();
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     // It would overtake what waits in the guard until the session ends.
     // `Session::remove_later` is the call to use here.
     container.remove_later(&guard, rock);

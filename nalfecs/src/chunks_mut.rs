@@ -5,9 +5,9 @@ use crate::{
 
 /// Some objects of one object type, with their components of the list `L` for writing.
 ///
-/// [`Container::bulk_update_split`](crate::Container::bulk_update_split) gives all objects
-/// of an object type as one chunk. [`chunks`](Self::chunks) splits a chunk into smaller ones,
-/// and each can go to another thread.
+/// [`Container::bulk_update_split_blocking`](crate::Container::bulk_update_split_blocking) gives
+/// all objects of an object type as one chunk. [`chunks`](Self::chunks) splits a chunk into smaller
+/// ones, and each can go to another thread.
 pub struct ChunkMut<'a, L: ComponentList> {
     object_container_index: ObjectContainerIndex,
     /// The index of each object, in the order of their components.

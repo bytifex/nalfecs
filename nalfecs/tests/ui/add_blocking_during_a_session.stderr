@@ -1,8 +1,8 @@
 error[E0499]: cannot borrow `guard` as mutable more than once at a time
-  --> tests/ui/add_during_a_session.rs:19:9
+  --> tests/ui/add_blocking_during_a_session.rs:19:9
    |
-15 |     let session = container.enter(&mut guard, &descriptor);
-   |                                   ---------- first mutable borrow occurs here
+15 |     let session = container.enter_blocking(&mut guard, &descriptor);
+   |                                            ---------- first mutable borrow occurs here
 ...
 19 |         &mut guard,
    |         ^^^^^^^^^^ second mutable borrow occurs here

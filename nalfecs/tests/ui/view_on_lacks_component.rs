@@ -14,6 +14,6 @@ fn main() {
 
     // A rock has no health.
     let mut guard = nalfecs::TaskGuard::new();
-    let session = container.enter(&mut guard, descriptor.on::<Rock>().unwrap());
+    let session = container.enter_blocking(&mut guard, descriptor.on::<Rock>().unwrap());
     println!("{}", session.views().len());
 }

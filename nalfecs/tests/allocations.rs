@@ -68,7 +68,7 @@ fn container() -> (Container, Vec<ObjectIndex>) {
     let enemies = (0..100)
         .map(|seed| {
             container
-                .add(
+                .add_blocking(
                     &mut guard,
                     Rock {
                         position: Position(seed),
@@ -76,7 +76,7 @@ fn container() -> (Container, Vec<ObjectIndex>) {
                 )
                 .expect("the container stores rocks");
             container
-                .add(
+                .add_blocking(
                     &mut guard,
                     Enemy {
                         position: Position(seed),
@@ -98,7 +98,7 @@ fn views_allocate_nothing() {
     let healths = container.view_descriptor(component_types!(Health, Position));
 
     let allocations = allocations(|| {
-        let session = container.enter(&mut guard, view_descriptors!(&positions, &healths));
+        let session = container.enter_blocking(&mut guard, view_descriptors!(&positions, &healths));
         let views!(view, nested) = session.views();
         let mut sum = 0;
         view.for_each(|_index, components!(position)| {
@@ -127,7 +127,7 @@ fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
     // removed ones.
     let mut queue_and_apply = || {
         container
-            .enter(&mut guard, &healths)
+            .enter_blocking(&mut guard, &healths)
             .views()
             .for_each(|_index, components!(health)| {
                 health.update_later(|health| health.0 += 1);
@@ -138,11 +138,11 @@ fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
         container.bulk_update_later(&guard, &healths, |_index, components!(mut health)| {
             health.0 += 1
         });
-        container.apply_pending(&mut guard);
+        container.apply_pending_blocking(&mut guard);
 
         for seed in 0..100 {
             let enemy = container
-                .add(
+                .add_blocking(
                     &mut guard,
                     Enemy {
                         position: Position(seed),

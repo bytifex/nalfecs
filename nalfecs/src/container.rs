@@ -126,10 +126,11 @@ impl Container {
     /// descriptor, or a list of them as [`view_descriptors!`](macro@crate::view_descriptors) builds
     /// it. The session's views are read from [`Session::views`].
     ///
-    /// It locks every object type that a descriptor covers for reading, each of them once. It
-    /// waits for an object type that a thread is writing, or is waiting to write in
-    /// [`add`](Self::add) or [`apply_pending`](Self::apply_pending): sessions don't
-    /// keep writers out forever.
+    /// It locks every object type that a descriptor covers for reading, each of them once. It waits
+    /// for an object type that a thread is writing, or is waiting to write in
+    /// [`add_blocking`](Self::add_blocking) or
+    /// [`apply_pending_blocking`](Self::apply_pending_blocking): sessions don't keep writers out
+    /// forever.
     ///
     /// # Panics
     ///
@@ -137,14 +138,14 @@ impl Container {
     /// another container.
     #[inline(always)]
     #[track_caller]
-    pub fn enter<'a, D: ViewDescriptors>(
+    pub fn enter_blocking<'a, D: ViewDescriptors>(
         &'a self,
         guard: &'a mut TaskGuard,
         descriptors: D,
     ) -> Session<'a, D> {
         let locking = Session::prepare(self, guard, &descriptors, WhenLocked::Wait);
         // The locks are collected here and the session is built from them in one expression,
-        // in the caller's place: `enter` is always inlined. A function that returned the
+        // in the caller's place: `enter_blocking` is always inlined. A function that returned the
         // finished session moved the locks twice, with their room for 8 object types.
         let mut locked = Locked::default();
         if let Err(WouldBlock) = descriptors.lock(&locking, &mut locked) {
@@ -154,7 +155,8 @@ impl Container {
         Session::new(self, guard, descriptors, locked)
     }
 
-    /// Like [`enter`](Self::enter), but fails instead of waiting, and then holds no lock.
+    /// Like [`enter_blocking`](Self::enter_blocking), but fails instead of waiting, and then holds
+    /// no lock.
     #[inline(always)]
     #[track_caller]
     pub fn try_enter<'a, D: ViewDescriptors>(
@@ -194,12 +196,12 @@ impl Container {
     /// If the current thread is applying queued operations; use
     /// [`add_later`](Self::add_later) there.
     #[track_caller]
-    pub fn add<T: Object>(
+    pub fn add_blocking<T: Object>(
         &self,
         _guard: &mut TaskGuard,
         object: T,
     ) -> Result<ObjectIndex, UnknownObjectType<T>> {
-        apply_scope::assert_not_applying("`add` can't be called", "use `add_later` there");
+        apply_scope::assert_not_applying("`add_blocking` can't be called", "use `add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
         else {
@@ -222,13 +224,13 @@ impl Container {
 
     /// Stores every object of `objects`, and calls `added` with the index of each one right
     /// after it is stored. It locks the object type once for all of them, which makes it
-    /// faster than an [`add`](Self::add) per object.
+    /// faster than an [`add_blocking`](Self::add_blocking) per object.
     ///
-    /// Like `add`, it waits until no session reads the object type, and takes `guard` by
+    /// Like `add_blocking`, it waits until no session reads the object type, and takes `guard` by
     /// `&mut` so that the guard can't have one.
     ///
     /// `objects` and `added` run while the object type is locked for writing, so entering a
-    /// session in them panics, and so does `add`.
+    /// session in them panics, and so does `add_blocking`.
     ///
     /// It fails if the container wasn't built to store objects of type `T`. Nothing is
     /// stored then, and `objects` is dropped as it was given.
@@ -243,7 +245,7 @@ impl Container {
     /// let bullets = (0..100).map(|x| Bullet { position: Position(x as f32) });
     ///
     /// let mut indices = Vec::new();
-    /// container.add_many(&mut guard, bullets, |index| indices.push(index))?;
+    /// container.add_many_blocking(&mut guard, bullets, |index| indices.push(index))?;
     /// assert_eq!(indices.len(), 100);
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```
@@ -253,13 +255,16 @@ impl Container {
     /// If the current thread is applying queued operations; use
     /// [`add_later`](Self::add_later) there.
     #[track_caller]
-    pub fn add_many<T: Object>(
+    pub fn add_many_blocking<T: Object>(
         &self,
         _guard: &mut TaskGuard,
         objects: impl IntoIterator<Item = T>,
         mut added: impl FnMut(ObjectIndex),
     ) -> Result<(), ObjectTypeNotStored> {
-        apply_scope::assert_not_applying("`add_many` can't be called", "use `add_later` there");
+        apply_scope::assert_not_applying(
+            "`add_many_blocking` can't be called",
+            "use `add_later` there",
+        );
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
         else {
@@ -344,7 +349,8 @@ impl Container {
     /// [`Session::remove_later`] there.
     ///
     /// When queued operations are applied is not specified, except that
-    /// [`apply_pending`](Self::apply_pending) applies those that have reached the queue.
+    /// [`apply_pending_blocking`](Self::apply_pending_blocking) applies those that have reached the
+    /// queue.
     pub fn remove_later(&self, guard: &TaskGuard, index: ObjectIndex) {
         guard.buffer(&self.shared.pending, RemoveObject { index });
     }
@@ -410,7 +416,7 @@ impl Container {
     /// The container starts no thread itself.
     ///
     /// The update happens during the call and is not queued, and what is queued is not
-    /// applied first. Like [`add`](Self::add), it waits until no session reads an
+    /// applied first. Like [`add_blocking`](Self::add_blocking), it waits until no session reads an
     /// object type, and takes `guard` by `&mut` so that the guard can't have one. The object
     /// types are locked for writing one after the other, each for its call of `run`.
     ///
@@ -426,10 +432,10 @@ impl Container {
     /// # let container = Container::builder().with_container_of::<Monster>().build();
     /// # let mut guard = TaskGuard::new();
     /// # let monsters = (0..100).map(|health| Monster { health: Health(health) });
-    /// # container.add_many(&mut guard, monsters, |_index| {})?;
+    /// # container.add_many_blocking(&mut guard, monsters, |_index| {})?;
     /// let descriptor = container.view_descriptor(component_types!(Health));
     ///
-    /// container.bulk_update_split(&mut guard, &descriptor, |monsters| {
+    /// container.bulk_update_split_blocking(&mut guard, &descriptor, |monsters| {
     ///     std::thread::scope(|scope| {
     ///         for chunk in monsters.chunks(4) {
     ///             scope.spawn(move || {
@@ -447,14 +453,14 @@ impl Container {
     /// twice, or if the current thread is applying queued operations; use
     /// [`bulk_update_later`](Self::bulk_update_later) there.
     #[track_caller]
-    pub fn bulk_update_split<L: ComponentList>(
+    pub fn bulk_update_split_blocking<L: ComponentList>(
         &self,
         _guard: &mut TaskGuard,
         descriptor: &ViewDescriptor<L>,
         mut run: impl for<'c> FnMut(ChunkMut<'c, L>),
     ) {
         apply_scope::assert_not_applying(
-            "`bulk_update_split` can't be called",
+            "`bulk_update_split_blocking` can't be called",
             "use `bulk_update_later` there",
         );
         self.assert_created(descriptor);
@@ -515,7 +521,7 @@ impl Container {
     ///
     /// If the current thread is applying queued operations already.
     #[track_caller]
-    pub fn apply_pending(&self, guard: &mut TaskGuard) {
+    pub fn apply_pending_blocking(&self, guard: &mut TaskGuard) {
         self.shared.pending.apply(
             guard.queued_for(&self.shared.pending),
             &self.shared.object_containers,

@@ -42,7 +42,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -69,7 +69,7 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
     let dog = add(&container, dog(3));
     let descriptor = container.view_descriptor(component_types!(Position, Health));
 
-    let session = container.enter(
+    let session = container.enter_blocking(
         &mut guard,
         view_descriptors!(
             descriptor
@@ -128,13 +128,13 @@ fn updates_can_be_queued_through_a_view_on_an_object_type() {
 
     let dogs = descriptor.on::<Dog>().expect("the container stores dogs");
     container
-        .enter(&mut guard, dogs)
+        .enter_blocking(&mut guard, dogs)
         .views()
         .for_each(|_index, components!(health)| {
             health.update_later(|health| health.0 += 1);
         });
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let health_of = |index| view.get(index).map(|components!(health)| *health);
     assert_eq!(health_of(enemy), Some(Health(10)));
@@ -167,7 +167,7 @@ fn a_view_on_one_object_type_does_not_wait_for_another_one() {
                         release_receiver.recv().expect("the main thread releases");
                     },
                 );
-                container.apply_pending(&mut guard);
+                container.apply_pending_blocking(&mut guard);
             }
         });
         writing
@@ -202,7 +202,7 @@ fn a_view_on_an_object_type_rejects_a_descriptor_of_another_container() {
     let enemies = descriptor
         .on::<Enemy>()
         .expect("the container stores enemies");
-    let _session = other_container.enter(&mut guard, enemies);
+    let _session = other_container.enter_blocking(&mut guard, enemies);
 }
 
 #[test]

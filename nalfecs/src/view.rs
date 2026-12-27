@@ -125,9 +125,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let mut sum = 0.0;
     /// for object_type in view.object_types() {
@@ -155,9 +155,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// view.for_each(|_index, components!(position, velocity)| {
     ///     let moved = position.0 + velocity.0;
@@ -185,9 +185,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let fastest = view.fold(0.0, |fastest: f32, _index, components!(_position, velocity)| {
     ///     fastest.max(velocity.0)
@@ -219,9 +219,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let sum: f32 = view.sum(|_index, components!(position, velocity)| position.0 * velocity.0);
     /// # assert_eq!(sum, 2.0);
@@ -260,9 +260,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let moving = view.find(|_index, components!(_position, velocity)| velocity.0 != 0.0);
     /// # assert!(moving.is_some());
@@ -377,9 +377,9 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// # pub struct Bullet { position: Position }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # let bullets = [container.add(&mut guard, Bullet { position: Position(1.0) }).unwrap()];
+    /// # let bullets = [container.add_blocking(&mut guard, Bullet { position: Position(1.0) }).unwrap()];
     /// # let descriptor = container.view_descriptor(component_types!(Position));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let mut sum = 0.0;
     /// for object_type in view.object_types() {
@@ -419,9 +419,9 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// # pub struct Bullet { position: Position, velocity: Velocity }
     /// # let container = Container::builder().with_container_of::<Bullet>().build();
     /// # let mut guard = TaskGuard::new();
-    /// # container.add(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
+    /// # container.add_blocking(&mut guard, Bullet { position: Position(1.0), velocity: Velocity(2.0) }).unwrap();
     /// # let descriptor = container.view_descriptor(component_types!(Position, Velocity));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// for object_type in view.object_types() {
     ///     for (_index, components!(position, velocity)) in object_type.iter() {
@@ -449,10 +449,10 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// Splits the objects into at most `chunks` chunks of about the same size, and into one
     /// if `chunks` is 0. No chunk is empty, so fewer objects than `chunks` give a chunk each.
     ///
-    /// Each chunk can go to another thread, which reads its objects while the session
-    /// lasts. To write the components of every object on several threads, see
-    /// [`Container::bulk_update_split`](crate::Container::bulk_update_split): updates that
-    /// are queued through a chunk all go through the session's one guard.
+    /// Each chunk can go to another thread, which reads its objects while the session lasts. To
+    /// write the components of every object on several threads, see
+    /// [`Container::bulk_update_split_blocking`](crate::Container::bulk_update_split_blocking):
+    /// updates that are queued through a chunk all go through the session's one guard.
     ///
     /// ```
     /// # use nalfecs::{Container, TaskGuard, component_types, components};
@@ -462,9 +462,9 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// # let container = Container::builder().with_container_of::<Monster>().build();
     /// # let mut guard = TaskGuard::new();
     /// # let monsters = (0..100).map(|health| Monster { health: Health(health) });
-    /// # container.add_many(&mut guard, monsters, |_index| {})?;
+    /// # container.add_many_blocking(&mut guard, monsters, |_index| {})?;
     /// # let descriptor = container.view_descriptor(component_types!(Health));
-    /// # let session = container.enter(&mut guard, &descriptor);
+    /// # let session = container.enter_blocking(&mut guard, &descriptor);
     /// let view = session.views();
     /// let total: u64 = std::thread::scope(|scope| {
     ///     let workers: Vec<_> = view

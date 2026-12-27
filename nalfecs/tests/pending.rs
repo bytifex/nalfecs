@@ -33,7 +33,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -57,7 +57,7 @@ fn positions(
     indices: &[ObjectIndex],
 ) -> Vec<Option<Position>> {
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(guard, &descriptor);
+    let session = container.enter_blocking(guard, &descriptor);
     let view = session.views();
 
     indices
@@ -75,7 +75,7 @@ fn a_queued_removal_removes_the_object_when_it_is_applied() {
 
     container.remove_later(&guard, enemies[0]);
     container.remove_later(&guard, rock);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(
@@ -95,9 +95,9 @@ fn removing_an_object_that_is_gone_does_nothing() {
 
     container.remove_later(&guard, enemies[0]);
     container.remove_later(&guard, enemies[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     container.remove_later(&guard, enemies[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(&container, &mut guard, &enemies),
@@ -115,8 +115,8 @@ fn an_index_of_another_container_is_left_out() {
 
     // The second object container of `container` doesn't exist in `small_container`.
     small_container.remove_later(&guard, rock);
-    small_container.apply_pending(&mut guard);
-    container.apply_pending(&mut guard);
+    small_container.apply_pending_blocking(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(&container, &mut guard, &[enemy, rock]),
@@ -130,7 +130,7 @@ fn applying_with_nothing_queued_does_nothing() {
     let container = container();
     let enemy = add(&container, enemy(1));
 
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(&container, &mut guard, &[enemy]),
@@ -139,9 +139,9 @@ fn applying_with_nothing_queued_does_nothing() {
 }
 
 #[test]
-fn apply_pending_cannot_be_called_during_a_session_of_the_guard() {
+fn apply_pending_blocking_cannot_be_called_during_a_session_of_the_guard() {
     let tests = trybuild::TestCases::new();
-    tests.compile_fail("tests/ui/apply_pending_during_a_session.rs");
+    tests.compile_fail("tests/ui/apply_pending_blocking_during_a_session.rs");
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn the_guard_cannot_queue_during_its_session() {
 }
 
 #[test]
-fn apply_pending_waits_for_the_views_of_other_threads() {
+fn apply_pending_blocking_waits_for_the_views_of_other_threads() {
     let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
@@ -165,7 +165,7 @@ fn apply_pending_waits_for_the_views_of_other_threads() {
             let (container, enemies, view_is_dropped) = (&container, &enemies, &view_is_dropped);
             move || {
                 let mut guard = TaskGuard::new();
-                let session = container.enter(&mut guard, enemies);
+                let session = container.enter_blocking(&mut guard, enemies);
                 let _view = session.views();
                 viewing_sender.send(()).expect("the main thread waits");
 
@@ -177,7 +177,7 @@ fn apply_pending_waits_for_the_views_of_other_threads() {
         viewing.recv().expect("the other thread takes its view");
 
         container.remove_later(&guard, enemy);
-        container.apply_pending(&mut guard);
+        container.apply_pending_blocking(&mut guard);
         assert!(view_is_dropped.load(Ordering::SeqCst));
     });
 
@@ -202,7 +202,7 @@ fn removals_queued_by_several_threads_are_all_applied() {
             });
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     let remaining = positions(&container, &mut guard, &enemies);
     for (seed, position) in remaining.into_iter().enumerate() {
@@ -243,7 +243,7 @@ fn the_components_of_a_removed_object_are_dropped_once() {
     container.remove_later(&guard, counted[0]);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 
     drop(container);
@@ -284,7 +284,7 @@ fn what_is_queued_in_a_session_is_applied_when_the_session_ends() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         session.remove_later(counted);
 
@@ -304,7 +304,7 @@ fn nothing_is_applied_when_a_view_ends() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         {
             let _view = session.views();
             session.remove_later(counted);
@@ -329,7 +329,7 @@ fn the_operations_of_a_guard_keep_their_order_in_and_out_of_a_session() {
     });
     {
         // Entering the session applies what is queued. In the session: ((2 + 1) * 10).
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         let components!(position) = view.get(enemy).expect("the enemy exists");
         position.update_later(|position| position.0 += 1);
@@ -344,7 +344,7 @@ fn the_operations_of_a_guard_keep_their_order_in_and_out_of_a_session() {
     container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
         position.0 -= 5;
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(&container, &mut guard, &[enemy]),
@@ -353,7 +353,7 @@ fn the_operations_of_a_guard_keep_their_order_in_and_out_of_a_session() {
 }
 
 #[test]
-fn apply_pending_leaves_out_what_was_queued_in_an_open_session_of_another_guard() {
+fn apply_pending_blocking_leaves_out_what_was_queued_in_an_open_session_of_another_guard() {
     let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));
@@ -368,7 +368,7 @@ fn apply_pending_leaves_out_what_was_queued_in_an_open_session_of_another_guard(
             let (container, everything) = (&container, &everything);
             move || {
                 let mut guard = TaskGuard::new();
-                let session = container.enter(&mut guard, everything);
+                let session = container.enter_blocking(&mut guard, everything);
                 let _view = session.views();
                 session.remove_later(enemy);
                 queued_sender.send(()).expect("the main thread waits");
@@ -381,16 +381,22 @@ fn apply_pending_leaves_out_what_was_queued_in_an_open_session_of_another_guard(
 
         // The removal is still in the guard of the other thread, whose session is open.
         // Nothing is queued, so this neither waits nor removes.
-        container.apply_pending(&mut guard);
-        assert_eq!(container.enter(&mut guard, &enemies).views().len(), 1);
+        container.apply_pending_blocking(&mut guard);
+        assert_eq!(
+            container.enter_blocking(&mut guard, &enemies).views().len(),
+            1
+        );
 
         end_view_sender.send(()).expect("the other thread waits");
         other.join().expect("the other thread panicked");
     });
 
     // Handed over when the session ended; applied then or now.
-    container.apply_pending(&mut guard);
-    assert_eq!(container.enter(&mut guard, &enemies).views().len(), 0);
+    container.apply_pending_blocking(&mut guard);
+    assert_eq!(
+        container.enter_blocking(&mut guard, &enemies).views().len(),
+        0
+    );
 }
 
 /// A task that is spawned on a runtime with several threads may go on, after an `await`, on
@@ -405,7 +411,7 @@ async fn what_a_task_queues_keeps_its_order_across_awaits() {
         async move {
             let mut guard = TaskGuard::new();
             let descriptor = container.view_descriptor(component_types!(Position));
-            let session = container.enter(&mut guard, &descriptor);
+            let session = container.enter_blocking(&mut guard, &descriptor);
             let view = session.views();
             let components!(position) = view.get(enemy).expect("the enemy exists");
 
@@ -427,7 +433,7 @@ async fn what_a_task_queues_keeps_its_order_across_awaits() {
     task.await.expect("the task panicked");
 
     let mut guard = TaskGuard::new();
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     assert_eq!(
         positions(&container, &mut guard, &[enemy]),
         [Some(Position(23))]
@@ -444,7 +450,7 @@ fn what_another_thread_queues_through_a_view_keeps_its_place() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         let components!(position) = view.get(enemy).expect("the enemy exists");
 
@@ -458,7 +464,7 @@ fn what_another_thread_queues_through_a_view_keeps_its_place() {
         // Neither is applied during the session.
         assert_eq!(*position, Position(1));
     }
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(
         positions(&container, &mut guard, &[enemy]),
@@ -474,7 +480,7 @@ fn a_session_can_be_shared_with_other_threads() {
     let descriptor = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         std::thread::scope(|scope| {
             for enemy in &enemies[..2] {
                 let session = &session;
@@ -499,7 +505,7 @@ fn a_session_that_ends_on_another_thread_hands_over_what_was_queued() {
     let container = container();
     let enemy = add(&container, enemy(1));
 
-    let session = container.enter(&mut guard, ());
+    let session = container.enter_blocking(&mut guard, ());
     session.remove_later(enemy);
     std::thread::scope(|scope| {
         scope.spawn(move || drop(session));
@@ -507,7 +513,7 @@ fn a_session_that_ends_on_another_thread_hands_over_what_was_queued() {
 
     // Another guard finds the removal in the queue.
     let mut other_guard = TaskGuard::new();
-    container.apply_pending(&mut other_guard);
+    container.apply_pending_blocking(&mut other_guard);
     assert_eq!(positions(&container, &mut other_guard, &[enemy]), [None]);
 }
 
@@ -519,7 +525,7 @@ fn guards_queue_independently() {
     let rock = add(&container, rock(1));
     let enemies = container.view_descriptor(component_types!(Color));
 
-    let session = container.enter(&mut viewing, &enemies);
+    let session = container.enter_blocking(&mut viewing, &enemies);
     let _view = session.views();
     // The other guard has a session, this one has none: the removal waits in this guard,
     // and entering a session of it hands the removal over and applies it, since no view
@@ -538,7 +544,7 @@ fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
     let all_positions = container.view_descriptor(component_types!(Position));
 
     {
-        let session = container.enter(&mut viewing, &all_positions);
+        let session = container.enter_blocking(&mut viewing, &all_positions);
         // Queued first, but it stays with the guard until the session ends.
         session.bulk_update_later(&all_positions, |_index, components!(mut position)| {
             position.0 *= 3
@@ -553,7 +559,7 @@ fn what_a_session_queued_goes_behind_what_reached_the_queue_before_its_end() {
         queueing.hand_over();
     }
 
-    container.apply_pending(&mut viewing);
+    container.apply_pending_blocking(&mut viewing);
     assert_eq!(
         positions(&container, &mut viewing, &[rock]),
         [Some(Position((1 + 10) * 3))]
@@ -569,7 +575,7 @@ fn what_a_guard_queued_is_applied_by_others_once_it_is_handed_over() {
 
     container.remove_later(&queueing, rocks[0]);
     // The removal is still with its guard.
-    container.apply_pending(&mut applying);
+    container.apply_pending_blocking(&mut applying);
     assert_eq!(
         positions(&container, &mut applying, &rocks),
         [Some(Position(1)), Some(Position(2))]
@@ -577,7 +583,7 @@ fn what_a_guard_queued_is_applied_by_others_once_it_is_handed_over() {
 
     queueing.hand_over();
     container.remove_later(&queueing, rocks[1]);
-    container.apply_pending(&mut applying);
+    container.apply_pending_blocking(&mut applying);
     // The first removal reached the queue, the second one waits in the guard again.
     assert_eq!(
         positions(&container, &mut applying, &rocks),
@@ -596,19 +602,19 @@ fn a_guard_that_is_dropped_hands_over_what_it_queued() {
         container.remove_later(&queueing, rock);
     }
 
-    container.apply_pending(&mut applying);
+    container.apply_pending_blocking(&mut applying);
     assert_eq!(positions(&container, &mut applying, &[rock]), [None]);
 }
 
 #[test]
-fn apply_pending_applies_what_its_guard_queued() {
+fn apply_pending_blocking_applies_what_its_guard_queued() {
     let mut guard = TaskGuard::new();
     let mut other = TaskGuard::new();
     let container = container();
     let rock = add(&container, rock(1));
 
     container.remove_later(&guard, rock);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 
     assert_eq!(positions(&container, &mut other, &[rock]), [None]);
 }
@@ -618,7 +624,7 @@ fn what_a_guard_queued_goes_behind_what_reached_the_queue_before_it_is_handed_ov
     let all_positions =
         |container: &Container| container.view_descriptor(component_types!(Position));
     // The other guard's update reaches the queue first; this guard's comes behind it, when
-    // `apply_pending` is called through this guard and when a session of it starts.
+    // `apply_pending_blocking` is called through this guard and when a session of it starts.
     for hands_over_by_applying in [true, false] {
         let mut guard = TaskGuard::new();
         let mut other = TaskGuard::new();
@@ -635,7 +641,7 @@ fn what_a_guard_queued_goes_behind_what_reached_the_queue_before_it_is_handed_ov
         other.hand_over();
 
         if hands_over_by_applying {
-            container.apply_pending(&mut guard);
+            container.apply_pending_blocking(&mut guard);
         }
         assert_eq!(
             positions(&container, &mut guard, &[rock]),
@@ -652,9 +658,9 @@ fn what_a_session_queued_waits_for_a_session_that_reads_its_object_type() {
     let rock = add(&container, rock(1));
     let all_positions = container.view_descriptor(component_types!(Position));
 
-    let reading = container.enter(&mut viewing, &all_positions);
+    let reading = container.enter_blocking(&mut viewing, &all_positions);
     {
-        let session = container.enter(&mut queueing, ());
+        let session = container.enter_blocking(&mut queueing, ());
         session.remove_later(rock);
     }
     // The removal could not be applied when its session ended: the rocks are being read.
@@ -672,14 +678,14 @@ fn what_is_queued_in_a_leaked_session_is_handed_over_when_the_guard_is_dropped()
 
     {
         let mut guard = TaskGuard::new();
-        let session = container.enter(&mut guard, ());
+        let session = container.enter_blocking(&mut guard, ());
         session.remove_later(rock);
         // The session never ends, so the guard keeps the removal.
         std::mem::forget(session);
     }
 
     let mut guard = TaskGuard::new();
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     assert_eq!(positions(&container, &mut guard, &[rock]), [None]);
 }
 
@@ -700,7 +706,7 @@ fn entering_a_session_applies_only_up_to_an_object_type_that_another_thread_read
             let (container, counted_objects) = (&container, &counted_objects);
             move || {
                 let mut guard = TaskGuard::new();
-                let session = container.enter(&mut guard, counted_objects);
+                let session = container.enter_blocking(&mut guard, counted_objects);
                 let _view = session.views();
                 viewing_sender.send(()).expect("the main thread waits");
                 release_receiver.recv().expect("the main thread releases");
@@ -734,7 +740,7 @@ pub struct EntersOnDrop(Container);
 impl Drop for EntersOnDrop {
     fn drop(&mut self) {
         let mut guard = TaskGuard::new();
-        let _session = self.0.enter(&mut guard, ());
+        let _session = self.0.enter_blocking(&mut guard, ());
     }
 }
 
@@ -756,7 +762,7 @@ fn entering_a_session_in_the_drop_of_a_removed_component_panics() {
     );
 
     container.remove_later(&guard, entering);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
 }
 
 pub struct PanicsOnDrop;
@@ -790,11 +796,11 @@ fn the_operations_behind_one_that_panics_are_applied_by_the_next_call() {
     container.remove_later(&guard, panicking);
     container.remove_later(&guard, rock);
     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        container.apply_pending(&mut guard);
+        container.apply_pending_blocking(&mut guard);
     }));
     assert!(applied.is_err());
 
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     assert_eq!(positions(&container, &mut guard, &[rock]), [None]);
 }
 
@@ -825,7 +831,7 @@ fn the_operations_queued_after_one_whose_drop_panics_are_applied() {
         },
     );
     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        container.apply_pending(&mut guard);
+        container.apply_pending_blocking(&mut guard);
     }));
 
     // The update was applied before it was dropped.
@@ -836,7 +842,7 @@ fn the_operations_queued_after_one_whose_drop_panics_are_applied() {
     );
 
     container.remove_later(&guard, rocks[0]);
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     assert_eq!(
         positions(&container, &mut guard, &rocks),
         [None, Some(Position(12))]

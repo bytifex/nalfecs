@@ -41,7 +41,7 @@ fn container() -> Container {
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     let mut guard = TaskGuard::new();
     container
-        .add(&mut guard, object)
+        .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
 }
 
@@ -70,7 +70,7 @@ fn rock() -> Rock {
 fn chunk_lens(container: &Container, chunks: usize) -> Vec<Vec<usize>> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
 
     session
         .views()
@@ -88,7 +88,7 @@ fn chunk_lens(container: &Container, chunks: usize) -> Vec<Vec<usize>> {
 fn healths(container: &Container) -> Vec<(ObjectIndex, i32)> {
     let mut guard = TaskGuard::new();
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
 
     let mut healths = Vec::new();
     session
@@ -144,7 +144,7 @@ fn the_chunks_say_how_many_they_are() {
         add(&container, rock());
     }
     let descriptor = container.view_descriptor(component_types!(Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let rocks = view
         .object_types()
@@ -175,7 +175,7 @@ fn the_chunks_give_each_object_once_with_its_index_in_the_order_of_a_view() {
     }
     let expected = healths(&container);
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
 
     for chunks in [1, 2, 3, 7, 20] {
         let mut visited = Vec::new();
@@ -203,7 +203,7 @@ fn a_chunk_can_be_split_again() {
         add(&container, enemy(health));
     }
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
 
     let mut visited = Vec::new();
     for object_type in session.views().object_types() {
@@ -230,7 +230,7 @@ fn a_chunk_can_be_copied_and_read_again() {
         add(&container, enemy(health));
     }
     let descriptor = container.view_descriptor(component_types!(Health));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
     let last = view
         .object_types()
@@ -263,7 +263,7 @@ fn chunks_are_read_on_several_threads() {
     }
     add(&container, rock());
     let descriptor = container.view_descriptor(component_types!(Health, Position));
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
 
     let total: i32 = thread::scope(|scope| {
@@ -300,17 +300,17 @@ fn a_component_of_a_later_chunk_knows_its_change_and_whether_it_was_added() {
         .collect();
     let descriptor = container.view_descriptor(component_types!(Health));
     // The descriptor has seen the four enemies as they are.
-    container.enter(&mut guard, &descriptor).views();
+    container.enter_blocking(&mut guard, &descriptor).views();
 
     container.bulk_update_later(&guard, &descriptor, |_index, components!(mut health)| {
         if health.0 == 2 {
             health.0 = 20;
         }
     });
-    container.apply_pending(&mut guard);
+    container.apply_pending_blocking(&mut guard);
     enemies.push(add(&container, enemy(4)));
 
-    let session = container.enter(&mut guard, &descriptor);
+    let session = container.enter_blocking(&mut guard, &descriptor);
     let states: Vec<Vec<_>> = session
         .views()
         .object_types()
@@ -349,7 +349,7 @@ fn an_update_queued_through_a_later_chunk_reaches_its_object() {
     let descriptor = container.view_descriptor(component_types!(Health));
 
     {
-        let session = container.enter(&mut guard, &descriptor);
+        let session = container.enter_blocking(&mut guard, &descriptor);
         let view = session.views();
         thread::scope(|scope| {
             for chunk in view
