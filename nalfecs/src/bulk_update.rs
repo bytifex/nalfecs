@@ -24,6 +24,22 @@ struct BulkUpdatePart {
     component_container_ids: SboVec<ComponentContainerId, 8>,
 }
 
+/// `ids` are the ids of the component containers of a component list, in list order.
+///
+/// # Panics
+///
+/// If two of them are the same, which is a list that names a component type twice: a bulk
+/// update writes all the components of an object at the same time.
+#[track_caller]
+pub(crate) fn assert_no_component_type_twice(ids: &[ComponentContainerId]) {
+    assert!(
+        ids.iter()
+            .enumerate()
+            .all(|(position, id)| !ids[..position].contains(id)),
+        "a bulk update can't name a component type twice"
+    );
+}
+
 impl<L, F> BulkUpdate<L, F> {
     /// `parts` are the parts of a view descriptor for the list `L`.
     ///
@@ -35,17 +51,11 @@ impl<L, F> BulkUpdate<L, F> {
         let parts = parts
             .iter()
             .map(|part| {
-                let ids = &part.component_container_ids;
-                assert!(
-                    ids.iter()
-                        .enumerate()
-                        .all(|(position, id)| !ids[..position].contains(id)),
-                    "a bulk update can't name a component type twice"
-                );
+                assert_no_component_type_twice(&part.component_container_ids);
 
                 BulkUpdatePart {
                     object_container_index: part.object_container_index,
-                    component_container_ids: ids.clone(),
+                    component_container_ids: part.component_container_ids.clone(),
                 }
             })
             .collect();

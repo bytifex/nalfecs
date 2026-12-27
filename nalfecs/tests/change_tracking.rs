@@ -175,6 +175,39 @@ fn a_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
 }
 
 #[test]
+fn a_split_bulk_update_marks_what_it_writes_and_not_what_it_reads() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let enemies = [1, 20, 300, 4000].map(|health| add(&container, enemy(health)));
+    let healths = container.view_descriptor(component_types!(Health));
+    health_changes(&container, &healths, &enemies);
+
+    container.bulk_update_split(&mut guard, &healths, |enemies| {
+        for chunk in enemies.chunks(2) {
+            chunk.for_each(|_index, components!(mut health)| {
+                match health.0 {
+                    // Read only.
+                    1 | 4000 => {}
+                    20 => health.set(Health(21)),
+                    // Written through the accessor.
+                    _ => health.0 += 1,
+                }
+            });
+        }
+    });
+
+    assert_eq!(
+        health_changes(&container, &healths, &enemies),
+        [
+            Change::Unchanged,
+            Change::Changed,
+            Change::Changed,
+            Change::Unchanged
+        ]
+    );
+}
+
+#[test]
 fn a_component_that_is_not_tracked_says_so() {
     let mut guard = TaskGuard::new();
     let container = container();

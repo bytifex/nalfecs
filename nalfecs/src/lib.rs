@@ -2,6 +2,7 @@ mod add_object;
 mod apply_scope;
 mod bulk_update;
 mod change;
+mod chunks_mut;
 mod component_container;
 mod component_containers;
 mod component_list;
@@ -29,6 +30,7 @@ mod view_on_error;
 mod would_block;
 
 pub use change::Change;
+pub use chunks_mut::{ChunkMut, ChunksMut};
 pub use component_container::{ComponentContainer, ComponentContainerId};
 pub use component_containers::ComponentContainers;
 pub use component_list::{ComponentList, ComponentListItem, ComponentTypes, Required};

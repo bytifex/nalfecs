@@ -11,7 +11,8 @@ use crate::{
     WouldBlock,
     add_object::AddObject,
     apply_scope::{self, ApplyScope},
-    bulk_update::BulkUpdate,
+    bulk_update::{self, BulkUpdate},
+    chunks_mut::ChunkMut,
     object_container::{ObjectContainer, ObjectContainerOf},
     pending::{PendingQueue, RemoveObject},
     tick::ChangeClock,
@@ -399,6 +400,109 @@ impl Container {
 
         // Without an object type there is no object to call `update` for.
         (!descriptor.parts.is_empty()).then(|| BulkUpdate::new(&descriptor.parts, update))
+    }
+
+    /// Gives the objects that `descriptor` covers to `run`, with their components for
+    /// writing, so that the caller can split them and update the chunks on several threads.
+    ///
+    /// `run` is called once for each object type that has such objects, with those objects
+    /// as one [`ChunkMut`]. It can update them itself with
+    /// [`for_each`](ChunkMut::for_each), or split them with [`chunks`](ChunkMut::chunks) and
+    /// send each chunk to another thread; [`len`](ChunkMut::len) says whether that is worth
+    /// it. The objects of a chunk that `for_each` is not called on are left as they are.
+    /// The container starts no thread itself.
+    ///
+    /// The update happens during the call and is not queued, and what is queued is not
+    /// applied first. Like [`try_add`](Self::try_add), it waits until no session reads an
+    /// object type, and takes `guard` by `&mut` so that the guard can't have one. The object
+    /// types are locked for writing one after the other, each for its call of `run`.
+    ///
+    /// Entering a session panics in `run` on the calling thread, and in the closure of
+    /// `for_each` on any thread. Elsewhere on another thread, a session that reads the object
+    /// type waits until `run` returns, so `run` must not wait for that thread.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard, component_types, components};
+    /// # pub struct Health(pub u32);
+    /// # #[nalfecs::object]
+    /// # pub struct Monster { health: Health }
+    /// # let container = Container::builder().with_container_of::<Monster>().build();
+    /// # let mut guard = TaskGuard::new();
+    /// # let monsters = (0..100).map(|health| Monster { health: Health(health) });
+    /// # container.try_add_many(&mut guard, monsters, |_index| {})?;
+    /// let descriptor = container.view_descriptor(component_types!(Health));
+    ///
+    /// container.bulk_update_split(&mut guard, &descriptor, |monsters| {
+    ///     std::thread::scope(|scope| {
+    ///         for chunk in monsters.chunks(4) {
+    ///             scope.spawn(move || {
+    ///                 chunk.for_each(|_index, components!(mut health)| health.0 += 1);
+    ///             });
+    ///         }
+    ///     });
+    /// });
+    /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container, if its list names a component type
+    /// twice, or if the current thread is applying queued operations; use
+    /// [`bulk_update_later`](Self::bulk_update_later) there.
+    #[track_caller]
+    pub fn bulk_update_split<L: ComponentList>(
+        &self,
+        _guard: &mut TaskGuard,
+        descriptor: &ViewDescriptor<L>,
+        mut run: impl for<'c> FnMut(ChunkMut<'c, L>),
+    ) {
+        apply_scope::assert_not_applying(
+            "`bulk_update_split` can't be called",
+            "use `bulk_update_later` there",
+        );
+        self.assert_created(descriptor);
+        for part in descriptor.parts.iter() {
+            bulk_update::assert_no_component_type_twice(&part.component_container_ids);
+        }
+
+        // `run` is called below with an object type locked for writing. The mark makes what
+        // would wait for that lock forever panic instead, as it does in a queued operation.
+        let _scope = ApplyScope::enter();
+
+        for part in descriptor.parts.iter() {
+            let Some(object_container) = self
+                .shared
+                .object_containers
+                .get(part.object_container_index.position())
+            else {
+                continue;
+            };
+            let mut objects = object_container.objects().write();
+
+            {
+                let (indices, mut all_component_containers) = objects.split_mut();
+                // No two ids are the same, so each component container is taken once.
+                let mut component_containers = part.component_container_ids.iter().map(|id| {
+                    all_component_containers
+                        .get_mut(usize::from(*id))
+                        .and_then(Option::take)
+                });
+
+                if let Some(slices) = L::slices_mut(&mut component_containers)
+                    && !indices.is_empty()
+                {
+                    run(ChunkMut::new(
+                        part.object_container_index,
+                        indices,
+                        slices,
+                        self.shared.clock.next(),
+                    ));
+                }
+            }
+
+            // The threads that waited meanwhile come before any thread that arrives later.
+            parking_lot::RwLockWriteGuard::unlock_fair(objects);
+        }
     }
 
     /// Applies what `guard` has queued, and the operations that reached the queue before the

@@ -113,6 +113,14 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         position: usize,
         tick: Tick,
     ) -> Option<Self::Mut<'s>>;
+
+    /// The first `mid` components of `slice`, and the rest. A slice that is shorter than
+    /// `mid` is the first part as a whole.
+    #[doc(hidden)]
+    fn split_slice_mut<'m>(
+        slice: Self::SliceMut<'m>,
+        mid: usize,
+    ) -> (Self::SliceMut<'m>, Self::SliceMut<'m>);
 }
 
 impl<C: 'static> ComponentListItem for Required<C> {
@@ -172,6 +180,13 @@ impl<C: 'static> ComponentListItem for Required<C> {
         tick: Tick,
     ) -> Option<Self::Mut<'s>> {
         slice.at_mut(position, tick)
+    }
+
+    fn split_slice_mut<'m>(
+        slice: Self::SliceMut<'m>,
+        mid: usize,
+    ) -> (Self::SliceMut<'m>, Self::SliceMut<'m>) {
+        slice.split_at(mid)
     }
 }
 
@@ -253,6 +268,31 @@ impl<'m, C: 'static> ComponentSliceMut<'m, C> {
             components,
             changed_at,
         })
+    }
+
+    /// The first `mid` components, and the rest. All of them are the first part if there
+    /// are fewer.
+    fn split_at(self, mid: usize) -> (Self, Self) {
+        let (components, rest_of_components) =
+            self.components.split_at_mut(mid.min(self.components.len()));
+        let (changed_at, rest_of_changed_at) = match self.changed_at {
+            Some(changed_at) => {
+                let (changed_at, rest) = changed_at.split_at_mut(mid.min(changed_at.len()));
+                (Some(changed_at), Some(rest))
+            }
+            None => (None, None),
+        };
+
+        (
+            Self {
+                components,
+                changed_at,
+            },
+            Self {
+                components: rest_of_components,
+                changed_at: rest_of_changed_at,
+            },
+        )
     }
 
     /// The component at `position`. What is written through it counts as changed at `tick`.
@@ -362,6 +402,13 @@ pub trait ComponentList: sealed::Sealed + 'static {
         position: usize,
         tick: Tick,
     ) -> Option<Self::Muts<'s>>;
+
+    /// The first `mid` components of every slice, and the rest of every slice.
+    #[doc(hidden)]
+    fn split_slices_mut<'m>(
+        slices: Self::SlicesMut<'m>,
+        mid: usize,
+    ) -> (Self::SlicesMut<'m>, Self::SlicesMut<'m>);
 }
 
 impl ComponentList for () {
@@ -430,6 +477,13 @@ impl ComponentList for () {
         _tick: Tick,
     ) -> Option<Self::Muts<'s>> {
         Some(())
+    }
+
+    fn split_slices_mut<'m>(
+        _slices: Self::SlicesMut<'m>,
+        _mid: usize,
+    ) -> (Self::SlicesMut<'m>, Self::SlicesMut<'m>) {
+        ((), ())
     }
 }
 
@@ -520,6 +574,16 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
             Head::at_mut(head, position, tick)?,
             Tail::muts(tail, position, tick)?,
         ))
+    }
+
+    fn split_slices_mut<'m>(
+        (head, tail): Self::SlicesMut<'m>,
+        mid: usize,
+    ) -> (Self::SlicesMut<'m>, Self::SlicesMut<'m>) {
+        let (head, rest_of_head) = Head::split_slice_mut(head, mid);
+        let (tail, rest_of_tail) = Tail::split_slices_mut(tail, mid);
+
+        ((head, tail), (rest_of_head, rest_of_tail))
     }
 }
 
