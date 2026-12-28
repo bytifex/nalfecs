@@ -1,5 +1,5 @@
 /// Names one object container of a `Container`. There is one per object type.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectContainerIndex(usize);
 
 impl ObjectContainerIndex {

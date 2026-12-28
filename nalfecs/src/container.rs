@@ -77,6 +77,18 @@ pub struct Container {
     shared: Arc<ContainerShared>,
 }
 
+impl ObjectIndex {
+    /// The same index with the object type `T`, or `None` if the index is not of an object of
+    /// type `T` in `container`, which is the container that the index is from.
+    ///
+    /// It tells the type only: the object may have been removed.
+    pub fn typed<T: Object>(self, container: &Container) -> Option<ObjectIndex<T>> {
+        let of_type = container.shared.object_container_index_of::<T>()?;
+
+        (self.object_container_index == of_type).then(|| self.cast())
+    }
+}
+
 impl Container {
     /// A builder for a container, which is given the object types that the container stores.
     pub fn builder() -> ContainerBuilder {
@@ -350,7 +362,8 @@ impl Container {
     /// When queued operations are applied is not specified, except that
     /// [`apply_pending_blocking`](Self::apply_pending_blocking) applies those that have reached the
     /// queue.
-    pub fn remove_later(&self, guard: &TaskGuard, index: ObjectIndex) {
+    pub fn remove_later(&self, guard: &TaskGuard, index: impl Into<ObjectIndex>) {
+        let index = index.into();
         guard.buffer(&self.shared.pending, RemoveObject { index });
     }
 

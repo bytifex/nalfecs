@@ -155,7 +155,8 @@ impl<D> Session<'_, D> {
     }
 
     /// Queues the removal of an object, like [`Container::remove_later`].
-    pub fn remove_later(&self, index: ObjectIndex) {
+    pub fn remove_later(&self, index: impl Into<ObjectIndex>) {
+        let index = index.into();
         self.core.guard.buffer(
             &self.core.container.shared().pending,
             RemoveObject { index },

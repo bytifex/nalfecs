@@ -86,7 +86,8 @@ impl<'a, L: ComponentList> View<'a, L> {
 
     /// The components of the object, or `None` if the object doesn't exist or lacks a component
     /// of the list.
-    pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'_>> {
+    pub fn get(&self, index: impl Into<ObjectIndex>) -> Option<L::Refs<'_>> {
+        let index = index.into();
         let (descriptor_part, part) =
             self.descriptor_parts
                 .iter()
@@ -391,7 +392,8 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// }
     /// # assert_eq!(sum, 1.0);
     /// ```
-    pub fn get(&self, index: ObjectIndex) -> Option<L::Refs<'v>> {
+    pub fn get(&self, index: impl Into<ObjectIndex>) -> Option<L::Refs<'v>> {
+        let index = index.into();
         if index.object_container_index != self.object_container.index {
             return None;
         }
