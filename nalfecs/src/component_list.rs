@@ -36,7 +36,7 @@ pub struct Required<C> {
     _component: PhantomData<fn() -> C>,
 }
 
-/// One entry of a [`ComponentList`]: [`Required`].
+/// One entry of a [`ComponentList`].
 pub trait ComponentListItem: sealed::SealedItem + 'static {
     /// The component of one object for reading.
     type Ref<'v>: Copy;

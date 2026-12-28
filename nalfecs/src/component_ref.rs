@@ -8,7 +8,7 @@ use crate::{
 /// Where a view's components of one object type come from: the view's session, and what the
 /// session recorded for that object type and the view's descriptor.
 ///
-/// Both live in the session, so a view and a component reference only point to them.
+/// Both live in the session; this points to them.
 #[derive(Clone, Copy)]
 pub struct ComponentSource<'v> {
     pub(crate) session: &'v SessionCore<'v>,

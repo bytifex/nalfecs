@@ -55,7 +55,8 @@ pub(crate) struct ContainerShared {
     pub(crate) object_containers: Vec<Box<dyn ObjectContainer>>,
     object_container_indices_by_type:
         HashMap<TypeId, ObjectContainerIndex, BuildHasherDefault<TypeIdHasher>>,
-    /// Shared with the guards that keep operations for it during a session.
+    /// The container's queued operations, in an `Arc` of their own so that they can be referred
+    /// to without the rest of what is shared.
     pub(crate) pending: Arc<PendingQueue>,
     pub(crate) clock: ChangeClock,
 }
@@ -127,10 +128,8 @@ impl Container {
     /// it. The session's views are read from [`Session::views`].
     ///
     /// It locks every object type that a descriptor covers for reading, each of them once. It waits
-    /// for an object type that a thread is writing, or is waiting to write in
-    /// [`add_blocking`](Self::add_blocking) or
-    /// [`apply_pending_blocking`](Self::apply_pending_blocking): sessions don't keep writers out
-    /// forever.
+    /// for an object type that a thread is writing, or is waiting to write, e.g. in
+    /// [`add_blocking`](Self::add_blocking): sessions don't keep writers out forever.
     ///
     /// # Panics
     ///
@@ -146,7 +145,7 @@ impl Container {
         let locking = Session::prepare(self, guard, &descriptors, WhenLocked::Wait);
         // The locks are collected here and the session is built from them in one expression,
         // in the caller's place: `enter_blocking` is always inlined. A function that returned the
-        // finished session moved the locks twice, with their room for 8 object types.
+        // finished session moved the locks twice.
         let mut locked = Locked::default();
         if let Err(WouldBlock) = descriptors.lock(&locking, &mut locked) {
             unreachable!("waiting for a lock doesn't fail");

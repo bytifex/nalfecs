@@ -367,8 +367,8 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// The components of the object, or `None` if the object is not of this object type or
     /// doesn't exist.
     ///
-    /// For many lookups of objects of one object type, this is faster than [`View::get`],
-    /// which finds where the object type stores its components on every call.
+    /// It looks up only the object: where the object type stores its components is known
+    /// already, which makes it fast for many lookups of objects of one object type.
     ///
     /// ```
     /// # use nalfecs::{Container, TaskGuard, component_types, components};

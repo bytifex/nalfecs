@@ -113,8 +113,8 @@ impl PendingQueue {
     }
 
     /// Applies the operations queued before the call to the objects in `object_containers`, in
-    /// the order they were queued, and behind them `operations`, which are a guard's and not
-    /// empty if they are given.
+    /// the order they were queued, and behind them `operations`, which are not empty if they
+    /// are given.
     ///
     /// It waits for the object containers it needs. Each object container it locks that
     /// tracks changes gets a new tick from `clock` for its changes.
@@ -137,7 +137,7 @@ impl PendingQueue {
 
         match operations {
             Some(operations) if nothing_is_queued => {
-                // The guard's operations become the batch, without a way through the queue.
+                // The given operations become the batch, without a way through the queue.
                 // What other threads queue from now on comes behind them.
                 std::mem::swap(&mut batch.operations, operations);
                 // Operations stay in the batch if one panics.
@@ -171,8 +171,9 @@ impl PendingQueue {
     ///
     /// It does nothing if the current thread is applying queued operations already, or if
     /// another thread is applying. The caller's guard must not have a session.
-    // Inlined for the reason given at `ChangeClock::latest`: a session that finds nothing
-    // queued, when it starts and when it ends, only reads the flag.
+    // Marked `#[inline]` because it is not generic: without the mark it may stay a call from
+    // code that is built in another crate. Inlined, a call that finds nothing queued only reads
+    // the flag.
     #[inline]
     pub(crate) fn try_apply(&self, object_containers: &ObjectContainers, clock: &ChangeClock) {
         if self.maybe_pending.load(Ordering::Acquire) {
@@ -264,8 +265,7 @@ impl Batch {
         when_busy: WhenBusy,
         clock: &ChangeClock,
     ) -> Result<(), WouldBlock> {
-        // Decided here, so that a batch without operations costs no call. That is the batch
-        // at the start of most rounds.
+        // Decided here, so that a batch without operations costs no call.
         if self.operations.is_empty() {
             return Ok(());
         }

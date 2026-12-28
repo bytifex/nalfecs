@@ -136,7 +136,7 @@ pub(crate) trait ObjectContainer: Any + Send + Sync {
     ///
     /// A thread that waits to write keeps new readers out, so readers don't starve it. That
     /// makes a second read lock of a thread that holds one a deadlock, when a writer waits in
-    /// between: a session locks each object type once.
+    /// between: a thread must not lock it for reading while it holds it locked.
     fn objects(&self) -> &RwLock<dyn ErasedObjects>;
 
     /// The id of the component container that stores the components of type `component_type`,

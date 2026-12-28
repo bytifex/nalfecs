@@ -20,9 +20,8 @@ use crate::{
 ///   the container, in the order they were queued, and the queue is applied as far as that
 ///   needs no waiting.
 ///
-/// A [`Container::add_blocking`] or [`Container::apply_pending_blocking`] of another task waits for
-/// the sessions that read the object types it writes, so a session should end when its reading
-/// does.
+/// A call of another task that writes at once, e.g. [`Container::add_blocking`], waits for the
+/// sessions that read the object types it writes, so a session should end when its reading does.
 ///
 /// A session can be shared by threads and sent to another one, and so can its views. The
 /// threads that queue through one session wait for each other while they queue; a session per
@@ -60,8 +59,7 @@ pub struct Session<'a, D> {
     descriptors: D,
 }
 
-/// What a session has that does not depend on the type of its descriptors. The session's
-/// views and their component references point to it.
+/// What a session has that does not depend on the type of its descriptors.
 pub(crate) struct SessionCore<'a> {
     pub(crate) container: &'a Container,
     pub(crate) guard: &'a mut TaskGuard,

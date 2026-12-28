@@ -88,7 +88,8 @@ impl<'a> Locking<'a> {
     /// are in the order of their object containers, and no two are about the same one.
     ///
     /// The locks are added to `locked`. If it fails, `locked` has the locks taken until then.
-    // Never inlined: `enter_blocking` is inlined into its caller, and this is the large part of it.
+    // Never inlined, so that this large function exists once and not in every place it is
+    // called from.
     #[inline(never)]
     fn lock_parts<'p>(
         &self,
@@ -190,8 +191,7 @@ pub struct LockedObjectContainer<'a> {
 /// What a session knows about one part of its descriptors: one object container that one
 /// descriptor covers.
 ///
-/// It holds no reference into the session, so that the session can keep it. Views and
-/// component references point to it.
+/// It holds no reference into the session, so that the session can keep it.
 pub struct LockedPart {
     /// The tick of the latest round of changes that the previous view of the same part could
     /// see.
@@ -356,8 +356,8 @@ mod sealed {
     impl<L> Sealed for ViewDescriptorOn<'_, L> {}
 }
 
-/// A list of view descriptors for [`Container::enter_blocking`](crate::Container::enter_blocking),
-/// of any length: `view_descriptors!(&bodies, &targets)`.
+/// A list of view descriptors to enter a [`Session`](crate::Session) with, of any length:
+/// `view_descriptors!(&bodies, &targets)`.
 ///
 /// An entry is a reference to a [`ViewDescriptor`], or what [`ViewDescriptor::on`] returns.
 /// The session's views come as a list in the same order, which [`views!`](crate::views) takes
