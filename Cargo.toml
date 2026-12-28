@@ -11,11 +11,11 @@ edition = "2024"
 
 [workspace.dependencies]
 quote = "1.0.47"
-proc-macro2 = "1.0.107"
-syn = { version = "3.0.10", default-features = false }
+proc-macro2 = "1.0.113"
+syn = { version = "3.0.12", default-features = false }
 # `send_guard`: a view holds lock guards, and can change its thread with the task it is in.
 parking_lot = { version = "0.13.0", features = ["send_guard"] }
-tokio = "1.55.0"
+tokio = "1.55.1"
 rand = "0.10.5"
 trybuild = "1.0.128"
 bytifex-utils = { git = "https://github.com/bytifex/bytifex-utils.git" }

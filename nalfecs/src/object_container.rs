@@ -4,10 +4,11 @@ use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
 use parking_lot::RwLock;
 
 use crate::{
-    ComponentContainerId, ComponentContainers, Object, ObjectIndexInObjectContainer, tick::Tick,
+    ComponentContainerId, ComponentContainers, InObjectContainer, Object,
+    ObjectIndexInObjectContainer, tick::Tick,
 };
 
-pub(crate) type ObjectIndices = DenseSlotMap<(), ObjectIndexInObjectContainer>;
+pub(crate) type ObjectIndices = DenseSlotMap<(), InObjectContainer>;
 
 /// The objects of one object type: their indices, and their components in the component
 /// containers `C`.
