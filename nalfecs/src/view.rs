@@ -1,7 +1,7 @@
 use std::{iter::Sum, marker::PhantomData};
 
 use crate::{
-    ComponentList, ObjectIndex, ObjectIndexInObjectContainer,
+    AnyObject, ComponentList, ObjectIndex, ObjectIndexInObjectContainer,
     chunks::{Chunk, Chunks},
     component_ref::ComponentSource,
     session::SessionCore,
@@ -16,24 +16,30 @@ use crate::{
 ///
 /// A view is a few references into its session, so it is cheap to take and to copy.
 ///
+/// `T` is the type of the objects, if the view is on one object type only
+/// ([`ViewDescriptor::on`](crate::ViewDescriptor::on)): the view then hands out the index of
+/// each object as an `ObjectIndex<T>`. Any other view hands out [`ObjectIndex`]es without an
+/// object type.
+///
 /// A view can be sent to another thread, and held across an `.await`; see
 /// [`TaskGuard`](crate::TaskGuard) for what to keep in mind then.
-pub struct View<'a, L> {
+pub struct View<'a, L, T = AnyObject> {
     session: &'a SessionCore<'a>,
     /// What the view's descriptor knows about each object container it covers.
     descriptor_parts: &'a [ViewDescriptorPart],
     /// What the session recorded for each of them, in the same order.
     parts: &'a [LockedPart],
     _component_list: PhantomData<fn() -> L>,
+    _object_type: PhantomData<fn() -> T>,
 }
 
-impl<L> Clone for View<'_, L> {
+impl<L, T> Clone for View<'_, L, T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<L> Copy for View<'_, L> {}
+impl<L, T> Copy for View<'_, L, T> {}
 
 /// What a lock taker does when a lock is held by a writer.
 #[derive(Clone, Copy)]
@@ -42,7 +48,7 @@ pub(crate) enum WhenLocked {
     GiveUp,
 }
 
-impl<'a, L: ComponentList> View<'a, L> {
+impl<'a, L: ComponentList, T> View<'a, L, T> {
     /// A view of `descriptor_parts`, which are parts of a view descriptor for the list `L`.
     /// The session that `locked` comes from has locked their object containers, and `locked`
     /// has what it recorded for them at its front.
@@ -62,6 +68,7 @@ impl<'a, L: ComponentList> View<'a, L> {
             descriptor_parts,
             parts,
             _component_list: PhantomData,
+            _object_type: PhantomData,
         }
     }
 
@@ -105,7 +112,7 @@ impl<'a, L: ComponentList> View<'a, L> {
             .object_indices()
             .position_of(index.object_index_in_object_container)?;
 
-        ViewObjectType::<L>::new(self.session, descriptor_part, part).at(position)
+        ViewObjectType::<L, T>::new(self.session, descriptor_part, part).at(position)
     }
 
     /// Iterates over the object types of the view, with the objects of each type.
@@ -138,11 +145,12 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// }
     /// # assert_eq!(sum, 2.0);
     /// ```
-    pub fn object_types(&self) -> ViewObjectTypes<'_, L> {
+    pub fn object_types(&self) -> ViewObjectTypes<'_, L, T> {
         ViewObjectTypes {
             session: self.session,
             parts: self.descriptor_parts.iter().zip(self.parts),
             _component_list: PhantomData,
+            _object_type: PhantomData,
         }
     }
 
@@ -165,7 +173,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     ///     position.update_later(move |position| position.0 = moved);
     /// });
     /// ```
-    pub fn for_each<'v>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>)) {
+    pub fn for_each<'v>(&'v self, mut f: impl FnMut(ObjectIndex<T>, L::Refs<'v>)) {
         for object_type in self.object_types() {
             for (index, components) in object_type.iter() {
                 f(index, components);
@@ -198,7 +206,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     pub fn fold<'v, B>(
         &'v self,
         init: B,
-        mut f: impl FnMut(B, ObjectIndex, L::Refs<'v>) -> B,
+        mut f: impl FnMut(B, ObjectIndex<T>, L::Refs<'v>) -> B,
     ) -> B {
         let mut accumulator = init;
         for object_type in self.object_types() {
@@ -227,9 +235,9 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// let sum: f32 = view.sum(|_index, components!(position, velocity)| position.0 * velocity.0);
     /// # assert_eq!(sum, 2.0);
     /// ```
-    pub fn sum<'v, S, T>(&'v self, mut f: impl FnMut(ObjectIndex, L::Refs<'v>) -> T) -> S
+    pub fn sum<'v, S, V>(&'v self, mut f: impl FnMut(ObjectIndex<T>, L::Refs<'v>) -> V) -> S
     where
-        S: Sum<T>,
+        S: Sum<V>,
     {
         self.object_types()
             .flat_map(|object_type| object_type.iter())
@@ -242,7 +250,7 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// [`len`](Self::len) is the number of all objects.
     pub fn count<'v>(
         &'v self,
-        mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool,
+        mut predicate: impl FnMut(ObjectIndex<T>, L::Refs<'v>) -> bool,
     ) -> usize {
         self.fold(0, |count, index, components| {
             count + usize::from(predicate(index, components))
@@ -273,8 +281,8 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// ```
     pub fn find<'v>(
         &'v self,
-        mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool,
-    ) -> Option<(ObjectIndex, L::Refs<'v>)> {
+        mut predicate: impl FnMut(ObjectIndex<T>, L::Refs<'v>) -> bool,
+    ) -> Option<(ObjectIndex<T>, L::Refs<'v>)> {
         for object_type in self.object_types() {
             for (index, components) in object_type.iter() {
                 if predicate(index, components) {
@@ -289,7 +297,10 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Whether `predicate` returns `true` for an object of the view.
     ///
     /// The objects after the first such object are not visited.
-    pub fn any<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
+    pub fn any<'v>(
+        &'v self,
+        mut predicate: impl FnMut(ObjectIndex<T>, L::Refs<'v>) -> bool,
+    ) -> bool {
         for object_type in self.object_types() {
             for (index, components) in object_type.iter() {
                 if predicate(index, components) {
@@ -304,7 +315,10 @@ impl<'a, L: ComponentList> View<'a, L> {
     /// Whether `predicate` returns `true` for every object of the view.
     ///
     /// The objects after the first one that it returns `false` for are not visited.
-    pub fn all<'v>(&'v self, mut predicate: impl FnMut(ObjectIndex, L::Refs<'v>) -> bool) -> bool {
+    pub fn all<'v>(
+        &'v self,
+        mut predicate: impl FnMut(ObjectIndex<T>, L::Refs<'v>) -> bool,
+    ) -> bool {
         for object_type in self.object_types() {
             for (index, components) in object_type.iter() {
                 if !predicate(index, components) {
@@ -318,7 +332,7 @@ impl<'a, L: ComponentList> View<'a, L> {
 }
 
 /// The objects of one object type in a [`View`], with their components of the list `L`.
-pub struct ViewObjectType<'v, L: ComponentList> {
+pub struct ViewObjectType<'v, L: ComponentList, T = AnyObject> {
     source: ComponentSource<'v>,
     /// The object container of the object type, which the view's session has locked.
     object_container: &'v LockedObjectContainer<'v>,
@@ -327,9 +341,10 @@ pub struct ViewObjectType<'v, L: ComponentList> {
     /// Each component of the list as a slice. The components of the object at a position are
     /// at that position of every slice.
     slices: L::Slices<'v>,
+    _object_type: PhantomData<fn() -> T>,
 }
 
-impl<'v, L: ComponentList> ViewObjectType<'v, L> {
+impl<'v, L: ComponentList, T> ViewObjectType<'v, L, T> {
     /// The object type that `descriptor_part` is about, for which `session` recorded `part`.
     ///
     /// # Panics
@@ -353,6 +368,7 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
             indices: objects.indices_by_position(),
             slices: L::slices(&mut component_containers)
                 .expect("a view's part stores the components of its component list"),
+            _object_type: PhantomData,
         }
     }
 
@@ -432,7 +448,7 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     ///     }
     /// }
     /// ```
-    pub fn iter(&self) -> ViewObjectTypeIter<'v, L> {
+    pub fn iter(&self) -> ViewObjectTypeIter<'v, L, T> {
         let object_type = self.cut();
 
         ViewObjectTypeIter {
@@ -460,7 +476,7 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
 
     /// Iterates over the objects at the positions from `start` up to `end`, with their
     /// components. Positions that no object is at are left out.
-    pub(crate) fn iter_range(&self, start: usize, end: usize) -> ViewObjectTypeIter<'v, L> {
+    pub(crate) fn iter_range(&self, start: usize, end: usize) -> ViewObjectTypeIter<'v, L, T> {
         let object_type = self.cut();
 
         ViewObjectTypeIter {
@@ -511,31 +527,32 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// assert_eq!(total, 4950);
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```
-    pub fn chunks(&self, chunks: usize) -> Chunks<'v, L> {
+    pub fn chunks(&self, chunks: usize) -> Chunks<'v, L, T> {
         Chunk::new(*self, 0, self.len()).chunks(chunks)
     }
 }
 
-impl<L: ComponentList> Clone for ViewObjectType<'_, L> {
+impl<L: ComponentList, T> Clone for ViewObjectType<'_, L, T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<L: ComponentList> Copy for ViewObjectType<'_, L> {}
+impl<L: ComponentList, T> Copy for ViewObjectType<'_, L, T> {}
 
 /// An iterator over the object types of a [`View`]: see [`View::object_types`].
-pub struct ViewObjectTypes<'v, L> {
+pub struct ViewObjectTypes<'v, L, T = AnyObject> {
     session: &'v SessionCore<'v>,
     /// What the view's descriptor knows and what the session recorded, for each object type
     /// that is left.
     parts:
         std::iter::Zip<std::slice::Iter<'v, ViewDescriptorPart>, std::slice::Iter<'v, LockedPart>>,
     _component_list: PhantomData<fn() -> L>,
+    _object_type: PhantomData<fn() -> T>,
 }
 
-impl<'v, L: ComponentList> Iterator for ViewObjectTypes<'v, L> {
-    type Item = ViewObjectType<'v, L>;
+impl<'v, L: ComponentList, T> Iterator for ViewObjectTypes<'v, L, T> {
+    type Item = ViewObjectType<'v, L, T>;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -547,8 +564,8 @@ impl<'v, L: ComponentList> Iterator for ViewObjectTypes<'v, L> {
 
 /// An iterator over the objects of one object type in a [`View`], with their components: see
 /// [`ViewObjectType::iter`].
-pub struct ViewObjectTypeIter<'v, L: ComponentList> {
-    object_type: ViewObjectType<'v, L>,
+pub struct ViewObjectTypeIter<'v, L: ComponentList, T = AnyObject> {
+    object_type: ViewObjectType<'v, L, T>,
     /// The index and the components of each object that is left.
     ///
     /// Zipped slice iterators and not positions: `zip` tests once per object whether one is
@@ -557,8 +574,8 @@ pub struct ViewObjectTypeIter<'v, L: ComponentList> {
     objects: L::Iter<'v>,
 }
 
-impl<'v, L: ComponentList> Iterator for ViewObjectTypeIter<'v, L> {
-    type Item = (ObjectIndex, L::Refs<'v>);
+impl<'v, L: ComponentList, T> Iterator for ViewObjectTypeIter<'v, L, T> {
+    type Item = (ObjectIndex<T>, L::Refs<'v>);
 
     // Always inlined: a `next` that is not inlined costs a call per object that returns the
     // components through memory. The compiler's estimate of its cost grows with the list (70

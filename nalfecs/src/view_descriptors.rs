@@ -311,9 +311,9 @@ impl<L: ComponentList> ViewDescriptors for &ViewDescriptor<L> {
     }
 }
 
-impl<L: ComponentList> ViewDescriptors for ViewDescriptorOn<'_, L> {
+impl<L: ComponentList, T> ViewDescriptors for ViewDescriptorOn<'_, L, T> {
     type Views<'s>
-        = View<'s, L>
+        = View<'s, L, T>
     where
         Self: 's;
 
@@ -353,7 +353,7 @@ mod sealed {
     impl Sealed for () {}
     impl<Head, Tail> Sealed for (Head, Tail) {}
     impl<L> Sealed for &ViewDescriptor<L> {}
-    impl<L> Sealed for ViewDescriptorOn<'_, L> {}
+    impl<L, T> Sealed for ViewDescriptorOn<'_, L, T> {}
 }
 
 /// A list of view descriptors to enter a [`Session`](crate::Session) with, of any length:

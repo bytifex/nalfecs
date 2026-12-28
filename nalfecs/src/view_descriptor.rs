@@ -54,6 +54,8 @@ impl<L: ComponentList> ViewDescriptor<L> {
     /// It compiles only if `T` has every component that the list requires. It fails if the
     /// container wasn't built to store objects of type `T`.
     ///
+    /// The view hands out the index of each object as an `ObjectIndex<T>`.
+    ///
     /// ```
     /// # use nalfecs::{Container, TaskGuard, component_types};
     /// # pub struct Position(pub f32);
@@ -74,7 +76,7 @@ impl<L: ComponentList> ViewDescriptor<L> {
     /// assert_eq!(session.views().len(), 1);
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```
-    pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L>, ObjectTypeNotStored>
+    pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L, T>, ObjectTypeNotStored>
     where
         L: Covers<T>,
     {
@@ -82,6 +84,7 @@ impl<L: ComponentList> ViewDescriptor<L> {
             Some(object_container_index) => Ok(ViewDescriptorOn {
                 descriptor: self,
                 object_container_index,
+                _object_type: PhantomData,
             }),
             None => Err(ObjectTypeNotStored::of::<T>()),
         }
@@ -89,12 +92,13 @@ impl<L: ComponentList> ViewDescriptor<L> {
 }
 
 /// A [`ViewDescriptor`] for the objects of one object type only: see [`ViewDescriptor::on`].
-pub struct ViewDescriptorOn<'d, L> {
+pub struct ViewDescriptorOn<'d, L, T> {
     pub(crate) descriptor: &'d ViewDescriptor<L>,
     object_container_index: ObjectContainerIndex,
+    _object_type: PhantomData<fn() -> T>,
 }
 
-impl<'d, L> ViewDescriptorOn<'d, L> {
+impl<'d, L, T> ViewDescriptorOn<'d, L, T> {
     /// The part of the descriptor that is about the object type, as a slice of that one part.
     pub(crate) fn parts(&self) -> &'d [ViewDescriptorPart] {
         let parts: &'d [ViewDescriptorPart] = &self.descriptor.parts;
@@ -109,13 +113,13 @@ impl<'d, L> ViewDescriptorOn<'d, L> {
     }
 }
 
-impl<L> Clone for ViewDescriptorOn<'_, L> {
+impl<L, T> Clone for ViewDescriptorOn<'_, L, T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<L> Copy for ViewDescriptorOn<'_, L> {}
+impl<L, T> Copy for ViewDescriptorOn<'_, L, T> {}
 
 impl<L> Clone for ViewDescriptor<L> {
     fn clone(&self) -> Self {

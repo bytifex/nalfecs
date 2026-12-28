@@ -63,6 +63,56 @@ fn dog(seed: i32) -> Dog {
 }
 
 #[test]
+fn a_view_on_an_object_type_hands_out_indices_of_that_type() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let first: ObjectIndex<Enemy> = container
+        .add_blocking(&mut guard, enemy(1))
+        .expect("the container stores enemies");
+    let second = container
+        .add_blocking(&mut guard, enemy(2))
+        .expect("the container stores enemies");
+    add(&container, dog(3));
+    let descriptor = container.view_descriptor(component_types!(Position));
+
+    let session = container.enter_blocking(
+        &mut guard,
+        descriptor
+            .on::<Enemy>()
+            .expect("the container stores enemies"),
+    );
+    let view = session.views();
+
+    let mut visited: Vec<ObjectIndex<Enemy>> = Vec::new();
+    view.for_each(|index, _components| visited.push(index));
+    assert_eq!(visited, [first, second]);
+
+    let iterated: Vec<ObjectIndex<Enemy>> = view
+        .object_types()
+        .flat_map(|object_type| object_type.iter())
+        .map(|(index, _components)| index)
+        .collect();
+    assert_eq!(iterated, [first, second]);
+
+    let chunked: Vec<ObjectIndex<Enemy>> = view
+        .object_types()
+        .flat_map(|object_type| object_type.chunks(2))
+        .flat_map(|chunk| chunk.iter())
+        .map(|(index, _components)| index)
+        .collect();
+    assert_eq!(chunked, [first, second]);
+
+    let found: Option<ObjectIndex<Enemy>> = view
+        .find(|_index, components!(position)| position.0 == 2)
+        .map(|(index, _components)| index);
+    assert_eq!(found, Some(second));
+    assert_eq!(
+        view.fold(None, |_last, index, _components| Some(index)),
+        Some(second)
+    );
+}
+
+#[test]
 fn a_view_on_an_object_type_covers_only_its_objects() {
     let mut guard = TaskGuard::new();
     let container = container();
@@ -80,9 +130,9 @@ fn a_view_on_an_object_type_covers_only_its_objects() {
         ),
     );
     let views!(view, dogs) = session.views();
-    let mut objects = Vec::new();
+    let mut objects: Vec<(ObjectIndex, Position, Health)> = Vec::new();
     view.for_each(|index, components!(position, health)| {
-        objects.push((index, *position, *health));
+        objects.push((index.into(), *position, *health));
     });
 
     assert_eq!(

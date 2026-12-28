@@ -433,7 +433,12 @@ impl World {
             object.index = Some(index);
         };
         enemies.for_each(|index, components!(id, health, color)| {
-            check(index, *id, Some(health.0), ModelColor::Present(color.0));
+            check(
+                index.into(),
+                *id,
+                Some(health.0),
+                ModelColor::Present(color.0),
+            );
 
             let components!(same_id, _health, _color) = enemies
                 .get(index)
@@ -442,7 +447,7 @@ impl World {
         });
         players.for_each(|index, components!(id, health, color)| {
             let color = ModelColor::Optional(color.map(|color| color.0));
-            check(index, *id, Some(health.0), color);
+            check(index.into(), *id, Some(health.0), color);
 
             let components!(same_id, _health, _color) = players
                 .get(index)
@@ -450,7 +455,7 @@ impl World {
             assert_eq!(*same_id, *id);
         });
         dogs.for_each(|index, components!(id, health)| {
-            check(index, *id, Some(health.0), ModelColor::Absent);
+            check(index.into(), *id, Some(health.0), ModelColor::Absent);
 
             let components!(same_id, _health) = dogs
                 .get(index)
@@ -458,7 +463,7 @@ impl World {
             assert_eq!(*same_id, *id);
         });
         rocks.for_each(|index, components!(id)| {
-            check(index, *id, None, ModelColor::Absent);
+            check(index.into(), *id, None, ModelColor::Absent);
 
             let components!(same_id) = rocks
                 .get(index)

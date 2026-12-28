@@ -22,7 +22,7 @@ note: required by a bound in `ViewDescriptor::<L>::on`
    |
    | impl<L: ComponentList> ViewDescriptor<L> {
 ...
-   |     pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L>, ObjectTypeNotStored>
+   |     pub fn on<T: Object>(&self) -> Result<ViewDescriptorOn<'_, L, T>, ObjectTypeNotStored>
    |     where
    |         L: Covers<T>,
    |            ^^^^^^^^^ required by this bound in `ViewDescriptor::<L>::on`
