@@ -90,12 +90,15 @@ mod tests {
                 trait __NalfecsUniqueComponentType<T> {}
                 struct __NalfecsUniqueComponentTypeChecker;
 
+                #[automatically_derived]
                 impl __NalfecsUniqueComponentType<Position>
                     for __NalfecsUniqueComponentTypeChecker {}
+                #[automatically_derived]
                 impl __NalfecsUniqueComponentType<Option<Health>>
                     for __NalfecsUniqueComponentTypeChecker {}
             };
 
+            #[automatically_derived]
             impl ::nalfecs::Object for Monster {
                 type ComponentContainers = (
                     ::nalfecs::ComponentContainer<Position>,
@@ -112,7 +115,9 @@ mod tests {
                 }
             }
 
+            #[automatically_derived]
             impl ::nalfecs::HasComponent<Position> for Monster {}
+            #[automatically_derived]
             impl ::nalfecs::HasComponent<Option<Health>> for Monster {}
         };
         assert_eq!(tokens(expanded), tokens(expected));
@@ -165,5 +170,30 @@ mod tests {
         ] {
             assert_eq!(error(quote! {}, input), "expected struct with named fields");
         }
+    }
+
+    #[test]
+    fn a_generic_struct_is_refused() {
+        for input in [
+            quote! { struct Crate<T> { content: T } },
+            quote! { struct Crate<'a> { content: &'a str } },
+            quote! { struct Crate<const N: usize> { content: [u8; N] } },
+        ] {
+            assert_eq!(
+                error(quote! {}, input),
+                "an object type can't have generic parameters"
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_with_a_where_clause_is_refused() {
+        assert_eq!(
+            error(
+                quote! {},
+                quote! { struct Crate where u8: Copy { content: u8 } },
+            ),
+            "an object type can't have a `where` clause"
+        );
     }
 }

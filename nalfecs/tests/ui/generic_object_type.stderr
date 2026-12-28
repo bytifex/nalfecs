@@ -1,0 +1,5 @@
+error: an object type can't have generic parameters
+ --> tests/ui/generic_object_type.rs:5:17
+  |
+5 | pub struct Crate<T> {
+  |                 ^^^

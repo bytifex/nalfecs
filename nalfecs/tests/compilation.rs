@@ -88,6 +88,12 @@ fn unknown_arguments_of_the_object_attribute_are_rejected() {
 }
 
 #[test]
+fn a_generic_object_type_is_rejected() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/generic_object_type.rs");
+}
+
+#[test]
 fn duplicate_component_type_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/duplicate_component_type.rs");

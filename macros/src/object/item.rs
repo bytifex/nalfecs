@@ -6,7 +6,6 @@ pub struct Item {
     vis: syn::Visibility,
     struct_token: syn::Token![struct],
     ident: syn::Ident,
-    generics: syn::Generics,
     /// The fields, without the `#[tracked]` attributes, which only this macro understands.
     fields: syn::FieldsNamed,
     /// The positions of the fields that had a `#[tracked]` attribute, in field order.
@@ -36,6 +35,19 @@ impl syn::parse::Parse for Item {
             }) => return Err(syn::Error::new_spanned(fields, EXPECTED)),
             _ => return Err(syn::Error::new_spanned(ident, EXPECTED)),
         };
+        // The generated impls are for the struct's name alone, so they fit no generic struct.
+        if !generics.params.is_empty() {
+            return Err(syn::Error::new_spanned(
+                generics,
+                "an object type can't have generic parameters",
+            ));
+        }
+        if let Some(where_clause) = generics.where_clause {
+            return Err(syn::Error::new_spanned(
+                where_clause,
+                "an object type can't have a `where` clause",
+            ));
+        }
 
         let tracked_fields = fields
             .named
@@ -56,7 +68,6 @@ impl syn::parse::Parse for Item {
             vis,
             struct_token,
             ident,
-            generics,
             fields,
             tracked_fields,
         })
@@ -72,6 +83,7 @@ impl Item {
             .iter()
             .map(|ty| {
                 quote! {
+                    #[automatically_derived]
                     impl __NalfecsUniqueComponentType<#ty> for __NalfecsUniqueComponentTypeChecker {}
                 }
             })
@@ -93,11 +105,9 @@ impl Item {
             vis,
             struct_token,
             ident: item_name,
-            generics,
             fields,
             tracked_fields,
         } = self;
-        let where_clause = &generics.where_clause;
 
         // The id of a field's component container is the position of the field.
         let tracked_component_containers = tracked_fields
@@ -133,6 +143,7 @@ impl Item {
             .iter()
             .map(|ty| {
                 quote! {
+                    #[automatically_derived]
                     impl ::nalfecs::HasComponent<#ty> for #item_name {}
                 }
             })
@@ -140,9 +151,10 @@ impl Item {
 
         tokens.extend(quote! {
             #(#attrs)*
-            #vis #struct_token #item_name #generics #where_clause #fields
+            #vis #struct_token #item_name #fields
             #semantic_duplicate_component_type_check
 
+            #[automatically_derived]
             impl ::nalfecs::Object for #item_name {
                 type ComponentContainers = #component_containers;
 
