@@ -68,6 +68,10 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
         component_container: Option<&'v dyn Any>,
     ) -> Option<Self::Slice<'v>>;
 
+    /// The first `len` components of `slice`, or `None` if it has fewer.
+    #[doc(hidden)]
+    fn cut<'v>(slice: Self::Slice<'v>, len: usize) -> Option<Self::Slice<'v>>;
+
     /// The component at `position`, or `None` if the slice is shorter than that.
     ///
     /// `source` is where the slice comes from.
@@ -145,6 +149,11 @@ impl<C: 'static> ComponentListItem for Required<C> {
         component_container: Option<&'v dyn Any>,
     ) -> Option<Self::Slice<'v>> {
         ComponentSlice::of(component_container?, id)
+    }
+
+    #[inline]
+    fn cut<'v>(slice: Self::Slice<'v>, len: usize) -> Option<Self::Slice<'v>> {
+        slice.cut(len)
     }
 
     #[inline]
@@ -233,6 +242,19 @@ impl<'v, C: 'static> ComponentSlice<'v, C> {
             components: component_container.as_slice(),
             changed_at: component_container.changed_at(),
             component_container_id,
+        })
+    }
+
+    /// The first `len` components, or `None` if there are fewer.
+    #[inline]
+    fn cut(self, len: usize) -> Option<Self> {
+        Some(Self {
+            components: self.components.get(..len)?,
+            changed_at: match self.changed_at {
+                Some(changed_at) => Some(changed_at.get(..len)?),
+                None => None,
+            },
+            component_container_id: self.component_container_id,
         })
     }
 
@@ -360,6 +382,10 @@ pub trait ComponentList: sealed::Sealed + 'static {
         component_containers: &mut impl Iterator<Item = (ComponentContainerId, Option<&'v dyn Any>)>,
     ) -> Option<Self::Slices<'v>>;
 
+    /// The first `len` components of every slice, or `None` if a slice has fewer.
+    #[doc(hidden)]
+    fn cut<'v>(slices: Self::Slices<'v>, len: usize) -> Option<Self::Slices<'v>>;
+
     /// The components at `position` of each slice, or `None` if a slice is shorter than that.
     ///
     /// `source` is where the slices come from.
@@ -449,6 +475,11 @@ impl ComponentList for () {
     fn slices<'v>(
         _component_containers: &mut impl Iterator<Item = (ComponentContainerId, Option<&'v dyn Any>)>,
     ) -> Option<Self::Slices<'v>> {
+        Some(())
+    }
+
+    #[inline]
+    fn cut<'v>(_slices: Self::Slices<'v>, _len: usize) -> Option<Self::Slices<'v>> {
         Some(())
     }
 
@@ -550,6 +581,11 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
             Head::slice(id, component_container)?,
             Tail::slices(component_containers)?,
         ))
+    }
+
+    #[inline]
+    fn cut<'v>((head, tail): Self::Slices<'v>, len: usize) -> Option<Self::Slices<'v>> {
+        Some((Head::cut(head, len)?, Tail::cut(tail, len)?))
     }
 
     #[inline]

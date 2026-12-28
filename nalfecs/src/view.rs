@@ -431,18 +431,39 @@ impl<'v, L: ComponentList> ViewObjectType<'v, L> {
     /// }
     /// ```
     pub fn iter(&self) -> ViewObjectTypeIter<'v, L> {
+        let object_type = self.cut();
+
         ViewObjectTypeIter {
-            object_type: *self,
-            objects: L::iter(self.slices, self.indices),
+            object_type,
+            objects: L::iter(object_type.slices, object_type.indices),
+        }
+    }
+
+    /// The same object type, with every slice cut to the number of objects.
+    ///
+    /// The slices are that long already, but the compiler can't know. Cut here, where a loop
+    /// starts, they all have one length that it sees, and it drops the test for every object
+    /// that a tracked component has a tick: a loop that counts by
+    /// [`change`](crate::ComponentRef::change) takes half the time (rustc 1.100.1). A cut
+    /// where the object type is built doesn't do that: the lengths are lost when that
+    /// function is not inlined.
+    #[inline]
+    fn cut(&self) -> Self {
+        Self {
+            slices: L::cut(self.slices, self.indices.len())
+                .expect("an object type has every component of each of its objects"),
+            ..*self
         }
     }
 
     /// Iterates over the objects at the positions from `start` up to `end`, with their
     /// components. Positions that no object is at are left out.
     pub(crate) fn iter_range(&self, start: usize, end: usize) -> ViewObjectTypeIter<'v, L> {
+        let object_type = self.cut();
+
         ViewObjectTypeIter {
-            object_type: *self,
-            objects: L::iter_range(self.slices, self.indices, start, end),
+            object_type,
+            objects: L::iter_range(object_type.slices, object_type.indices, start, end),
         }
     }
 
