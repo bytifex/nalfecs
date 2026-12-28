@@ -60,7 +60,7 @@ fn field_names_used_by_generated_code() {
     });
     let descriptor =
         container.view_descriptor(component_types!(usize, u8, u16, u32, u64, i8, i16, i32));
-    let stored = |guard: &mut TaskGuard, index: ObjectIndex| -> Option<Components> {
+    let stored = |guard: &mut TaskGuard, index: ObjectIndex<Named>| -> Option<Components> {
         container
             .enter_blocking(guard, &descriptor)
             .views()
@@ -177,10 +177,10 @@ async fn parallel_add_update_remove() {
                             .expect("the container stores rigid spheres")
                     };
 
-                    let added = if rng.random_bool(0.5) {
-                        [add_box(&mut guard), add_sphere(&mut guard)]
+                    let added: [ObjectIndex; 2] = if rng.random_bool(0.5) {
+                        [add_box(&mut guard).into(), add_sphere(&mut guard).into()]
                     } else {
-                        [add_sphere(&mut guard), add_box(&mut guard)]
+                        [add_sphere(&mut guard).into(), add_box(&mut guard).into()]
                     };
                     indices.lock().expect("mutex poisoned").extend(added);
                 }

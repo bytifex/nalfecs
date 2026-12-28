@@ -58,7 +58,7 @@ pub struct Rock {
 }
 
 /// A container with 100 enemies and 100 rocks, and the indices of the enemies.
-fn container() -> (Container, Vec<ObjectIndex>) {
+fn container() -> (Container, Vec<ObjectIndex<Enemy>>) {
     let mut guard = TaskGuard::new();
     let container = Container::builder()
         .with_container_of::<Enemy>()

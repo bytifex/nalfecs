@@ -66,7 +66,7 @@ fn add_blocking_stores_the_object_and_returns_its_index() {
     let descriptor = container.view_descriptor(component_types!(Size));
     let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
-    let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| *size);
+    let size_of = |index: ObjectIndex<Asteroid>| view.get(index).map(|components!(size)| *size);
     assert_ne!(small, large);
     assert_eq!(size_of(small), Some(Size(1)));
     assert_eq!(size_of(large), Some(Size(9)));
@@ -260,7 +260,7 @@ fn add_many_blocking_stores_every_object_and_tells_its_index() {
     let descriptor = container.view_descriptor(component_types!(Size));
     let session = container.enter_blocking(&mut guard, &descriptor);
     let view = session.views();
-    let size_of = |index: ObjectIndex| view.get(index).map(|components!(size)| size.0);
+    let size_of = |index: ObjectIndex<Asteroid>| view.get(index).map(|components!(size)| size.0);
     assert_eq!(
         indices
             .iter()
@@ -464,7 +464,7 @@ fn add_blocking_gets_in_while_sessions_overlap() {
 fn objects_added_by_several_threads_get_their_own_indices() {
     let container = container();
 
-    let mut indices: Vec<ObjectIndex> = thread::scope(|scope| {
+    let mut indices: Vec<ObjectIndex<Asteroid>> = thread::scope(|scope| {
         let adders: Vec<_> = (0..4)
             .map(|thread| {
                 let container = &container;

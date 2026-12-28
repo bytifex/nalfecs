@@ -27,7 +27,7 @@ pub struct Rock {
     position: Position,
 }
 
-fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex>) {
+fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex<Rock>>) {
     let mut guard = TaskGuard::new();
     let container = Container::builder().with_container_of::<Rock>().build();
     let rocks = (0..count)

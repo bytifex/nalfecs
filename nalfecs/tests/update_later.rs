@@ -34,6 +34,7 @@ fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     container
         .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
+        .into()
 }
 
 fn enemy(seed: i32) -> Enemy {

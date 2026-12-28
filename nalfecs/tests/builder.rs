@@ -51,7 +51,10 @@ fn a_built_container_stores_the_object_types_it_was_given() {
         .enter_blocking(&mut guard, &descriptor)
         .views()
         .for_each(|index, components!(position)| positions.push((index, *position)));
-    assert_eq!(positions, [(enemy, Position(1)), (rock, Position(2))]);
+    assert_eq!(
+        positions,
+        [(enemy.into(), Position(1)), (rock.into(), Position(2))]
+    );
 }
 
 #[test]

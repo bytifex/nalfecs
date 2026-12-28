@@ -211,7 +211,7 @@ impl Container {
         &self,
         _guard: &mut TaskGuard,
         object: T,
-    ) -> Result<ObjectIndex, UnknownObjectType<T>> {
+    ) -> Result<ObjectIndex<T>, UnknownObjectType<T>> {
         apply_scope::assert_not_applying("`add_blocking` can't be called", "use `add_later` there");
 
         let Some((object_container_index, object_container)) = self.object_container_of::<T>()
@@ -270,7 +270,7 @@ impl Container {
         &self,
         _guard: &mut TaskGuard,
         objects: impl IntoIterator<Item = T>,
-        mut added: impl FnMut(ObjectIndex),
+        mut added: impl FnMut(ObjectIndex<T>),
     ) -> Result<(), ObjectTypeNotStored> {
         apply_scope::assert_not_applying(
             "`add_many_blocking` can't be called",

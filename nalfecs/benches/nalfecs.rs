@@ -87,6 +87,7 @@ fn bodies() -> (Container, Vec<ObjectIndex>) {
             container
                 .add_blocking(&mut guard, body(id))
                 .expect("bodies are stored")
+                .into()
         })
         .collect();
 

@@ -32,16 +32,13 @@ pub enum AnyObject {}
 /// #     .with_container_of::<Rock>()
 /// #     .build();
 /// # let mut guard = TaskGuard::new();
-/// let index: ObjectIndex = container
+/// let ship: ObjectIndex<Ship> = container
 ///     .add_blocking(&mut guard, Ship { position: Position(1.0) })
 ///     .unwrap();
 ///
-/// let ship: Option<ObjectIndex<Ship>> = index.typed(&container);
-/// assert!(ship.is_some());
-/// assert!(index.typed::<Rock>(&container).is_none());
-///
-/// let any: ObjectIndex = ship.unwrap().into();
-/// assert_eq!(any, index);
+/// let any: ObjectIndex = ship.into();
+/// assert_eq!(any.typed::<Ship>(&container), Some(ship));
+/// assert!(any.typed::<Rock>(&container).is_none());
 /// ```
 pub struct ObjectIndex<T = AnyObject> {
     pub(crate) object_container_index: ObjectContainerIndex,

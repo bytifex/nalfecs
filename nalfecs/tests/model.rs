@@ -544,6 +544,7 @@ impl AddToContainer<ObjectIndex> for AddNow {
         container
             .add_blocking(guard, object)
             .expect("the container stores this object type")
+            .into()
     }
 }
 

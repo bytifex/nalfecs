@@ -39,6 +39,7 @@ fn add<T: Object>(container: &Container, object: T) -> ObjectIndex {
     container
         .add_blocking(&mut guard, object)
         .expect("the container stores this object type")
+        .into()
 }
 
 fn enemy(seed: i32) -> Enemy {
@@ -61,6 +62,39 @@ fn positions(container: &Container) -> Vec<i32> {
     positions.sort_unstable();
 
     positions
+}
+
+#[test]
+fn adding_returns_the_index_with_the_type_of_the_object() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+
+    let first: ObjectIndex<Enemy> = container
+        .add_blocking(&mut guard, enemy(1))
+        .expect("the container stores enemies");
+    let mut rocks: Vec<ObjectIndex<Rock>> = Vec::new();
+    container
+        .add_many_blocking(
+            &mut guard,
+            [2, 3].map(|seed| Rock {
+                position: Position(seed),
+            }),
+            |rock| rocks.push(rock),
+        )
+        .expect("the container stores rocks");
+
+    // The type is the one that the container knows the object by.
+    assert_eq!(
+        ObjectIndex::from(first).typed::<Enemy>(&container),
+        Some(first)
+    );
+    assert_eq!(rocks.len(), 2);
+    for rock in rocks {
+        assert_eq!(
+            ObjectIndex::from(rock).typed::<Rock>(&container),
+            Some(rock)
+        );
+    }
 }
 
 #[test]
