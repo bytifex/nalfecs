@@ -1,21 +1,5 @@
-error[E0119]: conflicting implementations of trait `__NalfecsUniqueComponentType<Transform>` for type `__NalfecsUniqueComponentTypeChecker`
- --> tests/ui/duplicate_component_type.rs:6:1
+error: `secondary` has the same component type as `primary`: an object type has one component of each type
+ --> tests/ui/duplicate_component_type.rs:9:16
   |
-6 | #[nalfecs::object]
-  | ^^^^^^^^^^^^^^^^^^
-  | |
-  | first implementation here
-  | conflicting implementation for `__NalfecsUniqueComponentTypeChecker`
-  |
-  = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0119]: conflicting implementations of trait `HasComponent<Transform>` for type `DuplicateComponentObject`
- --> tests/ui/duplicate_component_type.rs:6:1
-  |
-6 | #[nalfecs::object]
-  | ^^^^^^^^^^^^^^^^^^
-  | |
-  | first implementation here
-  | conflicting implementation for `DuplicateComponentObject`
-  |
-  = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)
+9 |     secondary: component::Transform,
+  |                ^^^^^^^^^^^^^^^^^^^^

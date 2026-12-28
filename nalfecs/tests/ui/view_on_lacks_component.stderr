@@ -6,10 +6,13 @@ error[E0277]: `Rock` has no component of type `Health`
    |
 help: the trait `HasComponent<Health>` is not implemented for `Rock`
       but trait `HasComponent<Position>` is implemented for it
-  --> tests/ui/view_on_lacks_component.rs:4:1
+  --> tests/ui/view_on_lacks_component.rs:6:19
    |
  4 | #[nalfecs::object]
-   | ^^^^^^^^^^^^^^^^^^
+   | ------------------ in this attribute macro expansion
+ 5 | pub struct Rock {
+ 6 |     pub position: Position,
+   |                   ^^^^^^^^
    = help: for that trait implementation, expected `Position`, found `Health`
    = note: required for `(Required<Health>, ())` to implement `Covers<Rock>`
    = note: 1 redundant requirement hidden

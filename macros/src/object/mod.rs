@@ -94,18 +94,6 @@ mod tests {
                 health: Option<Health>,
             }
 
-            const _: () = {
-                trait __NalfecsUniqueComponentType<T> {}
-                struct __NalfecsUniqueComponentTypeChecker;
-
-                #[automatically_derived]
-                impl __NalfecsUniqueComponentType<Position>
-                    for __NalfecsUniqueComponentTypeChecker {}
-                #[automatically_derived]
-                impl __NalfecsUniqueComponentType<Option<Health>>
-                    for __NalfecsUniqueComponentTypeChecker {}
-            };
-
             #[automatically_derived]
             impl ::nalfecs::Object for Monster {
                 type ComponentContainers = (
@@ -229,6 +217,29 @@ mod tests {
                 quote! { struct Rock { #[tracked] #[tracked] position: Position } },
             ),
             ["`#[tracked]` is given twice"]
+        );
+    }
+
+    #[test]
+    fn two_fields_of_one_component_type_are_refused() {
+        assert_eq!(
+            errors(
+                quote! {},
+                quote! {
+                    struct Rock {
+                        position: Option<Position>,
+                        size: Size,
+                        origin: Option<Position>,
+                        center: Option < Position >,
+                    }
+                },
+            ),
+            [
+                "`origin` has the same component type as `position`: an object type has one \
+                 component of each type",
+                "`center` has the same component type as `position`: an object type has one \
+                 component of each type",
+            ]
         );
     }
 

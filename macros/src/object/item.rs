@@ -1,4 +1,5 @@
-use quote::quote;
+use quote::{ToTokens, quote, quote_spanned};
+use syn::spanned::Spanned;
 
 /// A struct with named fields, which is what the attribute takes.
 pub struct Item {
@@ -83,6 +84,29 @@ impl syn::parse::Parse for Item {
             }
         }
 
+        // Two fields whose types are written the same way. Two names for one type are left to
+        // the compiler: the generated `HasComponent` impls of the two fields conflict then.
+        let written = |field: &syn::Field| field.ty.to_token_stream().to_string();
+        for (position, field) in fields.named.iter().enumerate() {
+            let first = fields
+                .named
+                .iter()
+                .take(position)
+                .find(|earlier| written(earlier) == written(field));
+            if let Some(first) = first {
+                let error = syn::Error::new_spanned(
+                    &field.ty,
+                    format!(
+                        "`{}` has the same component type as `{}`: an object type has one \
+                         component of each type",
+                        field.ident.to_token_stream(),
+                        first.ident.to_token_stream(),
+                    ),
+                );
+                errors = Some(joined(errors, error));
+            }
+        }
+
         if let Some(errors) = errors {
             return Err(errors);
         }
@@ -111,30 +135,6 @@ fn joined(errors: Option<syn::Error>, error: syn::Error) -> syn::Error {
 }
 
 impl Item {
-    /// Code that doesn't compile if two fields have the same component type.
-    fn semantic_duplicate_component_type_check(
-        component_types: &[&syn::Type],
-    ) -> proc_macro2::TokenStream {
-        let uniqueness_impls: proc_macro2::TokenStream = component_types
-            .iter()
-            .map(|ty| {
-                quote! {
-                    #[automatically_derived]
-                    impl __NalfecsUniqueComponentType<#ty> for __NalfecsUniqueComponentTypeChecker {}
-                }
-            })
-            .collect();
-
-        quote! {
-            const _: () = {
-                trait __NalfecsUniqueComponentType<T> {}
-                struct __NalfecsUniqueComponentTypeChecker;
-
-                #uniqueness_impls
-            };
-        }
-    }
-
     pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
         let Self {
             attrs,
@@ -173,12 +173,13 @@ impl Item {
                 quote! { (self.#field_ident, #tail) }
             });
 
-        let semantic_duplicate_component_type_check =
-            Self::semantic_duplicate_component_type_check(&component_types);
         let has_component_impls: proc_macro2::TokenStream = component_types
             .iter()
             .map(|ty| {
-                quote! {
+                // Located at the field's type: two fields of one type under two names make
+                // two of these impls conflict, and the compiler then points at the fields.
+                let at_type = proc_macro2::Span::call_site().located_at(ty.span());
+                quote_spanned! { at_type =>
                     #[automatically_derived]
                     impl ::nalfecs::HasComponent<#ty> for #item_name {}
                 }
@@ -188,7 +189,6 @@ impl Item {
         tokens.extend(quote! {
             #(#attrs)*
             #vis #struct_token #item_name #fields
-            #semantic_duplicate_component_type_check
 
             #[automatically_derived]
             impl ::nalfecs::Object for #item_name {

@@ -1,21 +1,12 @@
-error[E0119]: conflicting implementations of trait `__NalfecsUniqueComponentType<Transform>` for type `__NalfecsUniqueComponentTypeChecker`
- --> tests/ui/duplicate_component_type_alias.rs:7:1
-  |
-7 | #[nalfecs::object]
-  | ^^^^^^^^^^^^^^^^^^
-  | |
-  | first implementation here
-  | conflicting implementation for `__NalfecsUniqueComponentTypeChecker`
-  |
-  = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)
-
 error[E0119]: conflicting implementations of trait `HasComponent<Transform>` for type `DuplicateAliasComponentObject`
- --> tests/ui/duplicate_component_type_alias.rs:7:1
-  |
-7 | #[nalfecs::object]
-  | ^^^^^^^^^^^^^^^^^^
-  | |
-  | first implementation here
-  | conflicting implementation for `DuplicateAliasComponentObject`
-  |
-  = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)
+  --> tests/ui/duplicate_component_type_alias.rs:10:16
+   |
+ 7 | #[nalfecs::object]
+   | ------------------ in this attribute macro expansion
+ 8 | struct DuplicateAliasComponentObject {
+ 9 |     primary: component::Transform,
+   |              --------- first implementation here
+10 |     secondary: component::Position,
+   |                ^^^^^^^^^ conflicting implementation for `DuplicateAliasComponentObject`
+   |
+   = note: this error originates in the attribute macro `nalfecs::object` (in Nightly builds, run with -Z macro-backtrace for more info)
