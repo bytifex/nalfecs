@@ -375,7 +375,7 @@ fn a_panic_while_many_are_added_keeps_what_was_stored_and_unlocks() {
 }
 
 #[test]
-fn add_blocking_waits_for_the_views_of_other_threads() {
+fn add_blocking_waits_for_the_sessions_of_other_threads() {
     let mut guard = TaskGuard::new();
     let container = container();
     let descriptor = container.view_descriptor(component_types!(Size));
@@ -410,11 +410,12 @@ fn add_blocking_waits_for_the_views_of_other_threads() {
 }
 
 #[test]
-fn add_blocking_gets_in_while_views_overlap() {
+fn add_blocking_gets_in_while_sessions_overlap() {
     let container = container();
     let stop = Arc::new(AtomicBool::new(false));
 
-    // With this many threads, some view of the asteroids exists at nearly every moment.
+    // With this many threads, some session that reads the asteroids exists at nearly every
+    // moment.
     let readers: Vec<_> = (0..8)
         .map(|_| {
             let (container, stop) = (container.clone(), Arc::clone(&stop));
@@ -455,7 +456,7 @@ fn add_blocking_gets_in_while_views_overlap() {
     }
     adder.join().expect("the adder panicked");
 
-    assert!(added.is_ok(), "add was kept waiting by the views");
+    assert!(added.is_ok(), "add was kept waiting by the sessions");
     assert_eq!(sizes(&container), (0..100).collect::<Vec<_>>());
 }
 

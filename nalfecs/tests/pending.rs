@@ -151,7 +151,7 @@ fn the_guard_cannot_queue_during_its_session() {
 }
 
 #[test]
-fn apply_pending_blocking_waits_for_the_views_of_other_threads() {
+fn apply_pending_blocking_waits_for_the_sessions_of_other_threads() {
     let mut guard = TaskGuard::new();
     let container = container();
     let enemy = add(&container, enemy(1));

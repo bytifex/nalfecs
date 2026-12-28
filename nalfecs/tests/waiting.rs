@@ -47,11 +47,11 @@ fn container_with_rocks(count: i32) -> (Container, Vec<ObjectIndex>) {
 }
 
 #[test]
-fn apply_pending_blocking_gets_in_while_views_overlap() {
+fn apply_pending_blocking_gets_in_while_sessions_overlap() {
     let (container, rocks) = container_with_rocks(100);
     let stop = Arc::new(AtomicBool::new(false));
 
-    // With this many threads, some view of the rocks exists at nearly every moment.
+    // With this many threads, some session that reads the rocks exists at nearly every moment.
     let readers: Vec<_> = (0..8)
         .map(|_| {
             let (container, stop) = (container.clone(), Arc::clone(&stop));
@@ -92,12 +92,12 @@ fn apply_pending_blocking_gets_in_while_views_overlap() {
 
     assert!(
         applied.is_ok(),
-        "apply_pending_blocking was kept waiting by the views"
+        "apply_pending_blocking was kept waiting by the sessions"
     );
 }
 
 #[test]
-fn views_get_in_while_apply_pending_blocking_is_called_in_a_loop() {
+fn sessions_get_in_while_apply_pending_blocking_is_called_in_a_loop() {
     let (container, rocks) = container_with_rocks(100);
     let stop = Arc::new(AtomicBool::new(false));
 
@@ -117,7 +117,7 @@ fn views_get_in_while_apply_pending_blocking_is_called_in_a_loop() {
         .collect();
     thread::sleep(Duration::from_millis(50));
 
-    let (viewed_sender, viewed) = mpsc::channel();
+    let (entered_sender, entered) = mpsc::channel();
     let reader = thread::spawn({
         let container = container.clone();
         move || {
@@ -132,11 +132,11 @@ fn views_get_in_while_apply_pending_blocking_is_called_in_a_loop() {
                 );
             }
             // The test may have given up waiting.
-            let _ = viewed_sender.send(());
+            let _ = entered_sender.send(());
         }
     });
 
-    let viewed = viewed.recv_timeout(TIMEOUT);
+    let entered = entered.recv_timeout(TIMEOUT);
     stop.store(true, Ordering::Relaxed);
     for applier in appliers {
         applier.join().expect("an applier panicked");
@@ -144,8 +144,8 @@ fn views_get_in_while_apply_pending_blocking_is_called_in_a_loop() {
     reader.join().expect("the reader panicked");
 
     assert!(
-        viewed.is_ok(),
-        "the views were kept waiting by apply_pending_blocking"
+        entered.is_ok(),
+        "the sessions were kept waiting by apply_pending_blocking"
     );
 }
 
