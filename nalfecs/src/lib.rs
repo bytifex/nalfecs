@@ -93,7 +93,7 @@ pub use component_ref::ComponentRef;
 pub use container::*;
 pub use container_builder::ContainerBuilder;
 pub use has_component::{Covers, HasComponent};
-pub use macros::*;
+pub use nalfecs_macros::*;
 pub use object::*;
 pub use object_container_index::*;
 pub use object_index::*;

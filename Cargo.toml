@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "macros", "nalfecs"]
+    "nalfecs-macros", "nalfecs"]
 
 default-members = ["nalfecs"]
 

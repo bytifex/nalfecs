@@ -11,7 +11,7 @@ keywords = ["soa", "structure-of-arrays", "game"]
 parking_lot.workspace = true
 bytifex-utils.workspace = true
 
-macros = { path = "../macros" }
+nalfecs-macros = { path = "../nalfecs-macros" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
