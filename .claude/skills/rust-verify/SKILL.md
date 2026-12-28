@@ -6,14 +6,17 @@ Goal: every check below that applies has run on the final state of the change, a
 says exactly what ran, what passed and what was skipped.
 
 Always
-- Format: `cargo fmt --check`. If files the change didn't touch are unformatted already, check
-  only the touched ones (`rustfmt --edition <edition> --check <files>`) and don't reformat the
-  others; list them as a follow-up.
-- Lints: `cargo clippy --all-targets --all-features -- -D warnings`.
-- Tests: `cargo test --all-features` (unit, integration and doc tests).
-- Benches build: `cargo bench --no-run`; examples too, if there are any: `cargo build --examples`.
-- Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items` (catches
-  broken intra-doc links, also from private items).
+- Every member of the workspace is checked, not only its default members: that is what
+  `--workspace` is for below (`--all` for `cargo fmt`).
+- Format: `cargo fmt --all --check`. If files the change didn't touch are unformatted already,
+  check only the touched ones (`rustfmt --edition <edition> --check <files>`) and don't reformat
+  the others; list them as a follow-up.
+- Lints: `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+- Tests: `cargo test --workspace --all-features` (unit, integration and doc tests).
+- Benches build: `cargo bench --workspace --no-run`; examples too, if there are any:
+  `cargo build --workspace --examples`.
+- Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`
+  (catches broken intra-doc links, also from private items).
 
 When it applies
 - Features: if `[features]` exists, also check `--no-default-features` and each feature alone
