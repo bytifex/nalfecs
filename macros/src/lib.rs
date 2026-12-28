@@ -47,7 +47,8 @@ use proc_macro::TokenStream;
 ///
 /// # `#[tracked]`
 ///
-/// On a field, it makes the object type record when each component of that field last changed.
+/// On a field, without arguments, it makes the object type record when each component of that
+/// field last changed.
 /// `ComponentRef::change` then says `Changed` or `Unchanged` for the component, where it says
 /// `Untracked` for a field without the attribute. An object type with a tracked field also
 /// records when each of its objects was added, which `ComponentRef::is_added` reads from any

@@ -8,8 +8,16 @@ use crate::object::{args::Args, item::Item};
 
 /// The code that the `object` attribute with the arguments `args` makes of `input`.
 pub fn expand(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
-    let args: Args = syn::parse2(args)?;
-    let item: Item = syn::parse2(input)?;
+    // An error in the arguments doesn't hide one in the struct.
+    let (args, item) = match (syn::parse2::<Args>(args), syn::parse2::<Item>(input)) {
+        (Ok(args), Ok(item)) => (args, item),
+        (Err(mut error), Err(item_error)) => {
+            error.combine(item_error);
+
+            return Err(error);
+        }
+        (Err(error), Ok(_)) | (Ok(_), Err(error)) => return Err(error),
+    };
 
     let mut tokens = TokenStream::new();
     item.to_tokens(&mut tokens);
@@ -52,11 +60,11 @@ mod tests {
             .collect()
     }
 
-    /// The message of the error that the attribute gives for `input`.
-    fn error(args: TokenStream, input: TokenStream) -> String {
+    /// The messages of the errors that the attribute gives for `input`.
+    fn errors(args: TokenStream, input: TokenStream) -> Vec<String> {
         match expand(args, input) {
             Ok(expanded) => panic!("the attribute accepted the input: {expanded}"),
-            Err(error) => error.to_string(),
+            Err(error) => error.into_iter().map(|error| error.to_string()).collect(),
         }
     }
 
@@ -141,22 +149,22 @@ mod tests {
     #[test]
     fn an_unknown_argument_is_refused() {
         assert_eq!(
-            error(
+            errors(
                 quote! { container_name = "RockContainer" },
                 quote! { struct Rock { position: Position } },
             ),
-            "unknown argument: container_name"
+            ["unknown argument: container_name"]
         );
     }
 
     #[test]
     fn an_argument_that_is_given_twice_is_refused() {
         assert_eq!(
-            error(
+            errors(
                 quote! { debug, debug },
                 quote! { struct Rock { position: Position } },
             ),
-            "argument is given twice"
+            ["argument is given twice"]
         );
     }
 
@@ -168,7 +176,10 @@ mod tests {
             quote! { enum Rock { Small, Large } },
             quote! { union Rock { position: u32 } },
         ] {
-            assert_eq!(error(quote! {}, input), "expected struct with named fields");
+            assert_eq!(
+                errors(quote! {}, input),
+                ["expected struct with named fields"]
+            );
         }
     }
 
@@ -180,8 +191,8 @@ mod tests {
             quote! { struct Crate<const N: usize> { content: [u8; N] } },
         ] {
             assert_eq!(
-                error(quote! {}, input),
-                "an object type can't have generic parameters"
+                errors(quote! {}, input),
+                ["an object type can't have generic parameters"]
             );
         }
     }
@@ -189,11 +200,67 @@ mod tests {
     #[test]
     fn a_struct_with_a_where_clause_is_refused() {
         assert_eq!(
-            error(
+            errors(
                 quote! {},
                 quote! { struct Crate where u8: Copy { content: u8 } },
             ),
-            "an object type can't have a `where` clause"
+            ["an object type can't have a `where` clause"]
+        );
+    }
+
+    #[test]
+    fn a_tracked_attribute_with_arguments_is_refused() {
+        for input in [
+            quote! { struct Rock { #[tracked(always)] position: Position } },
+            quote! { struct Rock { #[tracked = "always"] position: Position } },
+        ] {
+            assert_eq!(
+                errors(quote! {}, input),
+                ["`#[tracked]` takes no arguments"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_tracked_attribute_that_is_given_twice_is_refused() {
+        assert_eq!(
+            errors(
+                quote! {},
+                quote! { struct Rock { #[tracked] #[tracked] position: Position } },
+            ),
+            ["`#[tracked]` is given twice"]
+        );
+    }
+
+    #[test]
+    fn every_error_is_reported() {
+        assert_eq!(
+            errors(
+                quote! { container_name },
+                quote! {
+                    struct Crate<T> where T: Copy {
+                        #[tracked(always)]
+                        content: T,
+                        #[tracked]
+                        #[tracked]
+                        position: Position,
+                    }
+                },
+            ),
+            [
+                "unknown argument: container_name",
+                "an object type can't have generic parameters",
+                "an object type can't have a `where` clause",
+                "`#[tracked]` takes no arguments",
+                "`#[tracked]` is given twice",
+            ]
+        );
+        assert_eq!(
+            errors(quote! {}, quote! { struct Crate<T>(T); }),
+            [
+                "an object type can't have generic parameters",
+                "expected struct with named fields",
+            ]
         );
     }
 }

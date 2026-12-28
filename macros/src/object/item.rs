@@ -23,6 +23,21 @@ impl syn::parse::Parse for Item {
             generics,
             data,
         } = input.parse()?;
+
+        // Everything that is wrong with the struct is reported at once.
+        let mut errors = None;
+        // The generated impls are for the struct's name alone, so they fit no generic struct.
+        if !generics.params.is_empty() {
+            let error =
+                syn::Error::new_spanned(&generics, "an object type can't have generic parameters");
+            errors = Some(joined(errors, error));
+        }
+        if let Some(where_clause) = &generics.where_clause {
+            let error =
+                syn::Error::new_spanned(where_clause, "an object type can't have a `where` clause");
+            errors = Some(joined(errors, error));
+        }
+
         let (struct_token, mut fields) = match data {
             syn::Data::Struct(syn::DataStruct {
                 struct_token,
@@ -32,36 +47,45 @@ impl syn::parse::Parse for Item {
             syn::Data::Struct(syn::DataStruct {
                 fields: syn::Fields::Unnamed(fields),
                 ..
-            }) => return Err(syn::Error::new_spanned(fields, EXPECTED)),
-            _ => return Err(syn::Error::new_spanned(ident, EXPECTED)),
+            }) => {
+                let error = syn::Error::new_spanned(fields, EXPECTED);
+                return Err(joined(errors, error));
+            }
+            _ => {
+                let error = syn::Error::new_spanned(ident, EXPECTED);
+                return Err(joined(errors, error));
+            }
         };
-        // The generated impls are for the struct's name alone, so they fit no generic struct.
-        if !generics.params.is_empty() {
-            return Err(syn::Error::new_spanned(
-                generics,
-                "an object type can't have generic parameters",
-            ));
-        }
-        if let Some(where_clause) = generics.where_clause {
-            return Err(syn::Error::new_spanned(
-                where_clause,
-                "an object type can't have a `where` clause",
-            ));
+
+        let mut tracked_fields = Vec::new();
+        for (position, field) in fields.named.iter_mut().enumerate() {
+            let mut is_tracked = false;
+            field.attrs.retain(|attribute| {
+                if !attribute.path().is_ident("tracked") {
+                    return true;
+                }
+
+                if !matches!(attribute.meta, syn::Meta::Path(_)) {
+                    let error =
+                        syn::Error::new_spanned(attribute, "`#[tracked]` takes no arguments");
+                    errors = Some(joined(errors.take(), error));
+                }
+                if std::mem::replace(&mut is_tracked, true) {
+                    let error = syn::Error::new_spanned(attribute, "`#[tracked]` is given twice");
+                    errors = Some(joined(errors.take(), error));
+                }
+
+                false
+            });
+
+            if is_tracked {
+                tracked_fields.push(position);
+            }
         }
 
-        let tracked_fields = fields
-            .named
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(position, field)| {
-                let attribute_count = field.attrs.len();
-                field
-                    .attrs
-                    .retain(|attribute| !attribute.path().is_ident("tracked"));
-
-                (field.attrs.len() < attribute_count).then_some(position)
-            })
-            .collect();
+        if let Some(errors) = errors {
+            return Err(errors);
+        }
 
         Ok(Self {
             attrs,
@@ -71,6 +95,18 @@ impl syn::parse::Parse for Item {
             fields,
             tracked_fields,
         })
+    }
+}
+
+/// `error` behind the errors collected in `errors`, as one error that reports them all.
+fn joined(errors: Option<syn::Error>, error: syn::Error) -> syn::Error {
+    match errors {
+        Some(mut errors) => {
+            errors.combine(error);
+
+            errors
+        }
+        None => error,
     }
 }
 
