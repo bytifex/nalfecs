@@ -69,6 +69,8 @@ use proc_macro::TokenStream;
 /// `#[nalfecs::object(debug)]` prints the generated code to the standard error output when the
 /// struct is compiled.
 #[proc_macro_attribute]
-pub fn object(arg: TokenStream, input: TokenStream) -> TokenStream {
-    object::object(arg, input)
+pub fn object(args: TokenStream, input: TokenStream) -> TokenStream {
+    object::expand(args.into(), input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }

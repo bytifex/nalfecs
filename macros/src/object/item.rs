@@ -1,18 +1,65 @@
 use quote::quote;
 
-pub struct Item(syn::ItemStruct);
+/// A struct with named fields, which is what the attribute takes.
+pub struct Item {
+    attrs: Vec<syn::Attribute>,
+    vis: syn::Visibility,
+    struct_token: syn::Token![struct],
+    ident: syn::Ident,
+    generics: syn::Generics,
+    /// The fields, without the `#[tracked]` attributes, which only this macro understands.
+    fields: syn::FieldsNamed,
+    /// The positions of the fields that had a `#[tracked]` attribute, in field order.
+    tracked_fields: Vec<usize>,
+}
 
 impl syn::parse::Parse for Item {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        let span = input.span();
+        const EXPECTED: &str = "expected struct with named fields";
 
-        let item_struct: syn::ItemStruct = input.parse()?;
+        let syn::DeriveInput {
+            attrs,
+            vis,
+            ident,
+            generics,
+            data,
+        } = input.parse()?;
+        let (struct_token, mut fields) = match data {
+            syn::Data::Struct(syn::DataStruct {
+                struct_token,
+                fields: syn::Fields::Named(fields),
+                ..
+            }) => (struct_token, fields),
+            syn::Data::Struct(syn::DataStruct {
+                fields: syn::Fields::Unnamed(fields),
+                ..
+            }) => return Err(syn::Error::new_spanned(fields, EXPECTED)),
+            _ => return Err(syn::Error::new_spanned(ident, EXPECTED)),
+        };
 
-        if !matches!(item_struct.fields, syn::Fields::Named(_)) {
-            return Err(syn::Error::new(span, "expected struct with named fields"));
-        }
+        let tracked_fields = fields
+            .named
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(position, field)| {
+                let attribute_count = field.attrs.len();
+                field
+                    .attrs
+                    .retain(|attribute| !attribute.path().is_ident("tracked"));
 
-        Ok(Item(item_struct))
+                (field.attrs.len() < attribute_count).then_some(position)
+            })
+            .collect();
+
+        Ok(Self {
+            attrs,
+            vis,
+            struct_token,
+            ident,
+            generics,
+            fields,
+            tracked_fields,
+        })
     }
 }
 
@@ -41,41 +88,27 @@ impl Item {
     }
 
     pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        // The struct without the `#[tracked]` attributes, which only this macro understands.
-        let mut item_struct = self.0.clone();
-        let tracked_component_containers = item_struct
-            .fields
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(id, field)| {
-                let attribute_count = field.attrs.len();
-                field
-                    .attrs
-                    .retain(|attribute| !attribute.path().is_ident("tracked"));
+        let Self {
+            attrs,
+            vis,
+            struct_token,
+            ident: item_name,
+            generics,
+            fields,
+            tracked_fields,
+        } = self;
+        let where_clause = &generics.where_clause;
 
-                (field.attrs.len() < attribute_count)
-                    .then(|| syn::LitInt::new(&id.to_string(), proc_macro2::Span::call_site()))
-            })
-            .collect::<Vec<_>>();
-
-        let item_struct = &item_struct;
-        let item_name = &item_struct.ident;
-
-        let fields = item_struct
-            .fields
+        // The id of a field's component container is the position of the field.
+        let tracked_component_containers = tracked_fields
             .iter()
-            .map(|field| {
-                let field_ident = field
-                    .ident
-                    .as_ref()
-                    .expect("only structs with named fields are allowed");
-
-                (field_ident, &field.ty)
-            })
+            .map(|id| syn::LitInt::new(&id.to_string(), proc_macro2::Span::call_site()))
             .collect::<Vec<_>>();
+
         let component_types = fields
+            .named
             .iter()
-            .map(|(_field_ident, ty)| *ty)
+            .map(|field| &field.ty)
             .collect::<Vec<_>>();
 
         // Nested pairs, in field order: `(first, (second, ()))`.
@@ -86,9 +119,11 @@ impl Item {
                 quote! { (::nalfecs::ComponentContainer<#ty>, #tail) }
             });
         let components = fields
+            .named
             .iter()
             .rev()
-            .fold(quote! { () }, |tail, (field_ident, _ty)| {
+            .fold(quote! { () }, |tail, field| {
+                let field_ident = &field.ident;
                 quote! { (self.#field_ident, #tail) }
             });
 
@@ -104,7 +139,8 @@ impl Item {
             .collect();
 
         tokens.extend(quote! {
-            #item_struct
+            #(#attrs)*
+            #vis #struct_token #item_name #generics #where_clause #fields
             #semantic_duplicate_component_type_check
 
             impl ::nalfecs::Object for #item_name {
