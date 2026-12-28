@@ -25,6 +25,10 @@ pub trait ViewDescriptors: sealed::Sealed {
     where
         Self: 's;
 
+    /// Whether it is the list without a descriptor.
+    #[doc(hidden)]
+    const IS_EMPTY: bool = false;
+
     /// Whether every descriptor was created by the container of `locking`.
     #[doc(hidden)]
     fn are_created_by(&self, locking: &Locking<'_>) -> bool;
@@ -207,6 +211,8 @@ pub struct LockedParts<'s> {
 impl ViewDescriptors for () {
     type Views<'s> = ();
 
+    const IS_EMPTY: bool = true;
+
     fn are_created_by(&self, _locking: &Locking<'_>) -> bool {
         true
     }
@@ -253,7 +259,14 @@ impl<Head: ViewDescriptors, Tail: ViewDescriptors> ViewDescriptors for (Head, Ta
 
     #[inline]
     fn lock<'a>(&self, locking: &Locking<'a>, locked: &mut Locked<'a>) -> Result<(), WouldBlock> {
-        locking.lock_parts_of_all(self, locked)
+        if Tail::IS_EMPTY {
+            // A list of one entry covers what the entry covers, and one descriptor is locked
+            // in one pass over its parts. The walk below is for descriptors that may cover an
+            // object container several times between them.
+            self.0.lock(locking, locked)
+        } else {
+            locking.lock_parts_of_all(self, locked)
+        }
     }
 
     #[inline]

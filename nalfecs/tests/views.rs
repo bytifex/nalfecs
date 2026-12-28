@@ -781,6 +781,33 @@ fn the_descriptors_of_a_session_can_be_listed_in_any_order() {
 }
 
 #[test]
+fn a_list_of_one_descriptor_gives_the_view_of_the_descriptor() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let dog = add(&container, dog(2));
+    let rock = add(&container, rock(3));
+    let positions = container.view_descriptor(component_types!(Position));
+
+    {
+        let session = container.enter_blocking(&mut guard, view_descriptors!(&positions));
+        let views!(view) = session.views();
+        assert_eq!(view.len(), 3);
+        for (index, seed) in [(enemy, 1), (dog, 2), (rock, 3)] {
+            let components!(position) = view.get(index).expect("the object is in the view");
+            assert_eq!(*position, Position(seed));
+        }
+    }
+
+    let rocks = positions.on::<Rock>().expect("the container stores rocks");
+    let session = container.enter_blocking(&mut guard, view_descriptors!(rocks));
+    let views!(view) = session.views();
+    assert_eq!(view.len(), 1);
+    assert!(view.get(rock).is_some());
+    assert!(view.get(enemy).is_none());
+}
+
+#[test]
 fn a_session_takes_any_number_of_views() {
     let mut guard = TaskGuard::new();
     let container = container();

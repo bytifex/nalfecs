@@ -504,6 +504,28 @@ fn a_view_on_one_object_type_leaves_the_changes_of_the_others_unseen() {
 }
 
 #[test]
+fn a_list_of_one_descriptor_is_a_visit_of_the_descriptor() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let descriptor = container.view_descriptor(component_types!(Health));
+    let health_change = |guard: &mut TaskGuard| {
+        let session = container.enter_blocking(guard, nalfecs::view_descriptors!(&descriptor));
+        let nalfecs::views!(view) = session.views();
+        let components!(health) = view.get(enemy).expect("the enemy is in the view");
+
+        health.change()
+    };
+
+    assert_eq!(health_change(&mut guard), Change::Changed);
+    assert_eq!(health_change(&mut guard), Change::Unchanged);
+    assert_eq!(
+        health_changes(&container, &descriptor, &[enemy]),
+        [Change::Unchanged]
+    );
+}
+
+#[test]
 fn a_session_that_could_not_be_entered_is_not_a_visit() {
     let mut guard = TaskGuard::new();
     let container = container();
