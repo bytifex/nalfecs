@@ -116,8 +116,8 @@ impl PendingQueue {
     /// the order they were queued, and behind them `operations`, which are a guard's and not
     /// empty if they are given.
     ///
-    /// It waits for the object containers it needs. Each object container it locks gets a new
-    /// tick from `clock` for its changes.
+    /// It waits for the object containers it needs. Each object container it locks that
+    /// tracks changes gets a new tick from `clock` for its changes.
     ///
     /// # Panics
     ///
@@ -299,10 +299,17 @@ impl Batch {
                     // An index of another container may name no object container of this one.
                     if let Some(object_container) = object_containers.get(index.position()) {
                         let objects = write(object_container.objects(), when_busy)?;
+                        // An object type that tracks no component records no tick, not
+                        // even when its objects are added, so it needs no new one.
+                        let tick = if objects.added_at().is_some() {
+                            clock.next()
+                        } else {
+                            0
+                        };
                         locked = Some(LockedObjectContainer {
                             index,
                             objects,
-                            tick: clock.next(),
+                            tick,
                         });
                     }
                 }
