@@ -9,7 +9,7 @@ pub enum Change {
     Changed,
     Unchanged,
     /// The changes of this component are not tracked in the object's type: its field is not
-    /// marked `#[tracked]`.
+    /// marked [`#[tracked]`](macro@crate::object).
     Untracked,
 }
 

@@ -8,5 +8,9 @@ quote.workspace = true
 proc-macro2.workspace = true
 syn = { workspace = true, features = ["full"] }
 
+[dev-dependencies]
+# For the example in the documentation of the macro.
+nalfecs = { path = "../nalfecs" }
+
 [lib]
 proc-macro = true

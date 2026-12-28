@@ -60,7 +60,8 @@ impl<C> ComponentRef<'_, C> {
     /// the same view descriptor. Such an object's tracked components also count as changed.
     ///
     /// `None` if the object's type doesn't record when its objects are added. It does if it
-    /// has a `#[tracked]` field, and then for every component of the object, tracked or not.
+    /// has a [`#[tracked]`](macro@crate::object) field, and then for every component of the
+    /// object, tracked or not.
     pub fn is_added(&self) -> Option<bool> {
         // Looked up on every call, and not kept in the reference: keeping it made every pass
         // over a view and every lookup slower, also for code that never asks.

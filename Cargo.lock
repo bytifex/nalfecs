@@ -108,6 +108,7 @@ dependencies = [
 name = "macros"
 version = "0.1.0"
 dependencies = [
+ "nalfecs",
  "proc-macro2",
  "quote",
  "syn",
