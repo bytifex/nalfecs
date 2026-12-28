@@ -1,3 +1,55 @@
+//! Stores game objects as structures of arrays, and gives typed access to their components
+//! from several threads.
+//!
+//! - **Objects and components.** A struct marked [`#[nalfecs::object]`](macro@object) is an
+//!   object type, and each of its fields is a component. A [`Container`] stores the objects of
+//!   the object types it was built with, the components of each field in an array of their own.
+//! - **Views.** A [`ViewDescriptor`] is created for a list of component types. A [`View`] taken
+//!   with it reads those components of every object that has all of them, whatever its object
+//!   type is.
+//! - **Sessions.** A [`TaskGuard`] stands for one task or thread. The task reads in a
+//!   [`Session`] of its guard, which keeps what it reads locked until it ends.
+//! - **Changes.** A change is queued and applied later:
+//!   [`update_later`](ComponentRef::update_later) on a component of a view, and the calls of
+//!   [`Session`] and [`Container`] that end in `_later`.
+//!   [`Container::apply_pending_blocking`] applies what is queued. Outside a session, calls
+//!   such as [`Container::add_blocking`] write at once.
+//! - **Waiting.** A call that can wait for a lock has a name that ends in `_blocking`.
+//! - **Change tracking.** A field marked `#[tracked]` records when its components change,
+//!   which [`ComponentRef::change`] reads.
+//!
+//! ```
+//! use nalfecs::{Container, TaskGuard, component_types, components};
+//!
+//! pub struct Position(pub f32);
+//! pub struct Velocity(pub f32);
+//!
+//! #[nalfecs::object]
+//! pub struct Bullet {
+//!     position: Position,
+//!     velocity: Velocity,
+//! }
+//!
+//! let container = Container::builder().with_container_of::<Bullet>().build();
+//! let mut guard = TaskGuard::new();
+//! let bullet = Bullet { position: Position(1.0), velocity: Velocity(2.0) };
+//! container.add_blocking(&mut guard, bullet).expect("the container stores bullets");
+//!
+//! let moving = container.view_descriptor(component_types!(Position, Velocity));
+//! {
+//!     let session = container.enter_blocking(&mut guard, &moving);
+//!     session.views().for_each(|_index, components!(position, velocity)| {
+//!         let moved = position.0 + velocity.0;
+//!         position.update_later(move |position| position.0 = moved);
+//!     });
+//! }
+//! container.apply_pending_blocking(&mut guard);
+//!
+//! let session = container.enter_blocking(&mut guard, &moving);
+//! let sum: f32 = session.views().sum(|_index, components!(position, _velocity)| position.0);
+//! assert_eq!(sum, 3.0);
+//! ```
+
 mod add_object;
 mod apply_scope;
 mod bulk_update;
