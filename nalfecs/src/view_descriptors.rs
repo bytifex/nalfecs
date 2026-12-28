@@ -359,9 +359,9 @@ mod sealed {
 /// A list of view descriptors to enter a [`Session`](crate::Session) with, of any length:
 /// `view_descriptors!(&bodies, &targets)`.
 ///
-/// An entry is a reference to a [`ViewDescriptor`], or what [`ViewDescriptor::on`] returns.
-/// The session's views come as a list in the same order, which [`views!`](crate::views) takes
-/// apart.
+/// An entry is a reference to a [`ViewDescriptor`](struct@crate::ViewDescriptor), or what
+/// [`ViewDescriptor::on`] returns. The session's views come as a list in the same order, which
+/// [`views!`](crate::views) takes apart.
 ///
 /// ```
 /// # use nalfecs::{Container, TaskGuard, component_types, view_descriptors, views};

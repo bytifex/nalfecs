@@ -180,3 +180,37 @@ impl ViewDescriptorPart {
         last_visit
     }
 }
+
+/// The type of a [`ViewDescriptor`](struct@crate::ViewDescriptor) for a list of component
+/// types, for the places where the type has to be written, such as a field.
+///
+/// It takes what [`component_types!`](crate::component_types) takes:
+/// `ViewDescriptor![Position, Health]` is the type
+/// `ViewDescriptor<ComponentList![Position, Health]>`.
+///
+/// Written out like that, the type is deeply nested, and clippy's `type_complexity` lint
+/// reports it. It doesn't report a type that this macro names as a whole. It still does where
+/// the macro is inside another type, as in `&ViewDescriptor![..]` or
+/// `Option<ViewDescriptor![..]>`: name the type with a type alias there.
+///
+/// ```
+/// # pub struct Position(pub f32);
+/// # pub struct Color(pub u8);
+/// use nalfecs::{Container, ViewDescriptor, component_types};
+///
+/// struct Renderer {
+///     drawable: ViewDescriptor![Position, Option<Color>],
+/// }
+///
+/// let container = Container::builder().build();
+/// let renderer = Renderer {
+///     drawable: container.view_descriptor(component_types!(Position, Option<Color>)),
+/// };
+/// # let _ = renderer.drawable;
+/// ```
+#[macro_export]
+macro_rules! ViewDescriptor {
+    ($($component_types:tt)*) => {
+        $crate::ViewDescriptor<$crate::ComponentList![$($component_types)*]>
+    };
+}

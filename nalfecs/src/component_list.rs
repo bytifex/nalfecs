@@ -707,14 +707,15 @@ macro_rules! component_types {
 }
 
 /// The type of a list of component types, for the places where a type has to be written, such
-/// as the type of a field that holds a [`ViewDescriptor`](crate::ViewDescriptor).
+/// as the type of a field that holds a [`ViewDescriptor`](struct@crate::ViewDescriptor).
 ///
 /// It takes what [`component_types!`](crate::component_types) takes, and names the type of the
 /// list that `component_types!` builds from it.
 ///
 /// The type it names is deeply nested. Written inside another type, as in
 /// `ViewDescriptor<ComponentList![..]>`, clippy's `type_complexity` lint reports it; behind a
-/// type alias it doesn't.
+/// type alias it doesn't. [`ViewDescriptor!`](crate::ViewDescriptor!) names the whole type of a
+/// view descriptor.
 ///
 /// ```
 /// # pub struct Position(pub f32);

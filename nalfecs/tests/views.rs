@@ -633,6 +633,58 @@ fn a_descriptor_covers_objects_added_after_it_was_created() {
 }
 
 #[test]
+fn the_view_descriptor_macro_names_the_type_of_a_descriptor() {
+    use nalfecs::{ComponentList, ViewDescriptor};
+
+    // Fields of these types are what clippy's `type_complexity` lint reports when the list is
+    // written with `ComponentList!`, from two component types on.
+    struct Descriptors {
+        nothing: ViewDescriptor![],
+        positions: ViewDescriptor![Position],
+        // With a trailing comma.
+        enemies: ViewDescriptor![Position, Health, Color,],
+        // With an `Option` and a type with its own brackets, which no object type has.
+        unstored: ViewDescriptor![Health, Option<Color>, Vec<Position>],
+    }
+
+    type Nothing = ComponentList![];
+    type Positions = ComponentList![Position];
+    type Enemies = ComponentList![Position, Health, Color];
+    type Unstored = ComponentList![Health, Option<Color>, Vec<Position>];
+
+    let mut guard = TaskGuard::new();
+    let container = container();
+    add(&container, enemy(1));
+    add(&container, rock(2));
+
+    let descriptors = Descriptors {
+        nothing: container.view_descriptor(component_types!()),
+        positions: container.view_descriptor(component_types!(Position)),
+        enemies: container.view_descriptor(component_types!(Position, Health, Color)),
+        unstored: container.view_descriptor(component_types!(Health, Option<Color>, Vec<Position>)),
+    };
+    assert_eq!(
+        container
+            .enter_blocking(&mut guard, &descriptors.enemies)
+            .views()
+            .len(),
+        1
+    );
+
+    // The macro names the type that is written with `ComponentList!`.
+    let Descriptors {
+        nothing,
+        positions,
+        enemies,
+        unstored,
+    } = descriptors;
+    let _: ViewDescriptor<Nothing> = nothing;
+    let _: ViewDescriptor<Positions> = positions;
+    let _: ViewDescriptor<Enemies> = enemies;
+    let _: ViewDescriptor<Unstored> = unstored;
+}
+
+#[test]
 fn component_list_names_the_type_that_component_types_builds() {
     let mut guard = TaskGuard::new();
     use nalfecs::{ComponentList, ViewDescriptor};

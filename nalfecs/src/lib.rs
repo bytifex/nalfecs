@@ -4,9 +4,9 @@
 //! - **Objects and components.** A struct marked [`#[nalfecs::object]`](macro@object) is an
 //!   object type, and each of its fields is a component. A [`Container`] stores the objects of
 //!   the object types it was built with, the components of each field in an array of their own.
-//! - **Views.** A [`ViewDescriptor`] is created for a list of component types. A [`View`] taken
-//!   with it reads those components of every object that has all of them, whatever its object
-//!   type is.
+//! - **Views.** A [`ViewDescriptor`](struct@ViewDescriptor) is created for a list of component
+//!   types. A [`View`] taken with it reads those components of every object that has all of
+//!   them, whatever its object type is.
 //! - **Sessions.** A [`TaskGuard`] stands for one task or thread. The task reads in a
 //!   [`Session`] of its guard, which keeps what it reads locked until it ends.
 //! - **Changes.** A change is queued and applied later:
