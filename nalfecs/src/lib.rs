@@ -17,6 +17,9 @@
 //! - **Waiting.** A call that can wait for a lock has a name that ends in `_blocking`.
 //! - **Change tracking.** A field marked `#[tracked]` records when its components change,
 //!   which [`ComponentRef::change`] reads.
+//! - **Saving.** With the `serde` feature, `Container::objects_to_save_blocking` gives the
+//!   objects of a list of object types as a value that serde can serialize, and an
+//!   [`ObjectIndex`] can be serialized and deserialized.
 //!
 //! ```
 //! use nalfecs::{Container, TaskGuard, component_types, components};
@@ -73,6 +76,8 @@ mod object_index_in_object_container;
 mod object_type_not_stored;
 mod pending;
 mod removals;
+#[cfg(feature = "serde")]
+mod saving;
 mod session;
 mod task_guard;
 mod tick;
@@ -101,6 +106,8 @@ pub use object_index::*;
 pub use object_index_in_object_container::*;
 pub use object_type_not_stored::ObjectTypeNotStored;
 pub use removals::{ObjectRemovals, RemovedComponents, RemovedObject, ViewRemovals};
+#[cfg(feature = "serde")]
+pub use saving::{ObjectsToSave, SavedComponentContainers, SavedObjectTypes};
 pub use session::Session;
 pub use task_guard::TaskGuard;
 pub use unknown_object_type::UnknownObjectType;

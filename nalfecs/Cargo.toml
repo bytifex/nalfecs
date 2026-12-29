@@ -15,7 +15,7 @@ serde = { workspace = true, optional = true }
 nalfecs-macros = { path = "../nalfecs-macros" }
 
 [features]
-# Makes the indices of objects serializable.
+# Makes the indices of objects serializable, and the objects of a container.
 serde = ["dep:serde", "bytifex-utils/serde"]
 
 [dev-dependencies]

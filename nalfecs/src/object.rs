@@ -14,6 +14,14 @@ pub trait Object: Sized + Send + Sync + 'static {
     #[doc(hidden)]
     const TRACKED_COMPONENT_CONTAINERS: &'static [ComponentContainerId];
 
+    /// The name of the object type: that of its struct.
+    #[doc(hidden)]
+    const NAME: &'static str;
+
+    /// The names of the fields, in field order.
+    #[doc(hidden)]
+    const COMPONENT_NAMES: &'static [&'static str];
+
     /// The fields of the object, in field order.
     #[doc(hidden)]
     fn into_components(self) -> <Self::ComponentContainers as ComponentContainers>::Components;

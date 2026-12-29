@@ -66,6 +66,13 @@ impl<C: ComponentContainers> Objects<C> {
         index
     }
 
+    /// The component containers, each with the components of the objects in the order of
+    /// their positions.
+    #[cfg(feature = "serde")]
+    pub(crate) fn component_containers(&self) -> &C {
+        &self.component_containers
+    }
+
     /// Makes room for `additional` more objects, as far as the room is this type's to make:
     /// the slot map of the indices grows by itself.
     pub(crate) fn reserve(&mut self, additional: usize) {

@@ -1,5 +1,5 @@
 use quote::{ToTokens, quote, quote_spanned};
-use syn::spanned::Spanned;
+use syn::{ext::IdentExt, spanned::Spanned};
 
 /// A struct with named fields, which is what the attribute takes.
 pub struct Item {
@@ -182,6 +182,13 @@ impl Item {
                 quote! { (#field_ident, #tail) }
             });
         let field_idents = fields.named.iter().map(|field| &field.ident);
+        // The names as they are meant, without the `r#` of a raw identifier.
+        let name = item_name.unraw().to_string();
+        let component_names = fields
+            .named
+            .iter()
+            .filter_map(|field| field.ident.as_ref())
+            .map(|field_ident| field_ident.unraw().to_string());
         let component_by_type: proc_macro2::TokenStream = fields
             .named
             .iter()
@@ -218,6 +225,10 @@ impl Item {
 
                 const TRACKED_COMPONENT_CONTAINERS: &'static [::nalfecs::ComponentContainerId] =
                     &[#(#tracked_component_containers),*];
+
+                const NAME: &'static str = #name;
+
+                const COMPONENT_NAMES: &'static [&'static str] = &[#(#component_names),*];
 
                 fn into_components(
                     self,

@@ -104,6 +104,10 @@ mod tests {
                 const TRACKED_COMPONENT_CONTAINERS: &'static [::nalfecs::ComponentContainerId] =
                     &[1];
 
+                const NAME: &'static str = "Monster";
+
+                const COMPONENT_NAMES: &'static [&'static str] = &["position", "health"];
+
                 fn into_components(
                     self,
                 ) -> <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components {
@@ -151,6 +155,26 @@ mod tests {
             expanded
                 .windows(empty_list.len())
                 .any(|window| window == empty_list),
+            "{expanded:?}"
+        );
+    }
+
+    #[test]
+    fn the_names_of_raw_identifiers_are_given_without_their_prefix() {
+        let expanded = expand(
+            quote! {},
+            quote! { struct r#Box { r#type: Kind, position: Position } },
+        )
+        .expect("the attribute accepts a struct with named fields");
+        let expanded = tokens(expanded);
+        let names = tokens(quote! {
+            const NAME: &'static str = "Box";
+
+            const COMPONENT_NAMES: &'static [&'static str] = &["type", "position"];
+        });
+
+        assert!(
+            expanded.windows(names.len()).any(|window| window == names),
             "{expanded:?}"
         );
     }
