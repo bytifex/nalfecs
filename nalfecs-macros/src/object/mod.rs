@@ -116,6 +116,20 @@ mod tests {
                 ) -> Self {
                     Self { position, health }
                 }
+
+                fn component(
+                    &self,
+                    component_type: ::core::any::TypeId,
+                ) -> ::core::option::Option<&dyn ::core::any::Any> {
+                    if component_type == ::core::any::TypeId::of::<Position>() {
+                        return ::core::option::Option::Some(&self.position);
+                    }
+                    if component_type == ::core::any::TypeId::of::<Option<Health>>() {
+                        return ::core::option::Option::Some(&self.health);
+                    }
+
+                    ::core::option::Option::None
+                }
             }
 
             #[automatically_derived]

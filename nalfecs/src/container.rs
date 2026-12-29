@@ -8,7 +8,7 @@ use std::{
 use crate::{
     ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainerIndex, ObjectIndex,
     ObjectRemovals, ObjectTypeNotStored, Session, TaskGuard, UnknownObjectType, ViewDescriptor,
-    ViewDescriptors, WouldBlock,
+    ViewDescriptors, ViewRemovals, WouldBlock,
     add_object::AddObject,
     apply_scope::{self, ApplyScope},
     bulk_update::{self, BulkUpdate},
@@ -395,6 +395,67 @@ impl Container {
             object_container_index,
             &object_container.removal_subscribers,
         ))
+    }
+
+    /// Subscribes to the removals of the objects that `descriptor` covers: those of every
+    /// object type that has the components of its list.
+    ///
+    /// It is [`subscribe_to_removals_of`](Self::subscribe_to_removals_of) for several object
+    /// types at once, with one receiver: the removed objects come in the order their removals
+    /// are applied, whatever their types are, and their components of the list can be read.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard, component_types, components};
+    /// # pub struct Position(pub f32);
+    /// # pub struct Health(pub u32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ship { position: Position, health: Health }
+    /// # #[nalfecs::object]
+    /// # pub struct Rock { position: Position }
+    /// # let container = Container::builder()
+    /// #     .with_container_of::<Ship>()
+    /// #     .with_container_of::<Rock>()
+    /// #     .build();
+    /// # let mut guard = TaskGuard::new();
+    /// # let ship = Ship { position: Position(1.0), health: Health(5) };
+    /// # let ship = container.add_blocking(&mut guard, ship).unwrap();
+    /// # let rock = container.add_blocking(&mut guard, Rock { position: Position(2.0) }).unwrap();
+    /// let positions = container.view_descriptor(component_types!(Position));
+    /// let mut removals = container.subscribe_to_removals(&positions);
+    ///
+    /// container.remove_later(&guard, rock);
+    /// container.remove_later(&guard, ship);
+    /// container.apply_pending_blocking(&mut guard);
+    ///
+    /// let mut removed = Vec::new();
+    /// for object in removals.drain() {
+    ///     let components!(position) = object.components();
+    ///     removed.push((object.index(), position.0));
+    /// }
+    /// assert_eq!(removed, [(rock.into(), 2.0), (ship.into(), 1.0)]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `descriptor` was created by another container.
+    #[track_caller]
+    pub fn subscribe_to_removals<L: ComponentList>(
+        &self,
+        descriptor: &ViewDescriptor<L>,
+    ) -> ViewRemovals<L> {
+        self.assert_created(descriptor);
+
+        ViewRemovals::new(descriptor.parts.iter().filter_map(|part| {
+            let object_container = self
+                .shared
+                .object_containers
+                .get(part.object_container_index.position())?;
+
+            Some((
+                part.object_container_index,
+                object_container.removal_subscribers(),
+            ))
+        }))
     }
 
     /// Queues the removal of an object. An object that doesn't exist when the removal is

@@ -4,12 +4,15 @@ use std::sync::{
 };
 
 use nalfecs::{
-    Container, Object, ObjectIndex, ObjectRemovals, ObjectTypeNotStored, TaskGuard,
-    component_types, components,
+    ComponentList, Container, Object, ObjectIndex, ObjectRemovals, ObjectTypeNotStored, TaskGuard,
+    ViewRemovals, component_types, components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(i32);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Health(i32);
 
 #[nalfecs::object]
 pub struct Enemy {
@@ -18,6 +21,12 @@ pub struct Enemy {
 
 #[nalfecs::object]
 pub struct Rock {
+    position: Position,
+}
+
+#[nalfecs::object]
+pub struct Dog {
+    health: Health,
     position: Position,
 }
 
@@ -48,8 +57,40 @@ fn container() -> Container {
     Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
+        .with_container_of::<Dog>()
         .with_container_of::<Counted>()
         .build()
+}
+
+fn dog(seed: i32) -> Dog {
+    Dog {
+        health: Health(seed * 10),
+        position: Position(seed),
+    }
+}
+
+/// The index and the position of each object that `removals` has received since it was
+/// drained, for a list that starts with the position.
+fn drained_positions<L>(removals: &mut ViewRemovals<L>) -> Vec<(ObjectIndex, Position)>
+where
+    L: ComponentList,
+    for<'r> L::PlainRefs<'r>: PositionFirst,
+{
+    removals
+        .drain()
+        .map(|removed| (removed.index(), removed.components().position()))
+        .collect()
+}
+
+/// The components of a list whose first component type is the position.
+trait PositionFirst {
+    fn position(&self) -> Position;
+}
+
+impl<Tail> PositionFirst for (&Position, Tail) {
+    fn position(&self) -> Position {
+        *self.0
+    }
 }
 
 /// Adds an object that counts in `drops` when it is dropped.
@@ -406,4 +447,186 @@ fn subscribing_fails_for_an_object_type_the_container_does_not_store() {
         Err(error) => error,
     };
     assert!(error.object_type().ends_with("Ghost"));
+}
+
+#[test]
+fn a_view_subscriber_receives_the_objects_that_its_descriptor_covers() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let rock = add(&container, rock(2));
+    let dog = add(&container, dog(3));
+    let positions = container.view_descriptor(component_types!(Position));
+    let healthy = container.view_descriptor(component_types!(Position, Health));
+    let mut removed_positions = container.subscribe_to_removals(&positions);
+    let mut removed_healthy = container.subscribe_to_removals(&healthy);
+
+    // In the order of the removals, whatever the object types are.
+    container.remove_later(&guard, rock);
+    container.remove_later(&guard, dog);
+    container.remove_later(&guard, enemy);
+    container.apply_pending_blocking(&mut guard);
+
+    assert_eq!(
+        drained_positions(&mut removed_positions),
+        [
+            (rock.into(), Position(2)),
+            (dog.into(), Position(3)),
+            (enemy.into(), Position(1)),
+        ]
+    );
+    // Only the dog has a health.
+    let removed: Vec<_> = removed_healthy
+        .drain()
+        .map(|removed| {
+            let components!(position, health) = removed.components();
+            (removed.index(), *position, *health)
+        })
+        .collect();
+    assert_eq!(removed, [(dog.into(), Position(3), Health(30))]);
+
+    assert_eq!(drained_positions(&mut removed_positions), []);
+}
+
+#[test]
+fn a_view_subscriber_reads_the_components_as_they_were_at_the_removal() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let dog = add(&container, dog(3));
+    // The list names the components in another order than the object type does.
+    let descriptor = container.view_descriptor(component_types!(Position, Health));
+    let mut removals = container.subscribe_to_removals(&descriptor);
+
+    container.bulk_update_later(
+        &guard,
+        &descriptor,
+        |_index, components!(mut position, mut health)| {
+            position.0 += 100;
+            health.0 += 1;
+        },
+    );
+    container.remove_later(&guard, dog);
+    container.apply_pending_blocking(&mut guard);
+
+    let removed = removals.drain().next().expect("the removal is received");
+    let components!(position, health) = removed.components();
+    assert_eq!((*position, *health), (Position(103), Health(31)));
+}
+
+#[test]
+fn a_view_subscriber_and_an_object_subscriber_share_one_removed_object() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = container();
+    let counted = add_counted(&container, &drops);
+    let positions = container.view_descriptor(component_types!(Position));
+    let mut by_view = container.subscribe_to_removals(&positions);
+    let mut by_type = container
+        .subscribe_to_removals_of::<Counted>()
+        .expect("the container stores counted objects");
+
+    remove(&container, &[counted]);
+    let by_view = by_view.drain().next().expect("the removal is received");
+    let by_type = by_type
+        .drain()
+        .next()
+        .expect("the removal is received")
+        .into_object();
+
+    let components!(position) = by_view.components();
+    assert!(std::ptr::eq(position, &by_type.position));
+
+    // The object lives until both have let go of it.
+    drop(by_type);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(by_view);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_view_subscriber_of_the_empty_list_receives_every_removed_object() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let dog = add(&container, dog(2));
+    let everything = container.view_descriptor(component_types!());
+    let mut removals = container.subscribe_to_removals(&everything);
+
+    remove(&container, &[dog]);
+    remove(&container, &[enemy]);
+
+    let removed: Vec<ObjectIndex> = removals.drain().map(|removed| removed.index()).collect();
+    assert_eq!(removed, [dog.into(), enemy.into()]);
+}
+
+#[test]
+fn a_view_subscriber_whose_descriptor_covers_nothing_receives_nothing() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    // No object type has a string.
+    let strings = container.view_descriptor(component_types!(String));
+    let mut removals = container.subscribe_to_removals(&strings);
+
+    remove(&container, &[enemy]);
+
+    assert_eq!(removals.drain().count(), 0);
+}
+
+#[test]
+fn a_dropped_view_receiver_ends_its_subscription_for_every_object_type() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = container();
+    let enemies = [1, 2].map(|seed| add(&container, enemy(seed)));
+    let counted = [
+        add_counted(&container, &drops),
+        add_counted(&container, &drops),
+    ];
+    let positions = container.view_descriptor(component_types!(Position));
+    let dropped = container.subscribe_to_removals(&positions);
+    let mut kept = container.subscribe_to_removals(&positions);
+
+    remove(&container, &enemies[..1]);
+    drop(dropped);
+    remove(&container, &enemies[1..]);
+    remove(&container, &counted[..1]);
+    assert_eq!(
+        drained_positions(&mut kept),
+        [
+            (enemies[0].into(), Position(1)),
+            (enemies[1].into(), Position(2)),
+            (counted[0].into(), Position(0)),
+        ]
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+    // With no subscriber left, an object is dropped by its removal again.
+    drop(kept);
+    remove(&container, &counted[1..]);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_view_receiver_can_be_drained_on_another_thread() {
+    fn assert_send<T: Send>() {}
+    assert_send::<ViewRemovals<nalfecs::ComponentList![Position, Health]>>();
+
+    let container = container();
+    let dog = add(&container, dog(1));
+    let positions = container.view_descriptor(component_types!(Position));
+    let mut removals = container.subscribe_to_removals(&positions);
+
+    remove(&container, &[dog]);
+    let received = std::thread::spawn(move || drained_positions(&mut removals))
+        .join()
+        .expect("the receiving thread panicked");
+
+    assert_eq!(received, [(dog.into(), Position(1))]);
+}
+
+#[test]
+#[should_panic(expected = "the view descriptor was created by another container")]
+fn subscribing_with_a_descriptor_of_another_container_panics() {
+    let container = container();
+    let other = Container::builder().with_container_of::<Enemy>().build();
+    let descriptor = other.view_descriptor(component_types!(Position));
+
+    let _removals = container.subscribe_to_removals(&descriptor);
 }

@@ -182,6 +182,18 @@ impl Item {
                 quote! { (#field_ident, #tail) }
             });
         let field_idents = fields.named.iter().map(|field| &field.ident);
+        let component_by_type: proc_macro2::TokenStream = fields
+            .named
+            .iter()
+            .map(|field| {
+                let (field_ident, ty) = (&field.ident, &field.ty);
+                quote! {
+                    if component_type == ::core::any::TypeId::of::<#ty>() {
+                        return ::core::option::Option::Some(&self.#field_ident);
+                    }
+                }
+            })
+            .collect();
 
         let has_component_impls: proc_macro2::TokenStream = component_types
             .iter()
@@ -217,6 +229,15 @@ impl Item {
                     #components_pattern: <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components,
                 ) -> Self {
                     Self { #(#field_idents),* }
+                }
+
+                fn component(
+                    &self,
+                    component_type: ::core::any::TypeId,
+                ) -> ::core::option::Option<&dyn ::core::any::Any> {
+                    #component_by_type
+
+                    ::core::option::Option::None
                 }
             }
 

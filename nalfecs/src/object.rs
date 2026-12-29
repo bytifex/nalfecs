@@ -1,3 +1,5 @@
+use std::any::{Any, TypeId};
+
 use crate::{ComponentContainerId, ComponentContainers};
 
 /// A type whose values a container can store, with one component per field.
@@ -21,4 +23,8 @@ pub trait Object: Sized + Send + Sync + 'static {
     fn from_components(
         components: <Self::ComponentContainers as ComponentContainers>::Components,
     ) -> Self;
+
+    /// The field of the type `component_type`, if there is one.
+    #[doc(hidden)]
+    fn component(&self, component_type: TypeId) -> Option<&dyn Any>;
 }

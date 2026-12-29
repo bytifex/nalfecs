@@ -100,7 +100,7 @@ pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;
 pub use object_type_not_stored::ObjectTypeNotStored;
-pub use removals::{ObjectRemovals, RemovedObject};
+pub use removals::{ObjectRemovals, RemovedComponents, RemovedObject, ViewRemovals};
 pub use session::Session;
 pub use task_guard::TaskGuard;
 pub use unknown_object_type::UnknownObjectType;

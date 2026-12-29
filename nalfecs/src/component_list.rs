@@ -44,6 +44,9 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     /// The component of one object for writing.
     type Mut<'m>;
 
+    /// The component of one object as a plain reference.
+    type PlainRef<'r>: Copy;
+
     /// The component of every object of one object type, for reading.
     #[doc(hidden)]
     type Slice<'v>: Copy;
@@ -59,6 +62,13 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
     fn component_container_id(
         id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
     ) -> Option<ComponentContainerId>;
+
+    /// The component among those of one object, or `None` if the object has none of the
+    /// type. `component_of` returns the object's component of a type, if it has one.
+    #[doc(hidden)]
+    fn plain_ref<'r>(
+        component_of: &mut impl FnMut(TypeId) -> Option<&'r dyn Any>,
+    ) -> Option<Self::PlainRef<'r>>;
 
     /// `component_container` is the component container with the id `id`, if there is one.
     /// Returns `None` if it doesn't store the component.
@@ -135,6 +145,7 @@ pub trait ComponentListItem: sealed::SealedItem + 'static {
 impl<C: 'static> ComponentListItem for Required<C> {
     type Ref<'v> = ComponentRef<'v, C>;
     type Mut<'m> = ComponentMut<'m, C>;
+    type PlainRef<'r> = &'r C;
     type Slice<'v> = ComponentSlice<'v, C>;
     type SliceMut<'m> = ComponentSliceMut<'m, C>;
 
@@ -142,6 +153,12 @@ impl<C: 'static> ComponentListItem for Required<C> {
         id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
     ) -> Option<ComponentContainerId> {
         id_of(TypeId::of::<C>())
+    }
+
+    fn plain_ref<'r>(
+        component_of: &mut impl FnMut(TypeId) -> Option<&'r dyn Any>,
+    ) -> Option<Self::PlainRef<'r>> {
+        component_of(TypeId::of::<C>())?.downcast_ref::<C>()
     }
 
     fn slice<'v>(
@@ -356,6 +373,9 @@ pub trait ComponentList: sealed::Sealed + 'static {
     /// The components of one object for writing, nested like the list.
     type Muts<'m>;
 
+    /// The components of one object as plain references, nested like the list.
+    type PlainRefs<'r>: Copy;
+
     /// The components of every object of one object type for reading, nested like the list.
     #[doc(hidden)]
     type Slices<'v>: Copy;
@@ -373,6 +393,13 @@ pub trait ComponentList: sealed::Sealed + 'static {
         id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
         ids: &mut SboVec<ComponentContainerId, 8>,
     ) -> Option<()>;
+
+    /// The components of the list among those of one object, or `None` if the object lacks
+    /// one. `component_of` returns the object's component of a type, if it has one.
+    #[doc(hidden)]
+    fn plain_refs<'r>(
+        component_of: &mut impl FnMut(TypeId) -> Option<&'r dyn Any>,
+    ) -> Option<Self::PlainRefs<'r>>;
 
     /// Takes one item per entry from `component_containers`, in list order: the id of the
     /// entry's component container, and that component container, if there is one. Returns
@@ -462,6 +489,7 @@ pub trait ComponentList: sealed::Sealed + 'static {
 impl ComponentList for () {
     type Refs<'v> = ();
     type Muts<'m> = ();
+    type PlainRefs<'r> = ();
     type Slices<'v> = ();
     type SlicesMut<'m> = ();
 
@@ -469,6 +497,12 @@ impl ComponentList for () {
         _id_of: &mut impl FnMut(TypeId) -> Option<ComponentContainerId>,
         _ids: &mut SboVec<ComponentContainerId, 8>,
     ) -> Option<()> {
+        Some(())
+    }
+
+    fn plain_refs<'r>(
+        _component_of: &mut impl FnMut(TypeId) -> Option<&'r dyn Any>,
+    ) -> Option<Self::PlainRefs<'r>> {
         Some(())
     }
 
@@ -561,6 +595,7 @@ impl ComponentList for () {
 impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail) {
     type Refs<'v> = (Head::Ref<'v>, Tail::Refs<'v>);
     type Muts<'m> = (Head::Mut<'m>, Tail::Muts<'m>);
+    type PlainRefs<'r> = (Head::PlainRef<'r>, Tail::PlainRefs<'r>);
     type Slices<'v> = (Head::Slice<'v>, Tail::Slices<'v>);
     type SlicesMut<'m> = (Head::SliceMut<'m>, Tail::SlicesMut<'m>);
 
@@ -570,6 +605,15 @@ impl<Head: ComponentListItem, Tail: ComponentList> ComponentList for (Head, Tail
     ) -> Option<()> {
         ids.push(Head::component_container_id(id_of)?);
         Tail::component_container_ids(id_of, ids)
+    }
+
+    fn plain_refs<'r>(
+        component_of: &mut impl FnMut(TypeId) -> Option<&'r dyn Any>,
+    ) -> Option<Self::PlainRefs<'r>> {
+        Some((
+            Head::plain_ref(component_of)?,
+            Tail::plain_refs(component_of)?,
+        ))
     }
 
     fn slices<'v>(

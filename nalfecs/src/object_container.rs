@@ -9,7 +9,7 @@ use parking_lot::RwLock;
 use crate::{
     ComponentContainerId, ComponentContainers, InObjectContainer, Object,
     ObjectIndexInObjectContainer,
-    removals::{Removal, RemovalSubscribers},
+    removals::{ErasedObject, RemovalSubscribers},
     tick::Tick,
 };
 
@@ -32,13 +32,13 @@ pub(crate) struct Objects<C: ComponentContainers> {
     /// lock of the objects.
     removal_subscribers: Arc<RemovalSubscribers>,
     /// Puts a removed object together from its components, as its object type.
-    into_removed: fn(C::Components) -> Arc<dyn Any + Send + Sync>,
+    into_removed: fn(C::Components) -> Arc<dyn ErasedObject>,
 }
 
 impl<C: ComponentContainers> Objects<C> {
     /// No objects. `into_removed` puts an object together from its components, as the object
     /// type that these are the objects of.
-    fn new(into_removed: fn(C::Components) -> Arc<dyn Any + Send + Sync>) -> Self {
+    fn new(into_removed: fn(C::Components) -> Arc<dyn ErasedObject>) -> Self {
         Self {
             object_indices: ObjectIndices::default(),
             indices_by_position: Vec::new(),
@@ -153,7 +153,7 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
 
             if self.removal_subscribers.any() {
                 let object = (self.into_removed)(removed_components);
-                self.removal_subscribers.publish(Removal { index, object });
+                self.removal_subscribers.publish(index, object);
             }
         }
     }
@@ -171,6 +171,9 @@ pub(crate) trait ObjectContainer: Any + Send + Sync {
     /// The id of the component container that stores the components of type `component_type`,
     /// if there is one.
     fn component_container_id(&self, component_type: TypeId) -> Option<ComponentContainerId>;
+
+    /// The subscribers to the removals of the stored objects.
+    fn removal_subscribers(&self) -> &RemovalSubscribers;
 }
 
 /// Stores the objects of type `T`.
@@ -208,5 +211,9 @@ impl<T: Object> ObjectContainer for ObjectContainerOf<T> {
 
     fn component_container_id(&self, component_type: TypeId) -> Option<ComponentContainerId> {
         T::ComponentContainers::id_of(component_type, 0)
+    }
+
+    fn removal_subscribers(&self) -> &RemovalSubscribers {
+        &self.removal_subscribers
     }
 }
