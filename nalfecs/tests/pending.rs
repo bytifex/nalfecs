@@ -691,6 +691,23 @@ fn what_is_queued_in_a_leaked_session_is_handed_over_when_the_guard_is_dropped()
 }
 
 #[test]
+fn a_leaked_session_keeps_what_it_read_locked_for_reading() {
+    let container = container();
+    let rock = add(&container, rock(1));
+    let all_positions = container.view_descriptor(component_types!(Position));
+
+    let mut leaking = TaskGuard::new();
+    std::mem::forget(container.enter_blocking(&mut leaking, &all_positions));
+
+    // Other sessions still read the rocks. The removal needs them for writing, which it
+    // never gets: it stays queued.
+    let mut guard = TaskGuard::new();
+    container.remove_later(&guard, rock);
+    assert!(positions(&container, &mut guard, &[rock])[0].is_some());
+    assert!(positions(&container, &mut guard, &[rock])[0].is_some());
+}
+
+#[test]
 fn entering_a_session_applies_only_up_to_an_object_type_that_another_thread_reads() {
     let mut guard = TaskGuard::new();
     let drops = Arc::new(AtomicUsize::new(0));

@@ -27,6 +27,13 @@ use crate::{
 /// threads that queue through one session wait for each other while they queue; a session per
 /// thread avoids that.
 ///
+/// # Leaking
+///
+/// A session ends when it is dropped. One that never is, e.g. after [`std::mem::forget`],
+/// keeps its object types locked for reading for good, and nothing reports that: a call that
+/// waits to write one of them waits forever, and so does every session that then waits behind
+/// that call. What the session queued is not lost: its guard keeps it.
+///
 /// ```
 /// # use nalfecs::{Container, TaskGuard, component_types, components, view_descriptors, views};
 /// # pub struct Position(pub f32);
