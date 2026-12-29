@@ -7,10 +7,14 @@ pub struct Item {
     vis: syn::Visibility,
     struct_token: syn::Token![struct],
     ident: syn::Ident,
-    /// The fields, without the `#[tracked]` attributes, which only this macro understands.
+    /// The fields, without the `#[tracked]` and `#[name]` attributes, which only this macro
+    /// understands.
     fields: syn::FieldsNamed,
     /// The positions of the fields that had a `#[tracked]` attribute, in field order.
     tracked_fields: Vec<usize>,
+    /// The name of each field, in field order: the one its `#[name]` attribute gave, or else
+    /// its identifier without the `r#` of a raw one.
+    component_names: Vec<syn::LitStr>,
 }
 
 impl syn::parse::Parse for Item {
@@ -59,9 +63,24 @@ impl syn::parse::Parse for Item {
         };
 
         let mut tracked_fields = Vec::new();
+        let mut component_names = Vec::new();
         for (position, field) in fields.named.iter_mut().enumerate() {
             let mut is_tracked = false;
+            let mut given_name = None;
+            let mut has_name_attribute = false;
             field.attrs.retain(|attribute| {
+                if attribute.path().is_ident("name") {
+                    match name_of(attribute) {
+                        Ok(name) => given_name = Some(name),
+                        Err(error) => errors = Some(joined(errors.take(), error)),
+                    }
+                    if std::mem::replace(&mut has_name_attribute, true) {
+                        let error = syn::Error::new_spanned(attribute, "`#[name]` is given twice");
+                        errors = Some(joined(errors.take(), error));
+                    }
+
+                    return false;
+                }
                 if !attribute.path().is_ident("tracked") {
                     return true;
                 }
@@ -81,6 +100,32 @@ impl syn::parse::Parse for Item {
 
             if is_tracked {
                 tracked_fields.push(position);
+            }
+
+            // Without a given name, it is the identifier without the `r#` of a raw one.
+            let own_name = field
+                .ident
+                .as_ref()
+                .map(|ident| syn::LitStr::new(&ident.unraw().to_string(), ident.span()));
+            component_names.extend(given_name.or(own_name));
+        }
+
+        let field_idents: Vec<_> = fields.named.iter().map(|field| &field.ident).collect();
+        for (position, name) in component_names.iter().enumerate() {
+            let first = component_names[..position]
+                .iter()
+                .position(|earlier| earlier.value() == name.value());
+            if let Some(first) = first {
+                let error = syn::Error::new_spanned(
+                    name,
+                    format!(
+                        "`{}` has the same name as `{}`: an object type has one field of each \
+                         name",
+                        field_idents[position].to_token_stream(),
+                        field_idents[first].to_token_stream(),
+                    ),
+                );
+                errors = Some(joined(errors, error));
             }
         }
 
@@ -118,8 +163,32 @@ impl syn::parse::Parse for Item {
             ident,
             fields,
             tracked_fields,
+            component_names,
         })
     }
+}
+
+/// The name that the attribute `#[name = "..."]` of a field gives.
+fn name_of(attribute: &syn::Attribute) -> syn::Result<syn::LitStr> {
+    let syn::Meta::NameValue(syn::MetaNameValue {
+        value:
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(name),
+                ..
+            }),
+        ..
+    }) = &attribute.meta
+    else {
+        return Err(syn::Error::new_spanned(
+            attribute,
+            "`#[name]` takes a string: `#[name = \"...\"]`",
+        ));
+    };
+    if name.value().is_empty() {
+        return Err(syn::Error::new_spanned(name, "the name can't be empty"));
+    }
+
+    Ok(syn::LitStr::new(&name.value(), name.span()))
 }
 
 /// `error` behind the errors collected in `errors`, as one error that reports them all.
@@ -135,7 +204,9 @@ fn joined(errors: Option<syn::Error>, error: syn::Error) -> syn::Error {
 }
 
 impl Item {
-    pub fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+    /// Adds the struct and what makes it an object type to `tokens`. `name` is the name that
+    /// was given for the object type; without one it is the name of the struct.
+    pub fn to_tokens(&self, name: Option<&syn::LitStr>, tokens: &mut proc_macro2::TokenStream) {
         let Self {
             attrs,
             vis,
@@ -143,6 +214,7 @@ impl Item {
             ident: item_name,
             fields,
             tracked_fields,
+            component_names,
         } = self;
 
         // The id of a field's component container is the position of the field.
@@ -182,13 +254,8 @@ impl Item {
                 quote! { (#field_ident, #tail) }
             });
         let field_idents = fields.named.iter().map(|field| &field.ident);
-        // The names as they are meant, without the `r#` of a raw identifier.
-        let name = item_name.unraw().to_string();
-        let component_names = fields
-            .named
-            .iter()
-            .filter_map(|field| field.ident.as_ref())
-            .map(|field_ident| field_ident.unraw().to_string());
+        // Without the `r#` of a raw identifier, which is not part of the name.
+        let name = name.map_or_else(|| item_name.unraw().to_string(), syn::LitStr::value);
         let component_by_type: proc_macro2::TokenStream = fields
             .named
             .iter()

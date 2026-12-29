@@ -146,8 +146,7 @@ impl<C: SavedComponentContainers> Serialize for Columns<'_, C> {
 ///
 /// # Saved form
 ///
-/// A map with an entry for each object type of the list, under the name of its struct. An
-/// entry has:
+/// A map with an entry for each object type of the list, under its name. An entry has:
 ///
 /// - `object_container`: the position of the object type among those of the container, which
 ///   the [indices](crate::ObjectIndex) of its objects hold.
@@ -155,6 +154,9 @@ impl<C: SavedComponentContainers> Serialize for Columns<'_, C> {
 ///   lists the objects in the order of their positions.
 /// - `components`: for each field of the struct, under the name of the field, the components
 ///   of all objects in the order of their positions.
+///
+/// The names are those of the struct and of its fields, unless
+/// [`#[nalfecs::object]`](macro@crate::object) is given others.
 ///
 /// In JSON, two rocks, and between their slots the slot of one that was removed:
 ///
@@ -218,8 +220,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If the list has an object type twice, or two object types whose structs have the same
-    /// name, or if the current thread is applying queued operations.
+    /// If the list has an object type twice, or two object types with the same name, or if the
+    /// current thread is applying queued operations.
     #[track_caller]
     pub fn objects_to_save_blocking<'a, L: SavedObjectTypes>(
         &'a self,

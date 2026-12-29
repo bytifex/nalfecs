@@ -38,7 +38,7 @@ pub trait ObjectTypeList: sealed::Sealed {
 pub struct ListedObjectType {
     /// Names the object container of the object type.
     pub(crate) index: ObjectContainerIndex,
-    /// The name of its struct.
+    /// The name that its objects are saved under.
     pub(crate) name: &'static str,
     /// Its name as `std::any::type_name` gives it.
     pub(crate) type_name: &'static str,
@@ -77,8 +77,7 @@ impl<Head: Object, Tail: ObjectTypeList> ObjectTypeList for (Head, Tail) {
 ///
 /// # Panics
 ///
-/// If the list has an object type twice, or two object types whose structs have the same
-/// name.
+/// If the list has an object type twice, or two object types with the same name.
 #[track_caller]
 pub(crate) fn listed<L: ObjectTypeList>(
     container: &Container,

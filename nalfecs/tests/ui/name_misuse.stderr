@@ -1,0 +1,23 @@
+error: expected string literal
+ --> tests/ui/name_misuse.rs:6:26
+  |
+6 | #[nalfecs::object(name = Enemy)]
+  |                          ^^^^^
+
+error: `#[name]` takes a string: `#[name = "..."]`
+  --> tests/ui/name_misuse.rs:15:5
+   |
+15 |     #[name]
+   |     ^^^^^^^
+
+error: `#[name]` is given twice
+  --> tests/ui/name_misuse.rs:18:5
+   |
+18 |     #[name = "life"]
+   |     ^^^^^^^^^^^^^^^^
+
+error: `armour` has the same name as `position`: an object type has one field of each name
+  --> tests/ui/name_misuse.rs:20:14
+   |
+20 |     #[name = "position"]
+   |              ^^^^^^^^^^

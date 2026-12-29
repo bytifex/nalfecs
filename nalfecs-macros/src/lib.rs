@@ -5,9 +5,9 @@ use proc_macro::TokenStream;
 /// Makes a struct an object type: a type whose values a `nalfecs::Container` stores, with one
 /// component per field.
 ///
-/// The struct itself is kept, without the `#[tracked]` attributes. The attribute adds an
-/// implementation of `nalfecs::Object`, and one of `nalfecs::HasComponent<C>` for the type `C`
-/// of each field.
+/// The struct itself is kept, without the `#[tracked]` and `#[name]` attributes. The attribute
+/// adds an implementation of `nalfecs::Object`, and one of `nalfecs::HasComponent<C>` for the
+/// type `C` of each field.
 ///
 /// ```
 /// use nalfecs::{Change, Container, TaskGuard, component_types, components};
@@ -64,6 +64,27 @@ use proc_macro::TokenStream;
 /// The new value is not compared with the old one: writing the value that is there counts too.
 ///
 /// Tracking costs memory for each object, and a write for each change.
+///
+/// # Names
+///
+/// An object type and each of its fields have a name, which `nalfecs` saves their objects and
+/// components under. They are the names of the struct and of its fields, unless others are
+/// given: `name = "..."` as an argument gives the name of the object type, and
+/// `#[name = "..."]` on a field gives the name of that field.
+///
+/// ```
+/// # pub struct Position(pub f32);
+/// # pub struct Armour(pub u32);
+/// // Was `Enemy` with the field `armour`, and is still saved as that.
+/// #[nalfecs::object(name = "Enemy")]
+/// pub struct Monster {
+///     position: Position,
+///     #[name = "armour"]
+///     plating: Armour,
+/// }
+/// ```
+///
+/// A name can't be empty, and no two fields of a struct may have the same name.
 ///
 /// # `debug`
 ///

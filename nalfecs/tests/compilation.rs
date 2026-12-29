@@ -100,6 +100,12 @@ fn misused_tracked_attributes_are_rejected() {
 }
 
 #[test]
+fn misused_names_are_rejected() {
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/name_misuse.rs");
+}
+
+#[test]
 fn duplicate_component_type_is_rejected() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/duplicate_component_type.rs");

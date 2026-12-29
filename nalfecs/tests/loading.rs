@@ -493,6 +493,58 @@ fn a_loaded_object_counts_as_added_and_its_tracked_components_as_changed() {
     assert_eq!(changes(&mut guard), [(Change::Unchanged, Some(false))]);
 }
 
+/// What a rock is called now. It and its second field keep the names they are saved under.
+#[nalfecs::object(name = "Rock")]
+pub struct Boulder {
+    position: Position,
+    #[name = "size"]
+    extent: Size,
+}
+
+#[test]
+fn a_renamed_struct_with_the_old_names_loads_what_was_saved_before() {
+    let original = Container::builder().with_container_of::<Rock>().build();
+    add(&original, rock(1, 10));
+    add(&original, rock(2, 20));
+    let json = saved::<ObjectTypes![Rock]>(&original);
+
+    let restored = Container::builder().with_container_of::<Boulder>().build();
+    load::<ObjectTypes![Boulder]>(&restored, &json);
+
+    assert_eq!(rock_positions(&restored), [1, 2]);
+    assert_eq!(saved::<ObjectTypes![Boulder]>(&restored), json);
+}
+
+mod moon {
+    /// Has the name of the rock of the tests, and another one to be saved under.
+    #[nalfecs::object(name = "MoonRock")]
+    pub struct Rock {
+        pub size: super::Size,
+    }
+}
+
+#[test]
+fn two_structs_of_one_name_are_saved_together_under_their_given_names() {
+    type Rocks = ObjectTypes![Rock, moon::Rock];
+    let container = || {
+        Container::builder()
+            .with_container_of::<Rock>()
+            .with_container_of::<moon::Rock>()
+            .build()
+    };
+    let original = container();
+    add(&original, rock(1, 10));
+    add(&original, moon::Rock { size: Size(5) });
+
+    let json = saved::<Rocks>(&original);
+    let restored = container();
+    load::<Rocks>(&restored, &json);
+
+    assert!(json.contains(r#""Rock":{"#), "{json}");
+    assert!(json.contains(r#""MoonRock":{"#), "{json}");
+    assert_eq!(saved::<Rocks>(&restored), json);
+}
+
 /// A save of a game: the objects next to what the game keeps by itself.
 #[derive(Serialize)]
 struct Save<'a> {

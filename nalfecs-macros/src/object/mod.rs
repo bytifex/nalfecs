@@ -20,7 +20,7 @@ pub fn expand(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream>
     };
 
     let mut tokens = TokenStream::new();
-    item.to_tokens(&mut tokens);
+    item.to_tokens(args.name(), &mut tokens);
 
     if args.debug() {
         eprintln!("{tokens}");
@@ -176,6 +176,117 @@ mod tests {
         assert!(
             expanded.windows(names.len()).any(|window| window == names),
             "{expanded:?}"
+        );
+    }
+
+    #[test]
+    fn given_names_replace_those_of_the_struct_and_its_fields() {
+        let expanded = expand(
+            quote! { name = "Enemy" },
+            quote! {
+                struct Monster {
+                    position: Position,
+                    #[name = "armour"]
+                    #[tracked]
+                    plating: Armour,
+                }
+            },
+        )
+        .expect("the attribute accepts a struct with named fields");
+        let expanded = tokens(expanded);
+        let has = |part: TokenStream| {
+            let part = tokens(part);
+
+            expanded.windows(part.len()).any(|window| window == part)
+        };
+
+        assert!(
+            has(quote! {
+                const NAME: &'static str = "Enemy";
+
+                const COMPONENT_NAMES: &'static [&'static str] = &["position", "armour"];
+            }),
+            "{expanded:?}"
+        );
+        // The struct is kept without the attribute.
+        assert!(
+            has(quote! { struct Monster { position: Position, plating: Armour, } }),
+            "{expanded:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_argument_that_gives_no_name_is_refused() {
+        let rock = || quote! { struct Rock { position: Position } };
+
+        assert_eq!(errors(quote! { name }, rock()), ["expected `=`"]);
+        assert_eq!(
+            errors(quote! { name = 3 }, rock()),
+            ["expected string literal"]
+        );
+        assert_eq!(
+            errors(quote! { name = "" }, rock()),
+            ["the name can't be empty"]
+        );
+        assert_eq!(
+            errors(quote! { name = "Stone", name = "Boulder" }, rock()),
+            ["argument is given twice"]
+        );
+    }
+
+    #[test]
+    fn a_name_attribute_that_gives_no_name_is_refused() {
+        for input in [
+            quote! { struct Rock { #[name] position: Position } },
+            quote! { struct Rock { #[name("place")] position: Position } },
+            quote! { struct Rock { #[name = 3] position: Position } },
+        ] {
+            assert_eq!(
+                errors(quote! {}, input),
+                ["`#[name]` takes a string: `#[name = \"...\"]`"]
+            );
+        }
+        assert_eq!(
+            errors(
+                quote! {},
+                quote! { struct Rock { #[name = ""] position: Position } },
+            ),
+            ["the name can't be empty"]
+        );
+    }
+
+    #[test]
+    fn a_name_attribute_that_is_given_twice_is_refused() {
+        assert_eq!(
+            errors(
+                quote! {},
+                quote! { struct Rock { #[name = "place"] #[name = "spot"] position: Position } },
+            ),
+            ["`#[name]` is given twice"]
+        );
+    }
+
+    #[test]
+    fn two_fields_of_one_name_are_refused() {
+        assert_eq!(
+            errors(
+                quote! {},
+                quote! {
+                    struct Rock {
+                        #[name = "size"]
+                        extent: Extent,
+                        position: Position,
+                        size: Size,
+                        #[name = "position"]
+                        place: Place,
+                    }
+                },
+            ),
+            [
+                "`size` has the same name as `extent`: an object type has one field of each name",
+                "`place` has the same name as `position`: an object type has one field of each \
+                 name",
+            ]
         );
     }
 

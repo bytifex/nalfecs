@@ -7,6 +7,8 @@ pub struct Arg {
 
 pub enum ArgKind {
     Debug,
+    /// `name = "..."`, with a name that is not empty.
+    Name(syn::LitStr),
 }
 
 impl syn::parse::Parse for Arg {
@@ -19,6 +21,17 @@ impl syn::parse::Parse for Arg {
                 Ok(Arg {
                     span,
                     kind: ArgKind::Debug,
+                })
+            } else if ident == "name" {
+                input.parse::<syn::Token![=]>()?;
+                let name: syn::LitStr = input.parse()?;
+                if name.value().is_empty() {
+                    return Err(syn::Error::new_spanned(name, "the name can't be empty"));
+                }
+
+                Ok(Arg {
+                    span,
+                    kind: ArgKind::Name(name),
                 })
             } else {
                 Err(syn::Error::new(

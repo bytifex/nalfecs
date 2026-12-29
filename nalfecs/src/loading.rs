@@ -516,8 +516,8 @@ impl Container {
     ///
     /// # Panics
     ///
-    /// If the list has an object type twice, or two object types whose structs have the same
-    /// name, or if the current thread is applying queued operations.
+    /// If the list has an object type twice, or two object types with the same name, or if the
+    /// current thread is applying queued operations.
     #[track_caller]
     pub fn load_blocking<L: LoadedObjectTypes>(
         &self,

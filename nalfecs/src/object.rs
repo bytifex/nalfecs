@@ -14,11 +14,11 @@ pub trait Object: Sized + Send + Sync + 'static {
     #[doc(hidden)]
     const TRACKED_COMPONENT_CONTAINERS: &'static [ComponentContainerId];
 
-    /// The name of the object type: that of its struct.
+    /// The name of the object type.
     #[doc(hidden)]
     const NAME: &'static str;
 
-    /// The names of the fields, in field order.
+    /// The name of each field, in field order.
     #[doc(hidden)]
     const COMPONENT_NAMES: &'static [&'static str];
 
