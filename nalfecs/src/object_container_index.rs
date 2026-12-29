@@ -1,5 +1,10 @@
 /// Names one object container of a `Container`. There is one per object type.
+///
+/// With the `serde` feature it is saved as a number: the position of the object container
+/// among those of its container.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct ObjectContainerIndex(usize);
 
 impl ObjectContainerIndex {

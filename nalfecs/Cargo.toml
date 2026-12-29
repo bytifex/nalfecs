@@ -10,13 +10,19 @@ keywords = ["soa", "structure-of-arrays", "game"]
 [dependencies]
 parking_lot.workspace = true
 bytifex-utils.workspace = true
+serde = { workspace = true, optional = true }
 
 nalfecs-macros = { path = "../nalfecs-macros" }
+
+[features]
+# Makes the indices of objects serializable.
+serde = ["dep:serde", "bytifex-utils/serde"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 rand.workspace = true
 trybuild.workspace = true
+serde_json.workspace = true
 
 [[bench]]
 name = "nalfecs"

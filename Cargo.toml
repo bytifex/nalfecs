@@ -18,4 +18,6 @@ parking_lot = { version = "0.13.0", features = ["send_guard"] }
 tokio = "1.55.1"
 rand = "0.10.5"
 trybuild = "1.0.128"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 bytifex-utils = { git = "https://github.com/bytifex/bytifex-utils.git" }
