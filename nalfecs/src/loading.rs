@@ -381,6 +381,42 @@ pub struct LoadedObjects<L: LoadedObjectTypes> {
     objects: L::Objects,
 }
 
+/// The type of the [`LoadedObjects`](struct@crate::LoadedObjects) of a list of object types,
+/// for the places where the type has to be written, such as a field.
+///
+/// It takes what [`ObjectTypes!`](crate::ObjectTypes) takes: `LoadedObjects![Rock, Enemy]` is
+/// the type `LoadedObjects<ObjectTypes![Rock, Enemy]>`.
+///
+/// Written out like that, the type is deeply nested, and clippy's `type_complexity` lint
+/// reports it from three object types on. It doesn't report a type that this macro names as a
+/// whole. It still does where the macro is inside another type, as in `&LoadedObjects![..]`
+/// or `Option<LoadedObjects![..]>`: name the list with a type alias there.
+///
+/// ```
+/// # #[derive(serde::Deserialize)]
+/// # pub struct Position(pub f32);
+/// # #[nalfecs::object]
+/// # pub struct Rock { position: Position }
+/// # #[nalfecs::object]
+/// # pub struct Enemy { position: Position }
+/// use nalfecs::LoadedObjects;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Save {
+///     score: u32,
+///     objects: LoadedObjects![Rock, Enemy],
+/// }
+///
+/// let save: Save = serde_json::from_str(r#"{"score":12,"objects":{}}"#).unwrap();
+/// # let _ = (save.score, save.objects);
+/// ```
+#[macro_export]
+macro_rules! LoadedObjects {
+    ($($object_types:tt)*) => {
+        $crate::LoadedObjects<$crate::ObjectTypes![$($object_types)*]>
+    };
+}
+
 impl<'de, L: LoadedObjectTypes> Deserialize<'de> for LoadedObjects<L> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(ObjectsVisitor(PhantomData))

@@ -555,7 +555,7 @@ struct Save<'a> {
 #[derive(Deserialize)]
 struct LoadedSave {
     score: u32,
-    objects: LoadedObjects<RocksAndEnemies>,
+    objects: LoadedObjects![Rock, Enemy],
 }
 
 #[test]
@@ -587,8 +587,7 @@ fn the_objects_are_saved_and_loaded_as_a_field_of_a_struct() {
 #[test]
 #[should_panic(expected = "Rock` is in the list twice")]
 fn a_list_with_an_object_type_twice_panics() {
-    type RocksTwice = ObjectTypes![Rock, Enemy, Rock];
-    let loaded: LoadedObjects<RocksTwice> =
+    let loaded: LoadedObjects![Rock, Enemy, Rock] =
         serde_json::from_str("{}").expect("the objects can be loaded");
 
     let _ = container().load_blocking(&mut TaskGuard::new(), loaded);
