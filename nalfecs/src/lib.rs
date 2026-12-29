@@ -18,8 +18,9 @@
 //! - **Change tracking.** A field marked `#[tracked]` records when its components change,
 //!   which [`ComponentRef::change`] reads.
 //! - **Saving.** With the `serde` feature, `Container::objects_to_save_blocking` gives the
-//!   objects of a list of object types as a value that serde can serialize, and an
-//!   [`ObjectIndex`] can be serialized and deserialized.
+//!   objects of a list of object types as a value that serde can serialize, and
+//!   `Container::load_blocking` stores what serde has deserialized of them, each object with
+//!   the index it had. An [`ObjectIndex`] can be serialized and deserialized too.
 //!
 //! ```
 //! use nalfecs::{Container, TaskGuard, component_types, components};
@@ -68,12 +69,16 @@ mod container;
 mod container_builder;
 mod dyn_vec;
 mod has_component;
+#[cfg(feature = "serde")]
+mod loading;
 mod object;
 mod object_container;
 mod object_container_index;
 mod object_index;
 mod object_index_in_object_container;
 mod object_type_not_stored;
+#[cfg(feature = "serde")]
+mod object_types;
 mod pending;
 mod removals;
 #[cfg(feature = "serde")]
@@ -99,12 +104,16 @@ pub use component_ref::ComponentRef;
 pub use container::*;
 pub use container_builder::ContainerBuilder;
 pub use has_component::{Covers, HasComponent};
+#[cfg(feature = "serde")]
+pub use loading::{LoadError, LoadedComponentContainers, LoadedObjectTypes, LoadedObjects};
 pub use nalfecs_macros::*;
 pub use object::*;
 pub use object_container_index::*;
 pub use object_index::*;
 pub use object_index_in_object_container::*;
 pub use object_type_not_stored::ObjectTypeNotStored;
+#[cfg(feature = "serde")]
+pub use object_types::ObjectTypeList;
 pub use removals::{ObjectRemovals, RemovedComponents, RemovedObject, ViewRemovals};
 #[cfg(feature = "serde")]
 pub use saving::{ObjectsToSave, SavedComponentContainers, SavedObjectTypes};

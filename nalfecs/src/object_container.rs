@@ -73,6 +73,34 @@ impl<C: ComponentContainers> Objects<C> {
         &self.component_containers
     }
 
+    /// Removes every object, as [`remove`](ErasedObjects::remove) does, and stores in their
+    /// place the objects that `object_indices` has the indices of. They count as added at
+    /// `tick`.
+    ///
+    /// `store_components` is called with the component containers, which are empty then. It
+    /// must store the components of every new object at the position of the object's index in
+    /// `object_indices`.
+    #[cfg(feature = "serde")]
+    pub(crate) fn replace(
+        &mut self,
+        object_indices: ObjectIndices,
+        tick: Tick,
+        store_components: impl FnOnce(&mut C),
+    ) {
+        // From the last one, so that no object is moved into the place of a removed one.
+        while let Some(index) = self.indices_by_position.last().copied() {
+            self.remove(index);
+        }
+
+        self.indices_by_position
+            .extend(object_indices.iter_with_index().map(|(index, ())| index));
+        if let Some(added_at) = &mut self.added_at {
+            added_at.resize(object_indices.len(), tick);
+        }
+        self.object_indices = object_indices;
+        store_components(&mut self.component_containers);
+    }
+
     /// Makes room for `additional` more objects, as far as the room is this type's to make:
     /// the slot map of the indices grows by itself.
     pub(crate) fn reserve(&mut self, additional: usize) {

@@ -1,7 +1,4 @@
-use std::{
-    any::{Any, type_name},
-    marker::PhantomData,
-};
+use std::{any::Any, marker::PhantomData};
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
@@ -9,41 +6,13 @@ use crate::{
     ComponentContainer, ComponentContainers, Container, Object, ObjectContainerIndex,
     ObjectTypeNotStored, TaskGuard, apply_scope,
     object_container::{ErasedObjects, ObjectIndices, Objects},
+    object_types::{self, ObjectTypeList},
     view_descriptors::LockedObjectContainer,
 };
 
-/// Builds the type of a list of object types.
-///
-/// ```
-/// # #[derive(serde::Serialize)]
-/// # pub struct Position(pub f32);
-/// # #[nalfecs::object]
-/// # pub struct Enemy { position: Position }
-/// # #[nalfecs::object]
-/// # pub struct Rock { position: Position }
-/// type Saved = nalfecs::ObjectTypes![Enemy, Rock];
-/// ```
-#[macro_export]
-macro_rules! ObjectTypes {
-    () => { () };
-    ($object_type:ty $(, $($tail:tt)*)?) => {
-        ($object_type, $crate::ObjectTypes![$($($tail)*)?])
-    };
-}
-
-/// A list of object types whose objects can be saved, as [`ObjectTypes!`] builds it: `()` is
-/// the empty list, and `(Head, Tail)` is the object type `Head` followed by the list `Tail`.
-///
-/// Every component of every object type of the list implements [`serde::Serialize`].
-pub trait SavedObjectTypes: sealed::Sealed {
-    /// Appends every object type of the list to `listed`, in the order of the list. It fails
-    /// at the first one that `container` wasn't built to store.
-    #[doc(hidden)]
-    fn list(
-        container: &Container,
-        listed: &mut Vec<ListedObjectType>,
-    ) -> Result<(), ObjectTypeNotStored>;
-
+/// A list of object types whose objects can be saved: every component of every object type
+/// of the list implements [`serde::Serialize`].
+pub trait SavedObjectTypes: ObjectTypeList {
     /// Adds an entry to `map` for every object type of the list: its objects under its name.
     ///
     /// `locked` has the objects of the list's object types, in the order of the list.
@@ -54,24 +23,7 @@ pub trait SavedObjectTypes: sealed::Sealed {
     ) -> Result<(), M::Error>;
 }
 
-/// One object type of a list, as a container stores it.
-pub struct ListedObjectType {
-    /// Names the object container of the object type.
-    index: ObjectContainerIndex,
-    /// The name its objects are saved under.
-    name: &'static str,
-    /// Its name as `std::any::type_name` gives it.
-    type_name: &'static str,
-}
-
 impl SavedObjectTypes for () {
-    fn list(
-        _container: &Container,
-        _listed: &mut Vec<ListedObjectType>,
-    ) -> Result<(), ObjectTypeNotStored> {
-        Ok(())
-    }
-
     fn save_entries<M: SerializeMap>(
         _locked: &[LockedObjectContainer<'_>],
         _map: &mut M,
@@ -86,23 +38,6 @@ where
     Head::ComponentContainers: SavedComponentContainers,
     Tail: SavedObjectTypes,
 {
-    fn list(
-        container: &Container,
-        listed: &mut Vec<ListedObjectType>,
-    ) -> Result<(), ObjectTypeNotStored> {
-        let index = container
-            .shared()
-            .object_container_index_of::<Head>()
-            .ok_or_else(ObjectTypeNotStored::of::<Head>)?;
-        listed.push(ListedObjectType {
-            index,
-            name: Head::NAME,
-            type_name: type_name::<Head>(),
-        });
-
-        Tail::list(container, listed)
-    }
-
     fn save_entries<M: SerializeMap>(
         locked: &[LockedObjectContainer<'_>],
         map: &mut M,
@@ -295,54 +230,19 @@ impl Container {
             "e.g. in the `Drop` of a removed component",
         );
 
-        let mut listed = Vec::new();
-        L::list(self, &mut listed)?;
-        for (place, object_type) in listed.iter().enumerate() {
-            for earlier in &listed[..place] {
-                assert!(
-                    earlier.index != object_type.index,
-                    "the object type `{}` is in the list twice",
-                    object_type.type_name
-                );
-                assert!(
-                    earlier.name != object_type.name,
-                    "the object types `{}` and `{}` would both be saved under the name `{}`",
-                    earlier.type_name,
-                    object_type.type_name,
-                    object_type.name
-                );
-            }
-        }
-
+        let listed = object_types::listed::<L>(self)?;
         self.apply_pending_blocking(guard);
-
-        // Locked in the order of the object containers, as sessions lock them: two threads
-        // that lock in different orders can wait for each other forever, when writers wait in
-        // between.
-        let mut places: Vec<usize> = (0..listed.len()).collect();
-        places.sort_unstable_by_key(|place| listed[*place].index);
-        let mut locked: Vec<Option<LockedObjectContainer<'a>>> =
-            listed.iter().map(|_| None).collect();
-        for place in places {
-            let index = listed[place].index;
-            let object_container = &self.shared().object_containers[index.position()];
-            locked[place] = Some(LockedObjectContainer {
+        let locked = object_types::lock_each(self, &listed, |index, object_container| {
+            LockedObjectContainer {
                 index,
                 objects: object_container.objects().read(),
-            });
-        }
+            }
+        });
 
         Ok(ObjectsToSave {
-            locked: locked.into_iter().flatten().collect(),
+            locked,
             _guard: PhantomData,
             _object_types: PhantomData,
         })
     }
-}
-
-mod sealed {
-    pub trait Sealed {}
-
-    impl Sealed for () {}
-    impl<Head, Tail: Sealed> Sealed for (Head, Tail) {}
 }

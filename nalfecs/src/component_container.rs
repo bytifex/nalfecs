@@ -23,6 +23,17 @@ impl<T> Default for ComponentContainer<T> {
     }
 }
 
+/// A component container with the given components, whose changes are not tracked.
+#[cfg(feature = "serde")]
+impl<T> From<Vec<T>> for ComponentContainer<T> {
+    fn from(components: Vec<T>) -> Self {
+        Self {
+            inner: components,
+            changed_at: None,
+        }
+    }
+}
+
 impl<T> ComponentContainer<T> {
     pub(crate) fn as_slice(&self) -> &[T] {
         &self.inner
@@ -43,6 +54,18 @@ impl<T> ComponentContainer<T> {
     pub(crate) fn track(&mut self) {
         if self.changed_at.is_none() {
             self.changed_at = Some(vec![0; self.inner.len()]);
+        }
+    }
+
+    /// Replaces the components with those of `loaded`, which count as changed at `tick`.
+    /// Whether changes are tracked stays as it is. The other component containers of the
+    /// object type must get the components of the same objects in the same order.
+    #[cfg(feature = "serde")]
+    pub(crate) fn replace_with(&mut self, loaded: Self, tick: Tick) {
+        self.inner = loaded.inner;
+        if let Some(changed_at) = &mut self.changed_at {
+            changed_at.clear();
+            changed_at.resize(self.inner.len(), tick);
         }
     }
 
