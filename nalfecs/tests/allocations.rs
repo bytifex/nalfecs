@@ -159,3 +159,41 @@ fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
 
     assert_eq!(rounds[3], 0, "allocations per round: {rounds:?}");
 }
+
+#[test]
+fn a_subscriber_that_drains_its_removals_stops_allocating() {
+    let mut guard = TaskGuard::new();
+    let (container, mut enemies) = container();
+    let mut removals = container
+        .subscribe_to_removals_of::<Enemy>()
+        .expect("the container stores enemies");
+
+    // 100 removals that the subscriber drains, and then 100 enemies in place of the removed
+    // ones.
+    let mut remove_and_drain = || {
+        for enemy in enemies.drain(..) {
+            container.remove_later(&guard, enemy);
+        }
+        container.apply_pending_blocking(&mut guard);
+        assert_eq!(removals.drain().count(), 100);
+
+        for seed in 0..100 {
+            let enemy = container
+                .add_blocking(
+                    &mut guard,
+                    Enemy {
+                        position: Position(seed),
+                        health: Health(seed),
+                    },
+                )
+                .expect("the container stores enemies");
+            enemies.push(enemy);
+        }
+    };
+
+    // The memory of the queues grows in the first rounds, and is kept: the receiver and the
+    // container hand the two buffers of the removals back and forth.
+    let rounds: Vec<usize> = (0..5).map(|_| allocations(&mut remove_and_drain)).collect();
+
+    assert_eq!(rounds[4], 0, "allocations per round: {rounds:?}");
+}

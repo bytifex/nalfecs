@@ -1,11 +1,16 @@
-use std::any::{Any, TypeId};
+use std::{
+    any::{Any, TypeId},
+    sync::Arc,
+};
 
 use bytifex_utils::containers::{dense_slot_map::DenseSlotMap, sbo_vec::SboVec};
 use parking_lot::RwLock;
 
 use crate::{
     ComponentContainerId, ComponentContainers, InObjectContainer, Object,
-    ObjectIndexInObjectContainer, tick::Tick,
+    ObjectIndexInObjectContainer,
+    removals::{Removal, RemovalSubscribers},
+    tick::Tick,
 };
 
 pub(crate) type ObjectIndices = DenseSlotMap<(), InObjectContainer>;
@@ -24,6 +29,9 @@ pub(crate) struct Objects<C> {
     /// that: it does if it tracks the changes of a component.
     added_at: Option<Vec<Tick>>,
     component_containers: C,
+    /// Who is told about each object that is removed. Shared, so that subscribing needs no
+    /// lock of the objects.
+    removal_subscribers: Arc<RemovalSubscribers>,
 }
 
 impl<C: ComponentContainers> Objects<C> {
@@ -81,7 +89,8 @@ pub(crate) trait ErasedObjects: Any + Send + Sync {
         SboVec<Option<&mut dyn Any>, 16>,
     );
 
-    /// Removes the object and drops its components, if the object exists.
+    /// Removes the object and drops its components, if the object exists. The subscribers to
+    /// the removals of the object type are told.
     fn remove(&mut self, index: ObjectIndexInObjectContainer);
 }
 
@@ -127,6 +136,10 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
             // Every component is taken out before any of them is dropped, so that a `Drop`
             // that panics leaves the component containers in step with each other.
             let _removed_components = self.component_containers.swap_remove(position);
+
+            if self.removal_subscribers.any() {
+                self.removal_subscribers.publish(Removal { index });
+            }
         }
     }
 }
@@ -148,6 +161,8 @@ pub(crate) trait ObjectContainer: Any + Send + Sync {
 /// Stores the objects of type `T`.
 pub(crate) struct ObjectContainerOf<T: Object> {
     pub(crate) objects: RwLock<Objects<T::ComponentContainers>>,
+    /// The subscribers that `objects` tell about removals.
+    pub(crate) removal_subscribers: Arc<RemovalSubscribers>,
 }
 
 impl<T: Object> Default for ObjectContainerOf<T> {
@@ -163,6 +178,7 @@ impl<T: Object> Default for ObjectContainerOf<T> {
         }
 
         Self {
+            removal_subscribers: Arc::clone(&objects.removal_subscribers),
             objects: RwLock::new(objects),
         }
     }

@@ -7,8 +7,8 @@ use std::{
 
 use crate::{
     ComponentList, ComponentTypes, ContainerBuilder, Object, ObjectContainerIndex, ObjectIndex,
-    ObjectTypeNotStored, Session, TaskGuard, UnknownObjectType, ViewDescriptor, ViewDescriptors,
-    WouldBlock,
+    ObjectRemovals, ObjectTypeNotStored, Session, TaskGuard, UnknownObjectType, ViewDescriptor,
+    ViewDescriptors, WouldBlock,
     add_object::AddObject,
     apply_scope::{self, ApplyScope},
     bulk_update::{self, BulkUpdate},
@@ -349,6 +349,46 @@ impl Container {
         let object_container = object_container.downcast_ref::<ObjectContainerOf<T>>()?;
 
         Some((object_container_index, object_container))
+    }
+
+    /// Subscribes to the removals of the objects of type `T`.
+    ///
+    /// The receiver gets every object of type `T` whose removal is applied from now on,
+    /// whoever queued it, and keeps them until it is [drained](ObjectRemovals::drain).
+    /// Dropping the receiver ends the subscription.
+    ///
+    /// It fails if the container wasn't built to store objects of type `T`.
+    ///
+    /// ```
+    /// # use nalfecs::{Container, TaskGuard};
+    /// # pub struct Position(pub f32);
+    /// # #[nalfecs::object]
+    /// # pub struct Ship { position: Position }
+    /// # let container = Container::builder().with_container_of::<Ship>().build();
+    /// # let mut guard = TaskGuard::new();
+    /// let ship = container
+    ///     .add_blocking(&mut guard, Ship { position: Position(1.0) })
+    ///     .unwrap();
+    /// let mut removed_ships = container.subscribe_to_removals_of::<Ship>()?;
+    ///
+    /// container.remove_later(&guard, ship);
+    /// container.apply_pending_blocking(&mut guard);
+    ///
+    /// let removed: Vec<_> = removed_ships.drain().map(|removed| removed.index()).collect();
+    /// assert_eq!(removed, [ship]);
+    /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
+    /// ```
+    pub fn subscribe_to_removals_of<T: Object>(
+        &self,
+    ) -> Result<ObjectRemovals<T>, ObjectTypeNotStored> {
+        let (object_container_index, object_container) = self
+            .object_container_of::<T>()
+            .ok_or_else(ObjectTypeNotStored::of::<T>)?;
+
+        Ok(ObjectRemovals::new(
+            object_container_index,
+            &object_container.removal_subscribers,
+        ))
     }
 
     /// Queues the removal of an object. An object that doesn't exist when the removal is
