@@ -357,6 +357,10 @@ impl Container {
     /// whoever queued it, and keeps them until it is [drained](ObjectRemovals::drain).
     /// Dropping the receiver ends the subscription.
     ///
+    /// A removed object that has a subscriber is not dropped by its removal: the subscribers
+    /// share it, and it is dropped when the last of them lets go of it. That costs an
+    /// allocation for each such object.
+    ///
     /// It fails if the container wasn't built to store objects of type `T`.
     ///
     /// ```
@@ -374,8 +378,10 @@ impl Container {
     /// container.remove_later(&guard, ship);
     /// container.apply_pending_blocking(&mut guard);
     ///
-    /// let removed: Vec<_> = removed_ships.drain().map(|removed| removed.index()).collect();
-    /// assert_eq!(removed, [ship]);
+    /// for removed in removed_ships.drain() {
+    ///     assert_eq!(removed.index(), ship);
+    ///     assert_eq!(removed.object().position.0, 1.0);
+    /// }
     /// # Ok::<(), nalfecs::ObjectTypeNotStored>(())
     /// ```
     pub fn subscribe_to_removals_of<T: Object>(

@@ -109,6 +109,13 @@ mod tests {
                 ) -> <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components {
                     (self.position, (self.health, ()))
                 }
+
+                fn from_components(
+                    (position, (health, ())):
+                        <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components,
+                ) -> Self {
+                    Self { position, health }
+                }
             }
 
             #[automatically_derived]

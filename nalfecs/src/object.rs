@@ -3,7 +3,7 @@ use crate::{ComponentContainerId, ComponentContainers};
 /// A type whose values a container can store, with one component per field.
 ///
 /// `#[nalfecs::object]` implements it.
-pub trait Object: Sized + 'static {
+pub trait Object: Sized + Send + Sync + 'static {
     /// One component container per field, in field order.
     #[doc(hidden)]
     type ComponentContainers: ComponentContainers;
@@ -15,4 +15,10 @@ pub trait Object: Sized + 'static {
     /// The fields of the object, in field order.
     #[doc(hidden)]
     fn into_components(self) -> <Self::ComponentContainers as ComponentContainers>::Components;
+
+    /// The object with the given fields, which are in field order.
+    #[doc(hidden)]
+    fn from_components(
+        components: <Self::ComponentContainers as ComponentContainers>::Components,
+    ) -> Self;
 }

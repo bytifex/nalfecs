@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use nalfecs::{
     Container, Object, ObjectIndex, ObjectRemovals, ObjectTypeNotStored, TaskGuard,
     component_types, components,
@@ -22,11 +27,42 @@ pub struct Ghost {
     position: Position,
 }
 
+/// Counts in `drops` how often it is dropped.
+pub struct CountsDrops {
+    drops: Arc<AtomicUsize>,
+}
+
+impl Drop for CountsDrops {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[nalfecs::object]
+pub struct Counted {
+    position: Position,
+    counts_drops: CountsDrops,
+}
+
 fn container() -> Container {
     Container::builder()
         .with_container_of::<Enemy>()
         .with_container_of::<Rock>()
+        .with_container_of::<Counted>()
         .build()
+}
+
+/// Adds an object that counts in `drops` when it is dropped.
+fn add_counted(container: &Container, drops: &Arc<AtomicUsize>) -> ObjectIndex<Counted> {
+    add(
+        container,
+        Counted {
+            position: Position(0),
+            counts_drops: CountsDrops {
+                drops: Arc::clone(drops),
+            },
+        },
+    )
 }
 
 fn add<T: Object>(container: &Container, object: T) -> ObjectIndex<T> {
@@ -58,7 +94,7 @@ fn remove<T: Object>(container: &Container, indices: &[ObjectIndex<T>]) {
 }
 
 /// The indices of the objects that `removals` has received since it was drained.
-fn drained<T>(removals: &mut ObjectRemovals<T>) -> Vec<ObjectIndex<T>> {
+fn drained<T: Object>(removals: &mut ObjectRemovals<T>) -> Vec<ObjectIndex<T>> {
     removals.drain().map(|removed| removed.index()).collect()
 }
 
@@ -74,6 +110,126 @@ fn a_subscriber_receives_the_removed_objects_in_the_order_of_their_removal() {
 
     remove(&container, &[enemies[2], enemies[0]]);
     assert_eq!(drained(&mut removals), [enemies[2], enemies[0]]);
+}
+
+#[test]
+fn a_subscriber_receives_each_removed_object_as_it_was() {
+    let mut guard = TaskGuard::new();
+    let container = container();
+    let enemies = [1, 2].map(|seed| add(&container, enemy(seed)));
+    let mut removals = container
+        .subscribe_to_removals_of::<Enemy>()
+        .expect("the container stores enemies");
+
+    // A change that is applied before the removal is part of the removed object.
+    let descriptor = container.view_descriptor(component_types!(Position));
+    container.bulk_update_later(&guard, &descriptor, |_index, components!(mut position)| {
+        position.0 *= 10;
+    });
+    container.remove_later(&guard, enemies[1]);
+    container.remove_later(&guard, enemies[0]);
+    container.apply_pending_blocking(&mut guard);
+
+    let removed: Vec<_> = removals
+        .drain()
+        .map(|removed| (removed.index(), removed.object().position))
+        .collect();
+    assert_eq!(
+        removed,
+        [(enemies[1], Position(20)), (enemies[0], Position(10))]
+    );
+}
+
+#[test]
+fn the_subscribers_share_one_removed_object() {
+    let container = container();
+    let enemy = add(&container, enemy(1));
+    let mut first = container
+        .subscribe_to_removals_of::<Enemy>()
+        .expect("the container stores enemies");
+    let mut second = container
+        .subscribe_to_removals_of::<Enemy>()
+        .expect("the container stores enemies");
+
+    remove(&container, &[enemy]);
+    let first = first.drain().next().expect("the removal is received");
+    let second = second.drain().next().expect("the removal is received");
+
+    assert!(Arc::ptr_eq(&first.into_object(), &second.into_object()));
+}
+
+#[test]
+fn a_removed_object_is_dropped_when_the_last_subscriber_lets_go_of_it() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = container();
+    let counted = add_counted(&container, &drops);
+    let mut first = container
+        .subscribe_to_removals_of::<Counted>()
+        .expect("the container stores counted objects");
+    let mut second = container
+        .subscribe_to_removals_of::<Counted>()
+        .expect("the container stores counted objects");
+
+    remove(&container, &[counted]);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    let kept = first
+        .drain()
+        .next()
+        .expect("the removal is received")
+        .into_object();
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    // The second subscriber drops what it received with the next drain.
+    assert_eq!(second.drain().count(), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    // The last one that holds the object can take it out.
+    let counted = Arc::try_unwrap(kept).unwrap_or_else(|_shared| panic!("the object is shared"));
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(counted);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn what_a_subscriber_never_drains_is_dropped_with_its_receiver() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = container();
+    let counted = [
+        add_counted(&container, &drops),
+        add_counted(&container, &drops),
+    ];
+    let removals = container
+        .subscribe_to_removals_of::<Counted>()
+        .expect("the container stores counted objects");
+
+    remove(&container, &counted);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    drop(removals);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_object_without_a_subscriber_is_dropped_when_it_is_removed() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let container = container();
+    let counted = [
+        add_counted(&container, &drops),
+        add_counted(&container, &drops),
+    ];
+
+    remove(&container, &counted[..1]);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+    // A subscriber that is gone is no subscriber.
+    drop(
+        container
+            .subscribe_to_removals_of::<Counted>()
+            .expect("the container stores counted objects"),
+    );
+    remove(&container, &counted[1..]);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
 }
 
 #[test]

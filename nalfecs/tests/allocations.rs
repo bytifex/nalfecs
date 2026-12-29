@@ -161,7 +161,7 @@ fn queued_operations_allocate_nothing_once_the_queue_has_grown() {
 }
 
 #[test]
-fn a_subscriber_that_drains_its_removals_stops_allocating() {
+fn a_removal_with_a_subscriber_allocates_once_for_the_object() {
     let mut guard = TaskGuard::new();
     let (container, mut enemies) = container();
     let mut removals = container
@@ -192,8 +192,9 @@ fn a_subscriber_that_drains_its_removals_stops_allocating() {
     };
 
     // The memory of the queues grows in the first rounds, and is kept: the receiver and the
-    // container hand the two buffers of the removals back and forth.
+    // container hand the two buffers of the removals back and forth. What is left is the
+    // shared object of each of the 100 removals.
     let rounds: Vec<usize> = (0..5).map(|_| allocations(&mut remove_and_drain)).collect();
 
-    assert_eq!(rounds[4], 0, "allocations per round: {rounds:?}");
+    assert_eq!(rounds[4], 100, "allocations per round: {rounds:?}");
 }

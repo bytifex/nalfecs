@@ -19,8 +19,7 @@ pub(crate) type ObjectIndices = DenseSlotMap<(), InObjectContainer>;
 /// containers `C`.
 ///
 /// The components of an object are at the position of its index in `object_indices`.
-#[derive(Default)]
-pub(crate) struct Objects<C> {
+pub(crate) struct Objects<C: ComponentContainers> {
     object_indices: ObjectIndices,
     /// The index of the object at each position: what `object_indices` knows, the other way
     /// round, as a slice that loops over the objects can read.
@@ -32,9 +31,24 @@ pub(crate) struct Objects<C> {
     /// Who is told about each object that is removed. Shared, so that subscribing needs no
     /// lock of the objects.
     removal_subscribers: Arc<RemovalSubscribers>,
+    /// Puts a removed object together from its components, as its object type.
+    into_removed: fn(C::Components) -> Arc<dyn Any + Send + Sync>,
 }
 
 impl<C: ComponentContainers> Objects<C> {
+    /// No objects. `into_removed` puts an object together from its components, as the object
+    /// type that these are the objects of.
+    fn new(into_removed: fn(C::Components) -> Arc<dyn Any + Send + Sync>) -> Self {
+        Self {
+            object_indices: ObjectIndices::default(),
+            indices_by_position: Vec::new(),
+            added_at: None,
+            component_containers: C::default(),
+            removal_subscribers: Arc::default(),
+            into_removed,
+        }
+    }
+
     /// Stores an object, given as its components, and returns its index. The components
     /// count as changed at `tick`.
     pub(crate) fn add(
@@ -89,8 +103,8 @@ pub(crate) trait ErasedObjects: Any + Send + Sync {
         SboVec<Option<&mut dyn Any>, 16>,
     );
 
-    /// Removes the object and drops its components, if the object exists. The subscribers to
-    /// the removals of the object type are told.
+    /// Removes the object, if it exists. It goes to the subscribers to the removals of the
+    /// object type, and is dropped if there is none.
     fn remove(&mut self, index: ObjectIndexInObjectContainer);
 }
 
@@ -135,10 +149,11 @@ impl<C: ComponentContainers> ErasedObjects for Objects<C> {
             }
             // Every component is taken out before any of them is dropped, so that a `Drop`
             // that panics leaves the component containers in step with each other.
-            let _removed_components = self.component_containers.swap_remove(position);
+            let removed_components = self.component_containers.swap_remove(position);
 
             if self.removal_subscribers.any() {
-                self.removal_subscribers.publish(Removal { index });
+                let object = (self.into_removed)(removed_components);
+                self.removal_subscribers.publish(Removal { index, object });
             }
         }
     }
@@ -167,7 +182,9 @@ pub(crate) struct ObjectContainerOf<T: Object> {
 
 impl<T: Object> Default for ObjectContainerOf<T> {
     fn default() -> Self {
-        let mut objects = Objects::<T::ComponentContainers>::default();
+        let mut objects = Objects::<T::ComponentContainers>::new(|components| {
+            Arc::new(T::from_components(components))
+        });
         for id in T::TRACKED_COMPONENT_CONTAINERS {
             objects.component_containers.track(*id);
         }

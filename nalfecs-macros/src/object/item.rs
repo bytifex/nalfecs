@@ -172,6 +172,16 @@ impl Item {
                 let field_ident = &field.ident;
                 quote! { (self.#field_ident, #tail) }
             });
+        // The same nesting as a pattern, which binds each component to the name of its field.
+        let components_pattern = fields
+            .named
+            .iter()
+            .rev()
+            .fold(quote! { () }, |tail, field| {
+                let field_ident = &field.ident;
+                quote! { (#field_ident, #tail) }
+            });
+        let field_idents = fields.named.iter().map(|field| &field.ident);
 
         let has_component_impls: proc_macro2::TokenStream = component_types
             .iter()
@@ -201,6 +211,12 @@ impl Item {
                     self,
                 ) -> <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components {
                     #components
+                }
+
+                fn from_components(
+                    #components_pattern: <Self::ComponentContainers as ::nalfecs::ComponentContainers>::Components,
+                ) -> Self {
+                    Self { #(#field_idents),* }
                 }
             }
 
